@@ -451,10 +451,10 @@ export const ESPACES: Espace[] = [
       {
         groupe: "La base du personnel",
         href: "/personnel/etats-nominatifs",
-        libelle: "Placer le personnel d’un état nominatif",
+        libelle: "États nominatifs (ajouter, mettre à jour, placer)",
         icone: MapPinned,
         visible: traiter,
-        explication: "L’état nominatif d’une DDEPPSA (DDEPPSA, inspections, écoles) : chaque personne retrouvée dans la base, puis placée dans la structure écrite dans le fichier, après le contrôle des modifications.",
+        explication: "Stabiliser la base avec les états nominatifs des DDEPPSA : ajouter les agents qui manquent, mettre à jour les fiches (sans écraser ce qui est juste), placer chacun dans sa structure ; tout passe par le contrôle des modifications.",
       },
       {
         groupe: "La base du personnel",

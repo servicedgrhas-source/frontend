@@ -95,6 +95,8 @@ interface Ligne {
   infosNouvelles: string[];
   /** Celles que la fiche a autrement (le rapport est plus récent). */
   infosDifferentes: string[];
+  /** Stabilisation (états importés pour la base du personnel) : chaque rubrique, l'avis et sa raison. */
+  miseAJour?: { rubrique: string; libelle: string; base: string; etat: string; avis: "PRENDRE" | "GARDER" | "A_VOIR"; raison: string }[];
 }
 
 const RESULTATS: Record<Ligne["resultat"], [string, Ton]> = {
@@ -170,7 +172,7 @@ const leFr = (d: string | null) => (d ? new Date(d).toLocaleString("fr-FR", { da
 /**
  * Les états nominatifs des DDEPPSA, à deux endroits du menu (29/11/2026) :
  * - Banque mondiale › Rapprochement des rapports des DDEPPSA : comparer, corriger la liste, exporter ;
- * - Base du personnel › Placer le personnel d’un état nominatif (`personnel`) : les mêmes rapports, avec
+ * - Base du personnel › États nominatifs (ajouter, mettre à jour, placer) (`personnel`) : les mêmes rapports, avec
  *   le placement de chaque fiche dans la structure écrite dans le fichier (contrôle des modifications).
  */
 export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) {
@@ -179,7 +181,8 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
   const [importer, setImporter] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [confirmation, demander] = useConfirmation();
-  const liste = useApi<Rapport[]>(ouvert ? null : API);
+  // Chaque page ses rapports : ceux de la Banque mondiale, ou ceux importés pour placer le personnel
+  const liste = useApi<Rapport[]>(ouvert ? null : `${API}${personnel ? "?usage=PLACEMENT" : ""}`);
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS.</Alerte>;
 
   const supprimer = async (r: Rapport) => {
@@ -197,14 +200,15 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
     <div className="space-y-4">
       {confirmation}
       <EnTete
-        titre={personnel ? "Placer le personnel d’un état nominatif" : "Rapprochement des rapports des DDEPPSA (Banque mondiale)"}
+        titre={personnel ? "États nominatifs : ajouter, mettre à jour, placer" : "Rapprochement des rapports des DDEPPSA (Banque mondiale)"}
         sousTitre={
           personnel ? (
             <>
-              L’état nominatif d’une DDEPPSA (DDEPPSA, inspections, écoles) dit <strong>où travaille chaque agent</strong>. Importez-le : chaque personne est retrouvée dans la base du personnel
-              (matricule, puis nom et année de naissance, puis nom proche). Ouvrez le rapport, cochez les personnes, puis <strong>« Placer dans la structure du fichier »</strong> : vous vérifiez
-              l’école de l’organigramme de chaque lieu écrit, et chaque placement part au <strong>contrôle des modifications</strong> ; la fiche rejoint sa structure quand il valide. Les personnes
-              sans fiche : « Proposer l’ajout à la base ». Les mêmes rapports servent au rapprochement de la Banque mondiale.
+              Stabilisation de la base du personnel par les états nominatifs des DDEPPSA (DDEPPSA, inspections, écoles). Importez un état : chaque personne est cherchée dans la base (matricule,
+              puis nom et année de naissance, puis nom proche). Ensuite, pour les personnes cochées : <strong>« Ajouter à la base »</strong> celles qui manquent ;{" "}
+              <strong>« Mettre à jour les fiches »</strong> de celles qui y sont — l’état est plus récent, mais pas pris aveuglément : chaque rubrique dit « prendre l’état », « garder notre
+              fiche » ou « à voir », avec la raison (une année seule ne remplace pas une vraie date, un nom abrégé ne remplace pas un nom complet…) ; <strong>« Placer dans la structure du
+              fichier »</strong>. Tout passe par le <strong>contrôle des modifications</strong> : une fiche ne change, ou n’est créée, que s’il valide.
             </>
           ) : (
           <>
@@ -212,7 +216,8 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
             <strong>registre des volontaires et des communautaires</strong>. Chaque personne est cherchée par son matricule, puis par son nom et son année de naissance, puis par un nom
             proche. On confirme, on choisit une autre fiche, ou on déclare absent : tout est gardé. <strong>Nos bases ne sont jamais modifiées ici</strong> : les
             corrections et les personnes gardées restent dans la liste Banque mondiale, que l’on exporte. Une correction fiable (lieu de service, prise de service, département, matricule) peut être{" "}
-            <strong>proposée à la base du personnel</strong> : elle n’est appliquée que si le contrôle des modifications la valide.
+            <strong>proposée à la base du personnel</strong> : elle n’est appliquée que si le contrôle des modifications la valide. Pour <strong>stabiliser la base du personnel</strong> (ajouter, mettre à jour, placer dans les
+            écoles), c’est une autre page : Base du personnel › États nominatifs (ajouter, mettre à jour, placer) (ses états sont importés là-bas).
           </>
           )
         }
@@ -228,7 +233,7 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
         }
       />
       {erreur && <Alerte>{erreur}</Alerte>}
-      <Carte titre="Rapports importés">
+      <Carte titre={personnel ? "États nominatifs importés pour placer le personnel" : "Rapports importés pour la Banque mondiale"}>
         {liste.erreur && <Alerte>{liste.erreur}</Alerte>}
         {!liste.donnees ? (
           <div className="space-y-2">
@@ -237,7 +242,9 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
             ))}
           </div>
         ) : !liste.donnees.length ? (
-          <Vide>Aucun rapport importé. Importez l’état nominatif d’une DDEPPSA (Excel au format du modèle).</Vide>
+          <Vide>
+            {personnel ? "Aucun état nominatif importé ici. Importez celui d’une DDEPPSA pour placer son personnel." : "Aucun rapport importé. Importez l’état nominatif d’une DDEPPSA (Excel au format du modèle)."}
+          </Vide>
         ) : (
           <Tableau>
             <thead>
@@ -289,6 +296,7 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
       </Carte>
       {importer && (
         <ModaleImport
+          personnel={personnel}
           fermer={() => setImporter(false)}
           fait={(id) => {
             setImporter(false);
@@ -300,7 +308,7 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
   );
 }
 
-function ModaleImport({ fermer, fait }: { fermer: () => void; fait: (id: number) => void }) {
+function ModaleImport({ personnel, fermer, fait }: { personnel: boolean; fermer: () => void; fait: (id: number) => void }) {
   const { refs } = useSession();
   const [departementId, setDepartementId] = useState("");
   const [annee, setAnnee] = useState("2025-2026");
@@ -314,6 +322,7 @@ function ModaleImport({ fermer, fait }: { fermer: () => void; fait: (id: number)
       fd.append("fichier", f);
       if (departementId) fd.append("departementId", departementId);
       fd.append("anneeScolaire", annee);
+      if (personnel) fd.append("usage", "PLACEMENT");
       const r = await api.post<{ id: number }>(`${API}/import`, fd);
       fait(r.id);
     } catch (x) {
@@ -467,17 +476,33 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
     });
   // Seules les lignes cochées ET affichées (filtre, secteur, recherche) sont traitées
   const choisies = visibles.filter((l) => cochees.has(l.id));
-  const ACTIONS: Record<string, [string, (l: Ligne) => boolean, string]> = {
+  const enAttente = (l: Ligne) => l.proposition?.etat === "A_CONTROLER";
+  // Base du personnel (stabilisation) : confirmer, mettre à jour, placer, ajouter ; rien de la Banque mondiale
+  const ACTIONS: Record<string, [string, (l: Ligne) => boolean, string]> = personnel
+    ? {
+        CONFIRMER: ["C’est bien la personne", (l) => !!l.base && !l.decision, "Confirmer la fiche trouvée pour"],
+        METTRE_A_JOUR: [
+          "Mettre à jour les fiches",
+          (l) => !!l.miseAJour?.some((x) => x.avis === "PRENDRE") && !enAttente(l),
+          "Proposer au contrôle des modifications ce que l’état nominatif donne de sûr (les rubriques « à voir » se choisissent sur chaque fiche) pour",
+        ],
+        PLACER: ["Placer dans la structure du fichier…", (l) => !!l.agentId, ""],
+        PROPOSER_AJOUT: [
+          "Ajouter à la base",
+          aProposerAjout,
+          "Ajouter à la base du personnel (chaque fiche est créée après la validation du contrôle des modifications, dans la structure écrite dans l’état ; le statut doit être écrit) :",
+        ],
+        ANNULER: ["Annuler la décision", (l) => !!l.decision && !(l.decision === "AJOUTE" && l.agentId), "Annuler la décision (la ligne revient « à traiter ») pour"],
+      }
+    : {
     CONFIRMER: ["Confirmer la fiche trouvée", (l) => !!l.base && !l.decision, "Confirmer la fiche trouvée pour"],
     AJOUTER: ["Garder dans la liste", (l) => !l.base && l.decision !== "AJOUTE", "Garder dans la liste Banque mondiale (aucune fiche n’est créée dans nos bases)"],
     ABSENT: ["Déclarer absentes", (l) => !l.agentId && l.decision !== "ABSENT" && l.decision !== "AJOUTE", "Déclarer absentes de nos bases"],
     PRENDRE_RAPPORT: ["Prendre le rapport…", (l) => !!l.base, ""],
-    // Le placement, seulement depuis la base du personnel (le volet Banque mondiale n’écrit pas)
-    ...(personnel ? { PLACER: ["Placer dans la structure du fichier…", (l: Ligne) => !!l.agentId, ""] as [string, (l: Ligne) => boolean, string] } : {}),
     PROPOSER_AJOUT: ["Proposer l’ajout à la base", aProposerAjout, "Proposer l’ajout à la base du personnel (aucune fiche n’est créée avant la validation du contrôle des modifications ; le type d’agent doit être écrit dans le rapport) de"],
     PROPOSER: ["Proposer à la base", aProposer, "Proposer au contrôle des modifications ce que le rapport apporte : les corrections de la liste (lieu de service, prise de service, département, matricule) et les autres informations que la fiche n’a pas (genre, téléphone, situation, enfants, fonction, diplômes, échelon…). La fiche ne change que si le contrôle valide. Pour"],
     ANNULER: ["Annuler la décision", (l) => !!l.decision && !(l.decision === "AJOUTE" && l.agentId), "Annuler la décision (la ligne revient « à traiter ») pour"],
-  };
+      };
   const [prendre, setPrendre] = useState(false);
   const [placer, setPlacer] = useState(false);
   const enLot = async (action: string, options?: Record<string, unknown>) => {
@@ -511,6 +536,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
         ABSENT: `${nf.format(x.faits)} personne(s) déclarée(s) absentes de nos bases.`,
         ANNULER: `${nf.format(x.faits)} décision(s) annulée(s) : ces personnes reviennent « à traiter ».`,
         PROPOSER_AJOUT: `${nf.format(x.faits)} ajout(s) proposé(s) au contrôle des modifications (aucune fiche n’est créée avant sa validation).`,
+        METTRE_A_JOUR: `${nf.format(x.faits)} mise(s) à jour proposée(s) au contrôle des modifications : chaque fiche change quand il valide.${confirmees}`,
         PROPOSER: `${nf.format(x.faits)} proposition(s) envoyée(s) au contrôle des modifications (la fiche ne change que s’il valide).${confirmees}`,
         PLACER: `${nf.format(x.faits)} placement(s) proposé(s) au contrôle des modifications : chaque fiche rejoint sa structure quand il valide.${confirmees}`,
         PRENDRE_RAPPORT: `${x.faits ? `${nf.format(x.faits)} personne(s) : valeurs du rapport prises dans la liste Banque mondiale.` : "Rien de nouveau à prendre dans la liste : c’était déjà fait."}${options?.proposer ? ` ${nf.format(x.proposees ?? 0)} proposition(s) envoyée(s) au contrôle des modifications.` : ""}${confirmees}`,
@@ -527,19 +553,38 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
         ABSENT: () => ({ decision: "ABSENT", agentId: null, volontaireId: null, base: null, resultat: "ABSENT" }),
         ANNULER: () => ({ decision: null }),
         PROPOSER: (l) => ({ proposition: { id: l.proposition?.id ?? 0, etat: "A_CONTROLER", controlePar: null, note: null } }),
+        METTRE_A_JOUR: (l) => ({ proposition: { id: l.proposition?.id ?? 0, etat: "A_CONTROLER", controlePar: null, note: null } }),
         PROPOSER_AJOUT: (l) => ({ propositionAjout: { id: l.propositionAjout?.id ?? 0, etat: "A_CONTROLER", controlePar: null, note: null } }),
       };
       // Les lignes faites prennent leur nouvel état ; la confirmation vaut aussi pour les lignes
       // laissées de côté parce que « déjà proposées » (prendre / proposer reconnaît la fiche)
       await appliquerLocal(ids, (l) => ({
         ...(faites.includes(l.id) ? (PATCH[action]?.(l) ?? {}) : {}),
-        ...(action === "PRENDRE_RAPPORT" || action === "PROPOSER" || action === "PLACER" ? confirmer(l) : {}),
+        ...(["PRENDRE_RAPPORT", "PROPOSER", "PLACER", "METTRE_A_JOUR"].includes(action) ? confirmer(l) : {}),
       }));
     } catch (e) {
       setErreur((e as Error).message);
     } finally {
       traiter(ids, false);
       setLotEnCours(null);
+    }
+  };
+  // Une personne (base du personnel) : mettre sa fiche à jour avec les rubriques cochées
+  const mettreAJour = async (l: Ligne, rubriques: string[]) => {
+    setErreur(null);
+    setSucces(null);
+    traiter([l.id], true);
+    try {
+      await api.post(`${API}/lignes/${l.id}/mettre-a-jour`, { rubriques });
+      setSucces(`Mise à jour de « ${l.base?.nom ?? l.nomComplet} » proposée au contrôle des modifications (${rubriques.length} rubrique(s)).`);
+      await appliquerLocal([l.id], (x) => ({
+        proposition: { id: l.proposition?.id ?? 0, etat: "A_CONTROLER", controlePar: null, note: null },
+        ...(!x.decision && x.resultat !== "PROBABLE" ? { decision: "CONFIRME" as const } : {}),
+      }));
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      traiter([l.id], false);
     }
   };
   // Une ligne : proposer ses corrections au contrôle des modifications
@@ -764,6 +809,8 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
               choisir={() => setChoisir(l)}
               appliquer={() => setAppliquer(l)}
               proposer={() => proposer(l)}
+              personnel={personnel}
+              mettreAJour={(rubriques) => mettreAJour(l, rubriques)}
               voirRegistre={setVolontaire}
             />
           ))}
@@ -849,6 +896,8 @@ function CarteLigne({
   choisir,
   appliquer,
   proposer,
+  personnel,
+  mettreAJour,
   voirRegistre,
 }: {
   l: Ligne;
@@ -863,6 +912,8 @@ function CarteLigne({
   choisir: () => void;
   appliquer: () => void;
   proposer: () => void;
+  personnel: boolean;
+  mettreAJour: (rubriques: string[]) => void;
   voirRegistre: (id: string) => void;
 }) {
   const [libelle, ton] = RESULTATS[l.resultat];
@@ -909,7 +960,7 @@ function CarteLigne({
       </div>
       <div className="grid gap-3 md:grid-cols-2">
         <div className="rounded-2xl bg-zinc-50 p-3">
-          <div className="mb-1 text-[11px] font-semibold text-zinc-400 uppercase">Rapport de la DDEPPSA</div>
+          <div className="mb-1 text-[11px] font-semibold text-zinc-400 uppercase">{personnel ? "État nominatif" : "Rapport de la DDEPPSA"}</div>
           <div className="mb-1.5 text-[14px] font-semibold">{l.nomComplet}</div>
           {champs({
             nom: l.nomComplet,
@@ -974,7 +1025,10 @@ function CarteLigne({
           ))}
         </ul>
       )}
-      {l.applique && (
+      {personnel && f?.type === "PERSONNEL" && !!l.miseAJour?.length && (
+        <MiseAJourFiche l={l} enCours={enCours} attente={l.proposition?.etat === "A_CONTROLER"} lancer={mettreAJour} />
+      )}
+      {!personnel && l.applique && (
         <div className="mt-3 rounded-2xl bg-marque-50 px-4 py-2.5 text-[12px] text-marque-800 ring-1 ring-marque-200">
           <span className="font-medium">Corrigé dans la liste Banque mondiale</span>
           {l.appliqueLe ? ` le ${leFr(l.appliqueLe)}` : ""}
@@ -993,13 +1047,13 @@ function CarteLigne({
           )}
         </div>
       )}
-      {f?.type === "PERSONNEL" && l.infosNouvelles.length > 0 && l.proposition?.etat !== "A_CONTROLER" && (
+      {!personnel && f?.type === "PERSONNEL" && l.infosNouvelles.length > 0 && l.proposition?.etat !== "A_CONTROLER" && (
         <div className="mt-3 rounded-2xl bg-sky-50 px-4 py-2 text-[12px] text-sky-800 ring-1 ring-sky-100">
           Le rapport apporte à notre fiche : {l.infosNouvelles.map((k) => (LIBELLES_INFOS[k] ?? k).toLowerCase()).join(", ")}.
           {probableNonConfirmee(l) ? " Confirmez d’abord que c’est la bonne personne, puis « Proposer à la base »." : " « Proposer à la base » les envoie au contrôle des modifications."}
         </div>
       )}
-      {l.proposition && !l.applique && (
+      {l.proposition && (personnel || !l.applique) && (
         <div className={`mt-3 rounded-2xl px-4 py-2.5 text-[12px] ring-1 ${l.proposition.etat === "REJETEE" ? "bg-rouge-50 text-rouge-800 ring-rouge-100" : "bg-marque-50 text-marque-800 ring-marque-200"}`}>
           {l.proposition.etat === "A_CONTROLER"
             ? "Proposée à la base du personnel : en attente du contrôle des modifications."
@@ -1039,22 +1093,22 @@ function CarteLigne({
             <Check /> C’est bien cette personne
           </Bouton>
         )}
-        {f && (
+        {f && !personnel && (
           <Bouton chargement={enCours} onClick={appliquer} title="Corrige la ligne de la liste Banque mondiale ; la fiche de nos bases ne change pas">
             <PenLine /> Corriger la liste
           </Bouton>
         )}
-        {aProposer(l) && (
+        {!personnel && aProposer(l) && (
           <Bouton chargement={enCours} onClick={proposer} title="La fiche ne change que si le contrôle des modifications valide">
             <Send /> Proposer à la base
           </Bouton>
         )}
         {!f && aProposerAjout(l) && (
           <Bouton chargement={enCours} onClick={proposerAjout} title="La fiche n’est créée que si le contrôle des modifications valide">
-            <UserPlus /> Proposer l’ajout à la base
+            <UserPlus /> {personnel ? "Ajouter à la base" : "Proposer l’ajout à la base"}
           </Bouton>
         )}
-        {!f && l.decision !== "AJOUTE" && (
+        {!personnel && !f && l.decision !== "AJOUTE" && (
           <Bouton chargement={enCours} onClick={ajouter} title="Aucune fiche n’est créée dans nos bases">
             <UserPlus /> Garder dans la liste
           </Bouton>
@@ -1359,6 +1413,78 @@ function ModaleAppliquer({ ligne, departementId, fermer, fait }: { ligne: Ligne;
         </div>
       </div>
     </Modale>
+  );
+}
+
+const AVIS: Record<"PRENDRE" | "GARDER" | "A_VOIR", [string, string]> = {
+  PRENDRE: ["Prendre l’état", "bg-marque-50 text-marque-800"],
+  A_VOIR: ["À voir", "bg-or-50 text-or-800"],
+  GARDER: ["Garder notre fiche", "bg-zinc-50 text-zinc-500"],
+};
+
+/**
+ * Mise à jour d'une fiche par l'état nominatif (stabilisation, 29/11/2026) : chaque rubrique qui
+ * diffère, l'avis du système et sa raison. Cochées d'avance : celles à prendre ; les « à voir » se
+ * cochent si l'état a raison ; « garder » se coche seulement si on sait mieux que le système.
+ */
+function MiseAJourFiche({ l, enCours, attente, lancer }: { l: Ligne; enCours: boolean; attente: boolean; lancer: (rubriques: string[]) => void }) {
+  const lignes = l.miseAJour ?? [];
+  const [choix, setChoix] = useState<Set<string>>(() => new Set(lignes.filter((x) => x.avis === "PRENDRE").map((x) => x.rubrique)));
+  const ORDRE = { PRENDRE: 0, A_VOIR: 1, GARDER: 2 };
+  return (
+    <div className="mt-3 rounded-2xl ring-1 ring-zinc-200">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-100 px-4 py-2">
+        <span className="text-[12px] font-semibold text-zinc-700">Mise à jour de la fiche par l’état nominatif</span>
+        <span className="text-[11px] text-zinc-500">
+          {nf.format(lignes.filter((x) => x.avis === "PRENDRE").length)} à prendre · {nf.format(lignes.filter((x) => x.avis === "A_VOIR").length)} à voir ·{" "}
+          {nf.format(lignes.filter((x) => x.avis === "GARDER").length)} à garder
+        </span>
+      </div>
+      <ul className="divide-y divide-zinc-100">
+        {[...lignes]
+          .sort((a, b) => ORDRE[a.avis] - ORDRE[b.avis])
+          .map((x) => (
+            <li key={x.rubrique} className="grid gap-1 px-4 py-2 text-[12px] sm:grid-cols-[auto_9rem_1fr_1fr_auto] sm:items-center sm:gap-3">
+              <input
+                type="checkbox"
+                className="size-4 accent-marque-600"
+                checked={choix.has(x.rubrique)}
+                disabled={attente}
+                aria-label={`Prendre « ${x.libelle} » de l’état`}
+                onChange={(e) =>
+                  setChoix((s) => {
+                    const n = new Set(s);
+                    if (e.target.checked) n.add(x.rubrique);
+                    else n.delete(x.rubrique);
+                    return n;
+                  })
+                }
+              />
+              <span className="font-medium text-zinc-700">{x.libelle}</span>
+              <span>
+                <span className="text-zinc-400">Chez nous : </span>
+                {x.base || "—"}
+              </span>
+              <span>
+                <span className="text-zinc-400">État : </span>
+                <strong>{x.etat}</strong>
+              </span>
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${AVIS[x.avis][1]}`} title={x.raison}>
+                {AVIS[x.avis][0]}
+              </span>
+              <span className="text-[11px] text-zinc-500 sm:col-span-4 sm:col-start-2">{x.raison}</span>
+            </li>
+          ))}
+      </ul>
+      {!attente && (
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-zinc-100 px-4 py-2">
+          {probableNonConfirmee(l) && <span className="text-[11px] text-or-700">Confirmez d’abord que c’est la bonne personne.</span>}
+          <Bouton chargement={enCours} disabled={!choix.size || probableNonConfirmee(l)} onClick={() => lancer([...choix])} title="La fiche ne change que si le contrôle des modifications valide">
+            <Send /> Mettre à jour la fiche ({nf.format(choix.size)})
+          </Bouton>
+        </div>
+      )}
+    </div>
   );
 }
 
