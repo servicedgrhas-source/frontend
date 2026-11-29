@@ -356,6 +356,14 @@ function ModaleImport({ personnel, fermer, fait }: { personnel: boolean; fermer:
 function DetailRapport({ id, personnel, retour }: { id: number; personnel: boolean; retour: () => void }) {
   const d = useApi<{ rapport: Rapport; lignes: Ligne[] }>(`${API}/${id}`);
   const [filtre, setFiltre] = useState<Ligne["resultat"] | "" | "DECIDES">("");
+  // Base du personnel : les onglets suivent la situation de la personne, pas la décision prise
+  // (une personne confirmée ou déclarée absente reste visible là où on continue de la traiter)
+  const [onglet, setOnglet] = useState<"" | "TROUVEES" | "A_CONFIRMER" | "ABSENTES">("");
+  const dansOnglet = (l: Ligne, o: typeof onglet) =>
+    !o ||
+    (o === "ABSENTES"
+      ? !l.base || l.decision === "ABSENT"
+      : l.decision !== "ABSENT" && !!l.base && (o === "A_CONFIRMER" ? probableNonConfirmee(l) : !probableNonConfirmee(l)));
   const [secteur, setSecteur] = useState("");
   const [recherche, setRecherche] = useState("");
   const [erreur, setErreur] = useState<string | null>(null);
@@ -432,7 +440,12 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
     traiter([l.id], true);
     try {
       await api.post(`${API}/lignes/${l.id}/decision`, corps);
-      await appliquerLocal([l.id], () => ({ decision: (corps.decision as Ligne["decision"]) ?? null }));
+      // Absente : plus de fiche (comme le serveur) → la personne va dans « Absentes », avec « Ajouter à la base »
+      await appliquerLocal([l.id], () =>
+        corps.decision === "ABSENT"
+          ? { decision: "ABSENT" as const, base: null, agentId: null, volontaireId: null, resultat: "ABSENT" as const }
+          : { decision: (corps.decision as Ligne["decision"]) ?? null },
+      );
     } catch (x) {
       setErreur((x as Error).message);
     } finally {
@@ -461,7 +474,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
   const t = recherche.trim().toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const visibles = lignes.filter(
     (l) =>
-      (filtre === "DECIDES" ? !!l.decision : !l.decision && (!filtre || l.resultat === filtre)) &&
+      (personnel ? dansOnglet(l, onglet) : filtre === "DECIDES" ? !!l.decision : !l.decision && (!filtre || l.resultat === filtre)) &&
       (!secteur || l.secteur === secteur) &&
       (!t || `${l.nomComplet} ${l.base?.nom ?? ""} ${l.matricule ?? ""}`.toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(t)),
   );
@@ -484,7 +497,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
         METTRE_A_JOUR: [
           "Mettre à jour les fiches",
           (l) => !!l.miseAJour?.some((x) => x.avis === "PRENDRE") && !enAttente(l),
-          "Proposer au contrôle des modifications ce que l’état nominatif donne de sûr (les rubriques « à voir » se choisissent sur chaque fiche) pour",
+          "Proposer au contrôle des modifications ce que l’état nominatif donne de sûr, lieu de service compris (les rubriques « à voir » se cochent sur chaque fiche) pour",
         ],
         PLACER: ["Placer dans la structure du fichier…", (l) => !!l.agentId, ""],
         PROPOSER_AJOUT: [
@@ -706,7 +719,28 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
 
       <Carte>
         <div className="flex flex-wrap gap-2">
-          {(
+          {personnel &&
+            (
+              [
+                ["", "Toutes"],
+                ["TROUVEES", "Trouvées dans la base"],
+                ["A_CONFIRMER", "À confirmer (nom proche)"],
+                ["ABSENTES", "Absentes de la base"],
+              ] as [typeof onglet, string][]
+            ).map(([v, libelle]) => (
+              <button
+                key={v || "toutes"}
+                type="button"
+                onClick={() => {
+                  setOnglet(v);
+                  setCochees(new Set());
+                }}
+                className={`rounded-full px-3 py-1 text-[12px] font-medium transition ${onglet === v ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"}`}
+              >
+                {libelle} ({nf.format(lignes.filter((l) => dansOnglet(l, v)).length)})
+              </button>
+            ))}
+          {!personnel && (
             [
               ["", "À traiter", aTraiter.length],
               ["TROUVE", "Trouvés", compte((l) => l.resultat === "TROUVE")],
@@ -729,6 +763,12 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
             </button>
           ))}
         </div>
+        {personnel && (
+          <p className="mt-2 text-[12px] text-zinc-500">
+            Une personne reste dans son onglet quand on la traite : confirmée, elle passe de « À confirmer » à « Trouvées » ; déclarée absente, elle va dans « Absentes », où « Ajouter à la base » lui crée
+            une fiche.
+          </p>
+        )}
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <Liste value={secteur} onChange={(e) => {
               setSecteur(e.target.value);
@@ -769,7 +809,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
             return (
               <Bouton
                 key={a}
-                variante={a === (personnel ? "PLACER" : "CONFIRMER") ? "principal" : undefined}
+                variante={a === (personnel ? "METTRE_A_JOUR" : "CONFIRMER") ? "principal" : undefined}
                 disabled={!n || !!lotEnCours}
                 chargement={lotEnCours === a}
                 onClick={() => (a === "PRENDRE_RAPPORT" ? setPrendre(true) : a === "PLACER" ? setPlacer(true) : void enLot(a))}
