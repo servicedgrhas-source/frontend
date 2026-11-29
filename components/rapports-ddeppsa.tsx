@@ -97,6 +97,8 @@ interface Ligne {
   infosDifferentes: string[];
   /** Stabilisation (états importés pour la base du personnel) : chaque rubrique, l'avis et sa raison. */
   miseAJour?: { rubrique: string; libelle: string; base: string; etat: string; avis: "PRENDRE" | "GARDER" | "A_VOIR"; raison: string }[];
+  /** Un placement (bouton « Placer… ») attend le contrôle des modifications. */
+  placementEnAttente?: boolean;
 }
 
 const RESULTATS: Record<Ligne["resultat"], [string, Ton]> = {
@@ -359,6 +361,16 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
   // Base du personnel : les onglets suivent la situation de la personne, pas la décision prise
   // (une personne confirmée ou déclarée absente reste visible là où on continue de la traiter)
   const [onglet, setOnglet] = useState<"" | "TROUVEES" | "A_CONFIRMER" | "ABSENTES">("");
+  // Dans « Trouvées » : où en est la mise à jour de chaque fiche (filtres, rien n'est modifié)
+  const [avancement, setAvancement] = useState<"" | "A_FAIRE" | "ENVOYEES" | "A_JOUR">("");
+  const etapeDe = (l: Ligne): "A_FAIRE" | "ENVOYEES" | "A_JOUR" => {
+    if (l.proposition?.etat === "A_CONTROLER" || l.placementEnAttente) return "ENVOYEES";
+    const reste = l.miseAJour ?? [];
+    // Il reste quelque chose de sûr à prendre (ou une proposition rejetée) ; ou des « à voir » jamais regardés
+    if (reste.some((x) => x.avis === "PRENDRE")) return "A_FAIRE";
+    if (reste.some((x) => x.avis === "A_VOIR") && !l.proposition) return "A_FAIRE";
+    return "A_JOUR";
+  };
   const dansOnglet = (l: Ligne, o: typeof onglet) =>
     !o ||
     (o === "ABSENTES"
@@ -474,7 +486,11 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
   const t = recherche.trim().toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
   const visibles = lignes.filter(
     (l) =>
-      (personnel ? dansOnglet(l, onglet) : filtre === "DECIDES" ? !!l.decision : !l.decision && (!filtre || l.resultat === filtre)) &&
+      (personnel
+        ? dansOnglet(l, onglet) && (onglet !== "TROUVEES" || !avancement || etapeDe(l) === avancement)
+        : filtre === "DECIDES"
+          ? !!l.decision
+          : !l.decision && (!filtre || l.resultat === filtre)) &&
       (!secteur || l.secteur === secteur) &&
       (!t || `${l.nomComplet} ${l.base?.nom ?? ""} ${l.matricule ?? ""}`.toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(t)),
   );
@@ -733,6 +749,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
                 type="button"
                 onClick={() => {
                   setOnglet(v);
+                  setAvancement("");
                   setCochees(new Set());
                 }}
                 className={`rounded-full px-3 py-1 text-[12px] font-medium transition ${onglet === v ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"}`}
@@ -763,6 +780,31 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
             </button>
           ))}
         </div>
+        {personnel && onglet === "TROUVEES" && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl bg-zinc-50 px-3 py-2">
+            <span className="text-[12px] text-zinc-500">Mise à jour :</span>
+            {(
+              [
+                ["", "Toutes"],
+                ["A_FAIRE", "À mettre à jour"],
+                ["ENVOYEES", "Envoyées au contrôle"],
+                ["A_JOUR", "À jour"],
+              ] as [typeof avancement, string][]
+            ).map(([v, libelle]) => (
+              <button
+                key={v || "toutes"}
+                type="button"
+                onClick={() => {
+                  setAvancement(v);
+                  setCochees(new Set());
+                }}
+                className={`rounded-full px-3 py-1 text-[12px] font-medium transition ${avancement === v ? "bg-marque-700 text-white" : "bg-white text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-100"}`}
+              >
+                {libelle} ({nf.format(lignes.filter((l) => dansOnglet(l, "TROUVEES") && (!v || etapeDe(l) === v)).length)})
+              </button>
+            ))}
+          </div>
+        )}
         {personnel && (
           <p className="mt-2 text-[12px] text-zinc-500">
             Une personne reste dans son onglet quand on la traite : confirmée, elle passe de « À confirmer » à « Trouvées » ; déclarée absente, elle va dans « Absentes », où « Ajouter à la base » lui crée
@@ -1064,6 +1106,11 @@ function CarteLigne({
             <li key={e}>• {e}</li>
           ))}
         </ul>
+      )}
+      {personnel && l.placementEnAttente && (
+        <div className="mt-3 rounded-2xl bg-marque-50 px-4 py-2.5 text-[12px] text-marque-800 ring-1 ring-marque-200">
+          Placement dans la structure proposé : en attente du contrôle des modifications.
+        </div>
       )}
       {personnel && f?.type === "PERSONNEL" && !!l.miseAJour?.length && (
         <MiseAJourFiche l={l} enCours={enCours} attente={l.proposition?.etat === "A_CONTROLER"} lancer={mettreAJour} />
