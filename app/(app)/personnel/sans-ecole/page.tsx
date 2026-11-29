@@ -77,6 +77,7 @@ interface StructureListe {
 }
 
 type Onglet = Etat | "ECARTS";
+const RANG_CENTRALE = ["DGRHAS", "MINISTERE", "CABINET", "DIRECTION_GENERALE", "INSPECTION_GENERALE", "DIRECTION_DGRHAS", "DIRECTION_CENTRALE", "ORGANISME_TUTELLE", "SERVICE_DGRHAS", "SERVICE", "BUREAU_DGRHAS"];
 
 const ONGLETS: Record<Onglet, { libelle: string; aide: string }> = {
   SUR: {
@@ -134,6 +135,16 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
     for (const l of m.values()) l.sort((x, y) => x.nom.localeCompare(y.nom, "fr"));
     return m;
   }, [structures.donnees]);
+  // Les administrations centrales (DGRHAS, directions, INRAP…) : sans département, proposées partout
+  // (29/11/2026 : le personnel travaille dans une école ou dans une administration)
+  const centrales = useMemo(
+    () =>
+      (structures.donnees ?? [])
+        .filter((s) => s.actif && !s.departementId && s.type !== "ETABLISSEMENT")
+        // Les grandes structures d'abord (DGRHAS, directions générales…), les bureaux à la fin
+        .sort((x, y) => RANG_CENTRALE.indexOf(x.type) - RANG_CENTRALE.indexOf(y.type) || x.nom.localeCompare(y.nom, "fr")),
+    [structures.donnees],
+  );
 
   if (a.erreur) return <Alerte>{a.erreur}</Alerte>;
   if (!r) return <Chargement />;
@@ -187,6 +198,7 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
     return [
       ...premiers.map((s) => ({ valeur: s.id, libelle: `${s.nom}${s.localite ? ` (${s.localite})` : ""}` })),
       ...duDep.map((s) => ({ valeur: s.id, libelle: `${s.nom}${s.localite ? ` (${s.localite})` : ""}` })),
+      ...centrales.filter((s) => !vus.has(s.id)).map((s) => ({ valeur: s.id, libelle: `${s.nom} — administration centrale` })),
     ];
   };
 
@@ -206,6 +218,7 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
       { valeur: "DETACHER", libelle: "Détacher : rattachement faux (repasse « sans école »)" },
       ...ailleurs.map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom}${x.id === e.autre?.id ? (e.autreSure ? " (proposé)" : " (à confirmer)") : ""}` })),
       ...duDep.map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom}${x.localite ? ` (${x.localite})` : ""}` })),
+      ...centrales.filter((x) => !vus.has(x.id)).map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom} — administration centrale` })),
     ];
   };
 
@@ -354,7 +367,7 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
                     <td className="min-w-72">
                       <Liste
                         value={ecoleChoisie(l) ?? ""}
-                        vide={l.etat === "INTROUVABLE" ? "Choisir l’école…" : undefined}
+                        vide={l.etat === "INTROUVABLE" ? "Choisir l’école ou l’administration…" : undefined}
                         onChange={(e) => choisirEcole(l, Number(e.target.value))}
                         options={optionsEcoles(l)}
                       />
