@@ -50,7 +50,7 @@ function OuRattachees({ lignes, total }: { lignes: Tableau["parRattachement"]; t
         <p className="mt-3 text-[11px] text-zinc-500">
           Les fiches qui ont un lieu écrit mais pas de structure se rattachent dans{" "}
           <Link href="/personnel/sans-ecole" className="font-medium text-marque-700 hover:underline">
-            Personnel › Agents sans école
+            Personnel › Lieu de service
           </Link>
           . Le système ne rattache seul que si une seule école ou inspection porte ce nom dans le département : en cas de doute, il laisse la fiche sans structure.
         </p>

@@ -173,6 +173,9 @@ function Formulaire({
   const modifie = !a || statut !== a.statut || structureId !== String(a.structureId ?? "") || JSON.stringify(d) !== JSON.stringify(a.donnees);
 
   const champs = c.champs.filter((x) => x.actif);
+  // Le lieu de service EST la structure choisie (29/11/2026) : il n'est écrit à la main que sans structure
+  const structureChoisie = structures.find((s) => String(s.id) === structureId) ?? null;
+  const lieuDeStructure = structureChoisie ? (structureChoisie.type === "DDEPPSA" ? structureChoisie.sigle?.trim() || structureChoisie.nom : structureChoisie.nom) : null;
   const manquants = champs.filter((ch) => obligatoire(ch, statut, d) && estVide(nettoyer(ch, d[ch.code])));
 
   /** Envoie les actes choisis avant l'enregistrement ; rend le nombre d'envois manqués. */
@@ -355,14 +358,20 @@ function Formulaire({
             />
             {a && !structureId && String(d.LIEU_SERVICE ?? "").trim() && (
               <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
-                Lieu de service écrit : « {String(d.LIEU_SERVICE)} », mais l’agent n’est rattaché à aucune école : la page de l’école ne le compte pas. Choisissez son
-                établissement ci-dessus (ou voir Personnel › Agents sans école).
+                Lieu de service écrit : « {String(d.LIEU_SERVICE)} », mais l’agent n’est rattaché à aucune structure : la page de l’école ne le compte pas. Choisissez son
+                établissement ci-dessus (ou voir Personnel › Lieu de service).
+              </p>
+            )}
+            {a?.lieuEcrit && structureId === String(a.structureId ?? "") && (
+              <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
+                Un autre lieu a été écrit pour cet agent : « {a.lieuEcrit} ». Si c’est là qu’il travaille, choisissez cette structure ci-dessus ; sinon, rien à faire (à trancher aussi dans
+                Personnel › Lieu de service).
               </p>
             )}
             <p className="mt-1 text-[11px] text-zinc-400">
               {profil.role === "STRUCTURE"
                 ? "Les agents que vous recensez sont rattachés à votre établissement."
-                : "Choisie dans l’organigramme : le lieu de service, l’inspection, le département et la localité de la fiche en sont repris. Si l’école n’y est pas encore, laissez vide et écrivez le lieu de service plus bas."}
+                : "Choisie dans l’organigramme : c’est le lieu de service de l’agent (l’inspection, le département et la localité de la fiche en sont repris). Si l’école n’y est pas encore, laissez vide et écrivez le lieu de service plus bas."}
             </p>
           </div>
           {!a && central && (
@@ -391,7 +400,8 @@ function Formulaire({
                   <SaisieRubrique
                     key={ch.code}
                     ch={ch}
-                    valeur={d[ch.code]}
+                    valeur={ch.code === "LIEU_SERVICE" && lieuDeStructure ? lieuDeStructure : d[ch.code]}
+                    desactive={ch.code === "LIEU_SERVICE" && !!lieuDeStructure}
                     changer={(v) => {
                       // Une ligne d'enfant supprimée décale les suivantes : les actes choisis sont à rechoisir
                       if (ch.code === "ENFANTS" && (Array.isArray(v) ? v.length : 0) < (Array.isArray(d.ENFANTS) ? d.ENFANTS.length : 0)) setActesEnAttente({});

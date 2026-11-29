@@ -159,6 +159,8 @@ export interface AgentRecense {
   departementId: number | null;
   structureId: number | null;
   donnees: Record<string, unknown>;
+  /** Lieu écrit qui contredit la structure (à trancher dans Personnel › Lieu de service), sinon null. */
+  lieuEcrit?: string | null;
   manques: Manques;
   taux: number;
   complet: boolean;

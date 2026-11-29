@@ -1,6 +1,6 @@
 "use client";
 
-import { FileSpreadsheet, Link2, Save, TriangleAlert } from "lucide-react";
+import { CheckCheck, FileSpreadsheet, Link2, Save, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useSession } from "@/components/session";
@@ -10,10 +10,10 @@ import { accesDonne } from "@/lib/espaces";
 import { CYCLES, peut } from "@/lib/libelles";
 
 /*
- * Agents sans école (DG, 21/11/2026) : le chef a cherché un agent dans la base, vu où il travaille,
- * puis ouvert l'école : il n'y était pas. La page d'une école compte les fiches RATTACHÉES à l'école ;
- * le lieu de service écrit n'est qu'un texte. Ici, chaque lieu écrit est rapproché d'une école, et
- * une décision rattache toutes les fiches qui l'écrivent pareil.
+ * Lieu de service (29/11/2026, d'abord « Agents sans école », 21/11) : le lieu de service d'un agent
+ * EST sa structure de rattachement. Les fiches sans structure dont le lieu est seulement écrit se
+ * rattachent ici, d'un coup par lieu écrit ; un lieu écrit qui contredit la structure (ancien texte,
+ * import, état nominatif : gardé à part sur la fiche) se tranche ici. Ce qui est sûr se fait d'un bouton.
  */
 
 type Etat = "SUR" | "PROBABLE" | "INTROUVABLE";
@@ -61,7 +61,7 @@ interface Ecart {
 type DecisionEcart = "" | "GARDER" | "DETACHER" | `VERS:${number}`;
 
 interface Analyse {
-  compteurs: { sansEcole: number; sansLieu: number; sur: number; probable: number; introuvable: number; ecarts: number; douteux: number };
+  compteurs: { sansEcole: number; sansLieu: number; sur: number; surLieux: number; memes: number; probable: number; introuvable: number; ecarts: number; douteux: number };
   lieux: Lieu[];
   ecarts: Ecart[];
 }
@@ -76,25 +76,21 @@ interface StructureListe {
   actif: boolean;
 }
 
-type Onglet = Etat | "ECARTS";
+type Onglet = "ECARTS" | "PROBABLE" | "INTROUVABLE";
 const RANG_CENTRALE = ["DGRHAS", "MINISTERE", "CABINET", "DIRECTION_GENERALE", "INSPECTION_GENERALE", "DIRECTION_DGRHAS", "DIRECTION_CENTRALE", "ORGANISME_TUTELLE", "SERVICE_DGRHAS", "SERVICE", "BUREAU_DGRHAS"];
 
 const ONGLETS: Record<Onglet, { libelle: string; aide: string }> = {
-  SUR: {
-    libelle: "École trouvée",
-    aide: "Le lieu écrit désigne clairement une école de l’organigramme (même nom, même département, même cycle) : cochées d’office. Une case rattache toutes les fiches de ce lieu.",
+  ECARTS: {
+    libelle: "À trancher",
+    aide: "Ces fiches sont rattachées à une structure (c’est leur lieu de service), mais un autre lieu a été écrit pour elles (ancienne fiche, import, état nominatif). Pour chaque ligne, choisissez : garder la structure (le lieu écrit est oublié), rattacher à la structure du lieu écrit, ou détacher (rattachement faux : les fiches repassent « sans structure » avec leur lieu écrit). Les cas douteux (cycle différent, simple nom de lieu…) sont en tête. Le nombre de fiches ouvre la liste.",
   },
   PROBABLE: {
     libelle: "À confirmer",
-    aide: "Une école au nom proche, ou plusieurs écoles possibles : choisissez la bonne dans la liste, puis cochez. Dans le doute, laissez décoché : rien ne change.",
+    aide: "Fiches sans structure : une structure au nom proche, ou plusieurs possibles. Choisissez la bonne dans la liste, puis cochez. Dans le doute, laissez décoché : rien ne change.",
   },
   INTROUVABLE: {
-    libelle: "École introuvable",
-    aide: "Aucune école de l’organigramme ne ressemble au lieu écrit (souvent un village, ou une école absente de l’organigramme). Choisissez l’école dans la liste du département si vous la connaissez ; sinon l’école est à ajouter (Structures › Répertoire officiel ou Écoles à contrôler).",
-  },
-  ECARTS: {
-    libelle: "Lieu écrit ≠ école",
-    aide: "Ces fiches sont rattachées à une structure, mais leur lieu de service écrit dit autre chose. Pour chaque ligne, choisissez : garder le rattachement (le lieu écrit est ancien), le détacher (rattachement faux : les fiches repassent « sans école » avec leur lieu écrit), ou rattacher à la bonne structure. Les rattachements douteux (cycle différent, simple nom de lieu…) sont en tête. Le nombre de fiches ouvre la liste, avec le lieu du registre d’origine.",
+    libelle: "Introuvables",
+    aide: "Fiches sans structure : aucune structure de l’organigramme ne ressemble au lieu écrit (souvent un village, ou une école absente de l’organigramme). Choisissez la structure dans la liste si vous la connaissez ; sinon l’école est à ajouter (Structures › Répertoire officiel ou Écoles à contrôler), ou la personne se retrouvera au recensement.",
   },
 };
 
@@ -111,7 +107,7 @@ export default function Page() {
 function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
   const a = useApi<Analyse>("/recensement/sans-ecole");
   const structures = useApi<StructureListe[]>("/structures");
-  const [onglet, setOnglet] = useState<Onglet>("SUR");
+  const [onglet, setOnglet] = useState<Onglet>("ECARTS");
   const [dep, setDep] = useState("");
   // Les fiches d'un groupe, ouvertes dans une fenêtre (DG, 23/11/2026 : « il doit afficher les 11 »)
   const [groupe, setGroupe] = useState<{ sorte: "lieu" | "ecart"; cle: string; titre: string } | null>(null);
@@ -126,8 +122,8 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
   const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
 
   const r = a.donnees;
-  // Cases cochées d'office : les écoles trouvées
-  const coches = useMemo(() => choix ?? Object.fromEntries((r?.lieux ?? []).filter((l) => l.cochee && l.proposee).map((l) => [l.cle, l.proposee!.id])), [choix, r]);
+  // (les lieux trouvés à coup sûr ne sont pas listés : « Appliquer ce qui est sûr » les rattache)
+  const coches = choix ?? {};
   const ecolesParDep = useMemo(() => {
     const m = new Map<number, StructureListe[]>();
     for (const s of structures.donnees ?? [])
@@ -214,8 +210,8 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
     const ailleurs = [e.autre, ...e.autres].filter((x): x is StructureCourte => !!x && !vus.has(x.id) && !!vus.add(x.id));
     const duDep = (e.departementId ? (ecolesParDep.get(e.departementId) ?? []) : []).filter((x) => !vus.has(x.id) && (!e.cycle || !x.cycle || x.cycle === e.cycle || x.type !== "ETABLISSEMENT"));
     return [
-      { valeur: "GARDER", libelle: `Garder : ${e.rattachee?.nom ?? "?"} (écrire ce nom comme lieu)` },
-      { valeur: "DETACHER", libelle: "Détacher : rattachement faux (repasse « sans école »)" },
+      { valeur: "GARDER", libelle: `Garder : ${e.rattachee?.nom ?? "?"} (oublier le lieu écrit)` },
+      { valeur: "DETACHER", libelle: "Détacher : rattachement faux (repasse « sans structure »)" },
       ...ailleurs.map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom}${x.id === e.autre?.id ? (e.autreSure ? " (proposé)" : " (à confirmer)") : ""}` })),
       ...duDep.map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom}${x.localite ? ` (${x.localite})` : ""}` })),
       ...centrales.filter((x) => !vus.has(x.id)).map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom} — administration centrale` })),
@@ -224,8 +220,8 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
 
   const enregistrer = async () => {
     const quoi = [
-      fichesARattacher && `rattacher ${nf.format(fichesARattacher)} fiche(s) à leur école`,
-      fichesAAligner && `corriger le lieu écrit de ${nf.format(fichesAAligner)} fiche(s)`,
+      fichesARattacher && `rattacher ${nf.format(fichesARattacher)} fiche(s) à leur structure`,
+      fichesAAligner && `garder la structure de ${nf.format(fichesAAligner)} fiche(s)`,
       fichesADetacher && `détacher ${nf.format(fichesADetacher)} fiche(s) mal rattachée(s)`,
       fichesADeplacer && `rattacher ailleurs ${nf.format(fichesADeplacer)} fiche(s) mal rattachée(s)`,
     ].filter(Boolean);
@@ -242,7 +238,7 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
       });
       setMessage({
         ton: "vert",
-        texte: `Enregistré : ${nf.format(x.rattachees)} fiche(s) rattachée(s) à leur école, ${nf.format(x.alignees)} lieu(x) de service corrigé(s), ${nf.format(x.detachees)} fiche(s) détachée(s), ${nf.format(x.deplacees)} fiche(s) rattachée(s) ailleurs.${x.refus.length ? ` Non fait (${x.refus.length}) : ${x.refus.slice(0, 3).join(" ; ")}` : ""} Les pages des écoles les comptent maintenant.${x.detachees ? " Les fiches détachées sont dans l’onglet « École introuvable » ou « À confirmer », avec leur lieu écrit." : ""}`,
+        texte: `Enregistré : ${nf.format(x.rattachees)} fiche(s) rattachée(s), ${nf.format(x.alignees)} fiche(s) gardée(s) dans leur structure, ${nf.format(x.detachees)} fiche(s) détachée(s), ${nf.format(x.deplacees)} fiche(s) rattachée(s) ailleurs.${x.refus.length ? ` Non fait (${x.refus.length}) : ${x.refus.slice(0, 3).join(" ; ")}` : ""} Leur lieu de service est maintenant le nom de leur structure.${x.detachees ? " Les fiches détachées sont dans « À confirmer » ou « Introuvables », avec leur lieu écrit." : ""}`,
       });
       setChoix(null);
       setEcoleDe({});
@@ -256,29 +252,62 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
   };
 
   const c = r.compteurs;
-  const compte = (o: Onglet) => (o === "ECARTS" ? c.ecarts : o === "SUR" ? c.sur : o === "PROBABLE" ? c.probable : c.introuvable);
+  const compte = (o: Onglet) => (o === "ECARTS" ? c.ecarts : o === "PROBABLE" ? c.probable : c.introuvable);
+  const appliquerSur = async () => {
+    if (!confirm(`Appliquer ce qui est sûr : rattacher ${nf.format(c.sur)} fiche(s) à la structure que leur lieu écrit désigne sans doute possible, et confirmer la structure de ${nf.format(c.memes)} fiche(s) dont le lieu écrit la désigne, écrite autrement ?`)) return;
+    setEnvoi(true);
+    setMessage(null);
+    try {
+      const x = await api.post<{ confirmees: number; rattachees: number; refus: string[] }>("/recensement/sans-ecole/appliquer", { sur: true, rattacher: [], aligner: [], detacher: [], deplacer: [] });
+      setMessage({ ton: "vert", texte: `Fait : ${nf.format(x.rattachees)} fiche(s) rattachée(s), ${nf.format(x.confirmees)} structure(s) confirmée(s). Leur lieu de service est le nom de leur structure.${x.refus.length ? ` Non fait (${x.refus.length}) : ${x.refus.slice(0, 3).join(" ; ")}` : ""}` });
+      a.recharger();
+    } catch (e) {
+      setMessage({ ton: "rouge", texte: (e as Error).message });
+    } finally {
+      setEnvoi(false);
+    }
+  };
   return (
     <div className="space-y-4">
       <EnTete
-        titre="Agents sans école"
-        sousTitre="La page d’une école compte les agents RATTACHÉS à l’école ; le lieu de service écrit sur la fiche n’est qu’un texte. Un agent dont le lieu est écrit mais qui n’est rattaché à rien « flotte » : sa fiche dit où il travaille, l’école ne le connaît pas. Rattachez-les ici, d’un coup par lieu écrit."
+        titre="Lieu de service"
+        sousTitre="Le lieu de service d’un agent est sa structure de rattachement : une seule information, la même sur la fiche, dans les pages des écoles, les notes et les Excel. Ici : rattacher les agents dont le lieu est seulement écrit, et trancher quand un lieu écrit contredit la structure. Une décision vaut pour toutes les fiches qui écrivent le même lieu."
       />
       {message && <Alerte ton={message.ton}>{message.texte}</Alerte>}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Chiffre libelle="Fiches sans école" valeur={nf.format(c.sansEcole)} ton="rouge" detail={`et ${nf.format(c.sansLieu)} sans lieu écrit du tout`} />
-        <Chiffre libelle="École trouvée" valeur={nf.format(c.sur)} ton="vert" detail="cochées d’office" />
-        <Chiffre libelle="À confirmer" valeur={nf.format(c.probable)} ton="jaune" />
-        <Chiffre libelle="Lieu écrit ≠ école" valeur={nf.format(c.ecarts)} ton="bleu" detail={c.douteux ? `dont ${nf.format(c.douteux)} fiche(s) au rattachement douteux` : "fiches rattachées"} />
+        <Chiffre libelle="Sans structure" valeur={nf.format(c.sansEcole + c.sansLieu)} ton="rouge" detail={`dont ${nf.format(c.sansLieu)} sans aucun lieu écrit (recensement)`} />
+        <Chiffre libelle="À trancher" valeur={nf.format(c.ecarts)} ton="bleu" detail={c.douteux ? `dont ${nf.format(c.douteux)} fiche(s) au rattachement douteux` : "lieu écrit ≠ structure"} />
+        <Chiffre libelle="À confirmer" valeur={nf.format(c.probable)} ton="jaune" detail="sans structure, nom proche" />
+        <Chiffre libelle="Introuvables" valeur={nf.format(c.introuvable)} ton="rouge" detail="sans structure, lieu inconnu" />
       </div>
 
-      <Carte titre="Vérifier et cocher">
+      {(c.sur > 0 || c.memes > 0) && (
+        <Carte titre="Ce qui est sûr">
+          <div className="flex flex-wrap items-center gap-3 text-[13px]">
+            <CheckCheck className="size-5 text-marque-600" />
+            <span className="min-w-0 flex-1">
+              <b>{nf.format(c.sur)}</b> fiche(s) sans structure dont le lieu écrit désigne une structure sans doute possible ({nf.format(c.surLieux)} lieu(x)) : elles y seront rattachées.{" "}
+              <b>{nf.format(c.memes)}</b> fiche(s) dont le lieu écrit est leur structure, écrite autrement : la structure est confirmée. Aucun choix à faire.
+            </span>
+            {peutEnregistrer ? (
+              <Bouton variante="principal" chargement={envoi} onClick={() => void appliquerSur()}>
+                <CheckCheck /> Appliquer ce qui est sûr
+              </Bouton>
+            ) : (
+              <span className="text-zinc-500">Réservé au DG (et aux administrateurs).</span>
+            )}
+          </div>
+        </Carte>
+      )}
+
+      <Carte titre="Trancher et confirmer">
         <div className="space-y-3 text-[13px]">
           <Segments valeur={onglet} changer={(o) => (setOnglet(o), setPage(1))} options={(Object.keys(ONGLETS) as Onglet[]).map((o) => ({ valeur: o, libelle: `${ONGLETS[o].libelle} (${nf.format(compte(o))} fiches)` }))} />
           <p className="text-zinc-600">{ONGLETS[onglet].aide}</p>
           <div className="flex flex-wrap items-center gap-2">
             <Liste value={dep} onChange={(e) => (setDep(e.target.value), setPage(1))} vide="Tous les départements" options={departements.map((d) => ({ valeur: d, libelle: d }))} />
-            <Saisie placeholder="Chercher un lieu, une école…" value={recherche} onChange={(e) => (setRecherche(e.target.value), setPage(1))} className="w-64" />
+            <Saisie placeholder="Chercher un lieu, une structure…" value={recherche} onChange={(e) => (setRecherche(e.target.value), setPage(1))} className="w-64" />
             <Bouton variante="discret" onClick={() => toutCocher(true)} title="Les lignes affichées (filtre compris) qui ont une école choisie">
               Tout cocher
             </Bouton>
@@ -300,7 +329,7 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
               <thead>
                 <tr>
                   <th>Lieu de service écrit</th>
-                  <th>Rattachée aujourd’hui à</th>
+                  <th>Rattachée à (lieu de service)</th>
                   <th className="text-right">Fiches</th>
                   <th className="w-80">Que faire ?</th>
                 </tr>
@@ -347,7 +376,7 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
                 <tr>
                   <th className="w-10"></th>
                   <th>Lieu de service écrit</th>
-                  <th>École où rattacher</th>
+                  <th>Structure où rattacher</th>
                   <th className="text-right">Fiches</th>
                 </tr>
               </thead>
@@ -417,8 +446,8 @@ function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
         <div className="flex flex-wrap items-center gap-3 text-[13px]">
           <Link2 className="size-5 text-marque-600" />
           <span>
-            <b>{nf.format(fichesARattacher)}</b> fiche(s) seront rattachées à leur école ({nf.format(aRattacher.length)} lieu(x)) ; parmi les écarts : <b>{nf.format(fichesAAligner)}</b> lieu(x) de service corrigé(s),{" "}
-            <b>{nf.format(fichesADetacher)}</b> fiche(s) détachée(s), <b>{nf.format(fichesADeplacer)}</b> rattachée(s) ailleurs. Le lieu écrit des fiches ne change que pour « Garder ».
+            <b>{nf.format(fichesARattacher)}</b> fiche(s) seront rattachées ({nf.format(aRattacher.length)} lieu(x)) ; à trancher : <b>{nf.format(fichesAAligner)}</b> gardée(s) dans leur structure,{" "}
+            <b>{nf.format(fichesADetacher)}</b> détachée(s), <b>{nf.format(fichesADeplacer)}</b> rattachée(s) ailleurs. Le lieu de service suit toujours la structure.
           </span>
           {peutEnregistrer ? (
             <Bouton variante="principal" className="ml-auto" chargement={envoi} disabled={!aRattacher.length && !nDecisions} onClick={enregistrer}>

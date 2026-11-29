@@ -443,10 +443,10 @@ export const ESPACES: Espace[] = [
       {
         groupe: "La base du personnel",
         href: "/personnel/sans-ecole",
-        libelle: "Agents sans école",
+        libelle: "Lieu de service",
         icone: MapPinned,
         visible: traiter,
-        explication: "Les agents dont la fiche dit où ils travaillent mais qu’aucune école ne compte : les rattacher à leur école, d’un coup par lieu écrit. Et les fiches dont le lieu écrit contredit l’école.",
+        explication: "Le lieu de service de chaque agent est sa structure de rattachement. Ici : rattacher les agents dont seul le lieu est écrit, et trancher quand un lieu écrit contredit la structure.",
       },
       {
         groupe: "La base du personnel",
