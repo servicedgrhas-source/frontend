@@ -23,6 +23,8 @@ interface Groupe {
   gardes: number;
 }
 interface Apercu {
+  /** Doublons hors registre d'une fiche du registre (même nom, même naissance) : supprimés. */
+  doublons: number;
   groupes: Groupe[];
   aRetirer: number;
   gardes: { total: number; nomination: number; matricule: number; recensement: number };
@@ -181,6 +183,9 @@ export default function BaseDesRetraits() {
   );
 }
 
+/** Les doublons d'une fiche du registre : fusionnés dans celle-ci, puis supprimés (DG, 30/11/2026). */
+const DOUBLONS = "DOUBLON_FICHE_REGISTRE";
+
 /** Le DG met en retrait, groupe par groupe, après avoir vu combien de fiches partiraient. */
 function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: (t: string) => void }) {
   const [apercu, setApercu] = useState<Apercu | null>(null);
@@ -192,7 +197,7 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
     try {
       const a = await api.get<Apercu>("/recensement/retraits/apercu");
       setApercu(a);
-      setChoisis(new Set(a.groupes.filter((g) => g.aRetirer).map((g) => g.code)));
+      setChoisis(new Set([...a.groupes.filter((g) => g.aRetirer).map((g) => g.code), ...(a.doublons ? [DOUBLONS] : [])]));
     } catch (e) {
       erreur((e as Error).message);
     } finally {
@@ -200,12 +205,17 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
     }
   };
   const total = apercu?.groupes.filter((g) => choisis.has(g.code)).reduce((s, g) => s + g.aRetirer, 0) ?? 0;
+  const doublons = apercu && choisis.has(DOUBLONS) ? apercu.doublons : 0;
   const appliquer = async () => {
-    if (!total || !confirm(`Mettre ${nf(total)} fiche(s) dans la base des retraits ? Elles ne compteront plus dans les effectifs. Rien n’est supprimé : on peut les réintégrer.`)) return;
+    const quoi = [
+      doublons && `supprimer ${nf(doublons)} doublon(s) d’une fiche du registre (leurs informations rejoignent la fiche du registre)`,
+      total && `mettre ${nf(total)} fiche(s) dans la base des retraits (elles ne compteront plus dans les effectifs ; on peut les réintégrer)`,
+    ].filter(Boolean);
+    if (!quoi.length || !confirm(`${quoi.join(", puis ")} ?`.replace(/^./, (c) => c.toUpperCase()))) return;
     setEnvoi(true);
     try {
-      const x = await api.post<{ retires: number }>("/recensement/retraits/appliquer", { motifs: [...choisis] });
-      apres(`${nf(x.retires)} fiche(s) mises dans la base des retraits. Elles ne comptent plus dans les effectifs.`);
+      const x = await api.post<{ retires: number; fusionnees?: number }>("/recensement/retraits/appliquer", { motifs: [...choisis] });
+      apres(`${x.fusionnees ? `${nf(x.fusionnees)} doublon(s) supprimé(s), fusionné(s) dans la fiche du registre. ` : ""}${nf(x.retires)} fiche(s) mises dans la base des retraits. Elles ne comptent plus dans les effectifs.`);
       setApercu(null);
     } catch (e) {
       erreur((e as Error).message);
@@ -222,7 +232,7 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
             <Archive /> Calculer
           </Bouton>
         </div>
-      ) : !apercu.aRetirer ? (
+      ) : !apercu.aRetirer && !apercu.doublons ? (
         <Vide>Plus aucune fiche à mettre en retrait{apercu.dejaRetires ? ` (${nf(apercu.dejaRetires)} déjà dans la base des retraits)` : ""}.</Vide>
       ) : (
         <div className="space-y-3 text-[13px]">
@@ -236,6 +246,19 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
               </tr>
             </thead>
             <tbody>
+              {apercu.doublons > 0 && (
+                <tr>
+                  <td>
+                    <input type="checkbox" aria-label="Doublons d’une fiche du registre" checked={choisis.has(DOUBLONS)} onChange={() => setChoisis((c) => { const n = new Set(c); if (n.has(DOUBLONS)) n.delete(DOUBLONS); else n.add(DOUBLONS); return n; })} />
+                  </td>
+                  <td>
+                    Doublon d’une fiche du registre (même nom, même naissance)
+                    <div className="text-[11px] text-zinc-500">La fiche hors registre est supprimée ; ce qu’elle avait en plus rejoint la fiche du registre, qui reste intacte.</div>
+                  </td>
+                  <td className="font-medium">{nf(apercu.doublons)} supprimé(s)</td>
+                  <td className="text-zinc-500">—</td>
+                </tr>
+              )}
               {apercu.groupes.map((g) => (
                 <tr key={g.code}>
                   <td>
@@ -254,8 +277,8 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
             </p>
           )}
           <div className="flex flex-wrap gap-2">
-            <Bouton variante="principal" chargement={envoi} disabled={!total} onClick={() => void appliquer()}>
-              <Archive /> Mettre {nf(total)} fiche(s) en retrait
+            <Bouton variante="principal" chargement={envoi} disabled={!total && !doublons} onClick={() => void appliquer()}>
+              <Archive /> {doublons ? `Supprimer ${nf(doublons)} doublon(s) et mettre ${nf(total)} fiche(s) en retrait` : `Mettre ${nf(total)} fiche(s) en retrait`}
             </Bouton>
             <Bouton disabled={envoi} onClick={() => setApercu(null)}>
               Annuler
