@@ -338,7 +338,8 @@ export default function EffectifsEcoles() {
                       fonctionnaire). Les volontaires et les communautaires ne comptent pas pour le seuil, mais ils sont dans le personnel compté.
                     </li>
                     <li>
-                      Une même école écrite de plusieurs façons dans les fichiers est comptée une seule fois ; les noms d’écoles sont vérifiés par la DGRHAS.
+                      Chaque agent est compté dans l’école où sa fiche du personnel le rattache : la base du personnel, stabilisée, fait foi (les volontaires et les communautaires du
+                      registre aussi, par leur fiche). Un agent rattaché à une inspection, une DDEPPSA ou une direction est compté dans l’administration.
                     </li>
                     <li>
                       <strong className="tabular-nums">{nf.format(d.donnees.reclassees)}</strong> fonctionnaire(s) ou contractuel(s) comptés dans une nouvelle DDEPPSA (Congo-Oubangui, Djoué-Léfini, Nkéni-Alima).
