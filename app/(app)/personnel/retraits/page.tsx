@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, RotateCcw } from "lucide-react";
+import { Archive, RotateCcw, UserCheck } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useSession } from "@/components/session";
@@ -102,6 +102,7 @@ export default function BaseDesRetraits() {
       />
       {message && <Alerte ton={message.ton}>{message.texte}</Alerte>}
       {dg && <MiseEnRetrait apres={(t) => (setMessage({ ton: "vert", texte: t }), r.recharger())} erreur={(t) => setMessage({ ton: "rouge", texte: t })} />}
+      {dg && <AlignerStatuts apres={(t) => (setMessage({ ton: "vert", texte: t }), r.recharger())} erreur={(t) => setMessage({ ton: "rouge", texte: t })} />}
 
       <Carte titre={`Fiches dans la base des retraits${r.donnees ? ` (${nf(r.donnees.totalRetraits)})` : ""}`}>
         <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -187,6 +188,77 @@ export default function BaseDesRetraits() {
 const DOUBLONS = "DOUBLON_FICHE_REGISTRE";
 
 /** Le DG met en retrait, groupe par groupe, après avoir vu combien de fiches partiraient. */
+/**
+ * Les statuts alignés sur le registre (DG, 30/11/2026) : la fiche prend le statut du registre
+ * (volontaire ou communautaire) ; les gardés qui ne sont pas en poste au registre deviennent fonctionnaires.
+ */
+function AlignerStatuts({ apres, erreur }: { apres: (t: string) => void; erreur: (t: string) => void }) {
+  const [n, setN] = useState<{ versVolontaire: number; versCommunautaire: number; versFonctionnaire: number } | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const calculer = async () => {
+    setEnvoi(true);
+    try {
+      setN(await api.get("/recensement/retraits/statuts"));
+    } catch (e) {
+      erreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  };
+  const total = n ? n.versVolontaire + n.versCommunautaire + n.versFonctionnaire : 0;
+  const appliquer = async () => {
+    if (!n || !total || !confirm(`Changer le statut de ${nf(total)} fiche(s) ?`)) return;
+    setEnvoi(true);
+    try {
+      const x = await api.post<{ versVolontaire: number; versCommunautaire: number; versFonctionnaire: number }>("/recensement/retraits/statuts", {});
+      apres(`${nf(x.versVolontaire + x.versCommunautaire)} statut(s) alignés sur le registre, ${nf(x.versFonctionnaire)} fiche(s) devenues fonctionnaires.`);
+      setN(null);
+    } catch (e) {
+      erreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  };
+  return (
+    <Carte titre="Statuts alignés sur le registre (DG)">
+      {!n ? (
+        <Bouton chargement={envoi} onClick={() => void calculer()}>
+          <UserCheck /> Calculer
+        </Bouton>
+      ) : !total ? (
+        <Vide>Tous les statuts correspondent au registre.</Vide>
+      ) : (
+        <div className="space-y-3 text-[13px]">
+          <Tableau>
+            <tbody>
+              <tr>
+                <td>Deviennent volontaires (volontaires au registre)</td>
+                <td className="text-right font-medium tabular-nums">{nf(n.versVolontaire)}</td>
+              </tr>
+              <tr>
+                <td>Deviennent communautaires (communautaires au registre)</td>
+                <td className="text-right font-medium tabular-nums">{nf(n.versCommunautaire)}</td>
+              </tr>
+              <tr>
+                <td>Deviennent fonctionnaires (pas en poste au registre, gardés pour une nomination, un matricule ou le contrôle)</td>
+                <td className="text-right font-medium tabular-nums">{nf(n.versFonctionnaire)}</td>
+              </tr>
+            </tbody>
+          </Tableau>
+          <div className="flex flex-wrap gap-2">
+            <Bouton variante="principal" chargement={envoi} onClick={() => void appliquer()}>
+              <UserCheck /> Changer {nf(total)} statut(s)
+            </Bouton>
+            <Bouton disabled={envoi} onClick={() => setN(null)}>
+              Annuler
+            </Bouton>
+          </div>
+        </div>
+      )}
+    </Carte>
+  );
+}
+
 function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: (t: string) => void }) {
   const [apercu, setApercu] = useState<Apercu | null>(null);
   const [calcul, setCalcul] = useState(false);
