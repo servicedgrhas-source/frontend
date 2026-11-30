@@ -355,6 +355,9 @@ function ModaleImport({ personnel, fermer, fait }: { personnel: boolean; fermer:
   );
 }
 
+/** Cartes affichées à la fois dans un rapport. */
+const PAR_PAGE = 50;
+
 function DetailRapport({ id, personnel, retour }: { id: number; personnel: boolean; retour: () => void }) {
   const d = useApi<{ rapport: Rapport; lignes: Ligne[] }>(`${API}/${id}`);
   const [filtre, setFiltre] = useState<Ligne["resultat"] | "" | "DECIDES">("");
@@ -494,6 +497,32 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
       (!secteur || l.secteur === secteur) &&
       (!t || `${l.nomComplet} ${l.base?.nom ?? ""} ${l.matricule ?? ""}`.toUpperCase().normalize("NFD").replace(/[̀-ͯ]/g, "").includes(t)),
   );
+  // 50 personnes à la fois (30/11/2026 : les 2 147 cartes de Pointe-Noire d'un coup faisaient 280 000
+  // éléments, 30 s d'affichage) ; « Tout cocher » et les filtres portent toujours sur toute la liste.
+  // La page revient à 1 quand un filtre change.
+  const cleFiltres = [onglet, avancement, filtre, secteur, t].join("|");
+  const [pageDe, setPageDe] = useState({ cle: "", page: 1 });
+  const pages = Math.max(1, Math.ceil(visibles.length / PAR_PAGE));
+  const page = Math.min(pageDe.cle === cleFiltres ? pageDe.page : 1, pages);
+  const allerA = (n: number) => {
+    setPageDe({ cle: cleFiltres, page: n });
+    document.getElementById("cartes-rapport")?.scrollIntoView({ block: "start" });
+  };
+  const affichees = visibles.slice((page - 1) * PAR_PAGE, page * PAR_PAGE);
+  const navigation =
+    pages > 1 ? (
+      <div className="flex items-center justify-between gap-2 text-[13px]">
+        <Bouton variante="discret" disabled={page <= 1} onClick={() => allerA(page - 1)}>
+          ← Précédent
+        </Bouton>
+        <span className="text-zinc-500">
+          Page {page} sur {pages} · personnes {nf.format((page - 1) * PAR_PAGE + 1)} à {nf.format(Math.min(page * PAR_PAGE, visibles.length))} sur {nf.format(visibles.length)}
+        </span>
+        <Bouton variante="discret" disabled={page >= pages} onClick={() => allerA(page + 1)}>
+          Suivant →
+        </Bouton>
+      </div>
+    ) : null;
   const cocher = (ids: number[], oui: boolean) =>
     setCochees((s) => {
       const n = new Set(s);
@@ -875,8 +904,9 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
       ) : !visibles.length ? (
         <Vide>Aucune personne pour ces filtres.</Vide>
       ) : (
-        <div className="space-y-3">
-          {visibles.map((l) => (
+        <div id="cartes-rapport" className="scroll-mt-24 space-y-3">
+          {navigation}
+          {affichees.map((l) => (
             <CarteLigne
               key={l.id}
               l={l}
@@ -896,6 +926,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
               voirRegistre={setVolontaire}
             />
           ))}
+          {navigation}
         </div>
       )}
       {choisir && (
