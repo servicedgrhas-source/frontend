@@ -1,564 +1,280 @@
 "use client";
 
-import { CheckCheck, FileSpreadsheet, Link2, Save, TriangleAlert } from "lucide-react";
-import Link from "next/link";
-import { useMemo, useState } from "react";
+import { Building2, CheckCircle2, Landmark, MapPin, School, Sparkles, Users } from "lucide-react";
+import { useEffect, useState } from "react";
 import { useSession } from "@/components/session";
-import { Alerte, Badge, Bouton, Carte, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide } from "@/components/ui";
+import { Alerte, Bouton, Carte, Chargement, EnTete, Tableau } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { CYCLES, peut } from "@/lib/libelles";
 
 /*
- * Lieu de service (29/11/2026, d'abord « Agents sans école », 21/11) : le lieu de service d'un agent
- * EST sa structure de rattachement. Les fiches sans structure dont le lieu est seulement écrit se
- * rattachent ici, d'un coup par lieu écrit ; un lieu écrit qui contredit la structure (ancien texte,
- * import, état nominatif : gardé à part sur la fiche) se tranche ici. Ce qui est sûr se fait d'un bouton.
+ * Lieu de service (DG, 30/11/2026) : le placement général. Chaque agent reçoit une structure réelle,
+ * école ou administration, par une règle fixe ; les écoles que l'organigramme ne connaît sous aucune
+ * forme sont créées sous leur inspection (jamais sous une DDEPPSA). Plus de liste « à confirmer » ni
+ * « à contrôler » : une fois fait, la page dit que tout est fait, et les nouvelles fiches sont
+ * placées de la même façon.
  */
 
-type Etat = "SUR" | "PROBABLE" | "INTROUVABLE";
+type Regle = "LIEU" | "PROCHE" | "ECOLE_CREEE" | "DDEPPSA" | "DGRHAS";
+type Sous = "INSPECTION_ECRITE" | "INSPECTION_DU_LIEU" | "INSPECTION_DE_LA_LOCALITE" | "INSPECTION_DU_CYCLE";
 
-interface StructureCourte {
-  id: number;
-  nom: string;
-  type: string;
-  cycle: string | null;
-  localite: string | null;
+interface Resume {
+  total: number;
+  avecStructure: number;
+  placees: number;
+  parRegle: Partial<Record<Regle, number>>;
+  ecolesCreees: number;
+  ecolesSous: Partial<Record<Sous, number>>;
+  lieuxGardes: number;
+  lieuxDeplaces: number;
+  parDepartement: Record<string, number>;
+  duree: number;
 }
 
-interface Lieu {
-  cle: string;
-  lieu: string;
-  departementId: number | null;
-  departement: string | null;
-  cycle: string | null;
-  fiches: number;
-  statuts: Record<string, number>;
-  etat: Etat;
-  ressemblance: number | null;
-  proposee: StructureCourte | null;
-  autres: StructureCourte[];
-  cochee: boolean;
+interface Apercu {
+  parRegle: Partial<Record<Regle, number>>;
+  placees: number;
+  ecolesCreees: number;
+  ecolesSous: Partial<Record<Sous, number>>;
+  lieuxDeplaces: number;
+  lieuxGardes: number;
+  ecoles: { nom: string; fiches: number; cycle: string | null }[];
 }
 
-interface Ecart {
-  cle: string;
-  lieu: string;
-  fiches: number;
-  cycle: string | null;
-  departementId: number | null;
-  departement: string | null;
-  rattachee: StructureCourte | null;
-  /** La structure que le lieu écrit désigne plutôt (sûre, ou à confirmer). */
-  autre: StructureCourte | null;
-  autreSure: boolean;
-  autres: StructureCourte[];
-  /** Pourquoi le rattachement est sans doute faux (cycle différent, nom de lieu…), ou null. */
-  douteux: string | null;
-}
-
-/** Décision sur un écart : garder (corriger le texte), détacher, ou rattacher ailleurs (« VERS:id »). */
-type DecisionEcart = "" | "GARDER" | "DETACHER" | `VERS:${number}`;
-
-interface Analyse {
-  compteurs: { sansEcole: number; sansLieu: number; sur: number; surLieux: number; memes: number; probable: number; introuvable: number; ecarts: number; douteux: number };
-  lieux: Lieu[];
-  ecarts: Ecart[];
-}
-
-interface StructureListe {
-  id: number;
-  type: string;
-  nom: string;
-  departementId: number | null;
-  cycle: string | null;
-  localite: string | null;
-  actif: boolean;
-}
-
-type Onglet = "ECARTS" | "PROBABLE" | "INTROUVABLE";
-const RANG_CENTRALE = ["DGRHAS", "MINISTERE", "CABINET", "DIRECTION_GENERALE", "INSPECTION_GENERALE", "DIRECTION_DGRHAS", "DIRECTION_CENTRALE", "ORGANISME_TUTELLE", "SERVICE_DGRHAS", "SERVICE", "BUREAU_DGRHAS"];
-
-const ONGLETS: Record<Onglet, { libelle: string; aide: string }> = {
-  ECARTS: {
-    libelle: "À trancher",
-    aide: "Ces fiches sont rattachées à une structure (c’est leur lieu de service), mais un autre lieu a été écrit pour elles (ancienne fiche, import, état nominatif). Pour chaque ligne, choisissez : garder la structure (le lieu écrit est oublié), rattacher à la structure du lieu écrit, ou détacher (rattachement faux : les fiches repassent « sans structure » avec leur lieu écrit). Les cas douteux (cycle différent, simple nom de lieu…) sont en tête. Le nombre de fiches ouvre la liste.",
-  },
-  PROBABLE: {
-    libelle: "À confirmer",
-    aide: "Fiches sans structure : une structure au nom proche, ou plusieurs possibles. Choisissez la bonne dans la liste, puis cochez. Dans le doute, laissez décoché : rien ne change.",
-  },
-  INTROUVABLE: {
-    libelle: "Introuvables",
-    aide: "Fiches sans structure : aucune structure de l’organigramme ne ressemble au lieu écrit (souvent un village, ou une école absente de l’organigramme). Choisissez la structure dans la liste si vous la connaissez ; sinon l’école est à ajouter (Structures › Répertoire officiel ou Écoles à contrôler), ou la personne se retrouvera au recensement.",
-  },
-};
+type Etat =
+  | { etat: "A_FAIRE"; apercu: Apercu | null; total: number; sans: number; ecrits: number; erreur: string | null }
+  | { etat: "EN_COURS"; depuis: number; total: number; sans: number; ecrits: number }
+  | { etat: "FAIT"; le: string; par: string | null; resume: Resume; depuis: number; total: number; sans: number; ecrits: number; erreur: string | null };
 
 const nf = new Intl.NumberFormat("fr-FR");
-const TAILLE = 50;
-const STATUTS: Record<string, string> = { FONCTIONNAIRE: "fonct.", CONTRACTUEL: "contr.", VOLONTAIRE: "vol.", COMMUNAUTAIRE: "comm." };
+
+const REGLES: { code: Regle; libelle: string; detail: string; icone: React.ReactNode }[] = [
+  { code: "LIEU", libelle: "Lieu écrit reconnu", detail: "le lieu écrit sur la fiche désigne une école ou une administration de l’organigramme", icone: <MapPin className="size-4" /> },
+  { code: "PROCHE", libelle: "Nom proche", detail: "le lieu écrit ressemble à une structure : la plus proche", icone: <School className="size-4" /> },
+  { code: "ECOLE_CREEE", libelle: "École créée", detail: "école que l’organigramme ne connaissait sous aucune forme : créée sous son inspection", icone: <Sparkles className="size-4" /> },
+  { code: "DDEPPSA", libelle: "Direction départementale", detail: "lieu vague (village, quartier) ou absent : la DDEPPSA du département de l’agent", icone: <Building2 className="size-4" /> },
+  { code: "DGRHAS", libelle: "DGRHAS", detail: "ni lieu reconnaissable ni département", icone: <Landmark className="size-4" /> },
+];
+
+const SOUS: Record<Sous, string> = {
+  INSPECTION_ECRITE: "l’inspection écrite sur les fiches",
+  INSPECTION_DU_LIEU: "l’inspection dont le lieu est dans le nom de l’école",
+  INSPECTION_DE_LA_LOCALITE: "l’inspection des écoles de la même localité",
+  INSPECTION_DU_CYCLE: "une inspection du même cycle du département",
+};
 
 export default function Page() {
   const { profil } = useSession();
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS.</Alerte>;
-  return <SansEcole peutEnregistrer={peut.modifierConfiguration(profil.role)} />;
+  return <LieuDeService peutLancer={peut.modifierConfiguration(profil.role)} />;
 }
 
-function SansEcole({ peutEnregistrer }: { peutEnregistrer: boolean }) {
-  const a = useApi<Analyse>("/recensement/sans-ecole");
-  const structures = useApi<StructureListe[]>("/structures");
-  const [onglet, setOnglet] = useState<Onglet>("ECARTS");
-  const [dep, setDep] = useState("");
-  // Les fiches d'un groupe, ouvertes dans une fenêtre (DG, 23/11/2026 : « il doit afficher les 11 »)
-  const [groupe, setGroupe] = useState<{ sorte: "lieu" | "ecart"; cle: string; titre: string } | null>(null);
-  const [recherche, setRecherche] = useState("");
-  const [page, setPage] = useState(1);
-  // Choix : lieu → école choisie (cochée) ; écarts cochés
-  const [choix, setChoix] = useState<Record<string, number> | null>(null);
-  const [ecoleDe, setEcoleDe] = useState<Record<string, number>>({});
-  const [decisions, setDecisions] = useState<Record<string, DecisionEcart>>({});
-  const [douteuxSeuls, setDouteuxSeuls] = useState(false);
+function LieuDeService({ peutLancer }: { peutLancer: boolean }) {
+  const e = useApi<Etat>("/recensement/sans-ecole/placement");
   const [envoi, setEnvoi] = useState(false);
-  const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const d = e.donnees;
+  // Pendant l'opération, ou tant que l'aperçu se calcule : relu toutes les 4 secondes
+  const attendre = !!d && (d.etat === "EN_COURS" || (d.etat === "A_FAIRE" && !d.apercu));
+  const { recharger } = e;
+  useEffect(() => {
+    if (!attendre) return;
+    const t = setInterval(recharger, 4000);
+    return () => clearInterval(t);
+  }, [attendre, recharger]);
 
-  const r = a.donnees;
-  // (les lieux trouvés à coup sûr ne sont pas listés : « Appliquer ce qui est sûr » les rattache)
-  const coches = choix ?? {};
-  const ecolesParDep = useMemo(() => {
-    const m = new Map<number, StructureListe[]>();
-    for (const s of structures.donnees ?? [])
-      if (s.actif && s.departementId && (s.type === "ETABLISSEMENT" || s.type === "INSPECTION" || s.type === "DDEPPSA")) m.set(s.departementId, [...(m.get(s.departementId) ?? []), s]);
-    for (const l of m.values()) l.sort((x, y) => x.nom.localeCompare(y.nom, "fr"));
-    return m;
-  }, [structures.donnees]);
-  // Les administrations centrales (DGRHAS, directions, INRAP…) : sans département, proposées partout
-  // (29/11/2026 : le personnel travaille dans une école ou dans une administration)
-  const centrales = useMemo(
-    () =>
-      (structures.donnees ?? [])
-        .filter((s) => s.actif && !s.departementId && s.type !== "ETABLISSEMENT")
-        // Les grandes structures d'abord (DGRHAS, directions générales…), les bureaux à la fin
-        .sort((x, y) => RANG_CENTRALE.indexOf(x.type) - RANG_CENTRALE.indexOf(y.type) || x.nom.localeCompare(y.nom, "fr")),
-    [structures.donnees],
-  );
+  if (e.erreur) return <Alerte>{e.erreur}</Alerte>;
+  if (!d) return <Chargement />;
 
-  if (a.erreur) return <Alerte>{a.erreur}</Alerte>;
-  if (!r) return <Chargement />;
-
-  const departements = [...new Set([...r.lieux.map((l) => l.departement), ...r.ecarts.map((e) => e.departement)].filter((x): x is string => !!x))].sort((x, y) => x.localeCompare(y, "fr"));
-  const q = recherche.trim().toUpperCase();
-  const lieux = onglet === "ECARTS" ? [] : r.lieux.filter((l) => l.etat === onglet && (!dep || l.departement === dep) && (!q || `${l.lieu} ${l.proposee?.nom ?? ""}`.toUpperCase().includes(q)));
-  const ecarts = onglet !== "ECARTS" ? [] : r.ecarts.filter((e) => (!dep || e.departement === dep) && (!douteuxSeuls || !!e.douteux) && (!q || `${e.lieu} ${e.rattachee?.nom ?? ""}`.toUpperCase().includes(q)));
-  const total = onglet === "ECARTS" ? ecarts.length : lieux.length;
-  const pages = Math.max(1, Math.ceil(total / TAILLE));
-  const p0 = Math.min(page, pages);
-  const tranche = <T,>(l: T[]) => l.slice((p0 - 1) * TAILLE, p0 * TAILLE);
-
-  const ecoleChoisie = (l: Lieu) => ecoleDe[l.cle] ?? coches[l.cle] ?? l.proposee?.id ?? null;
-  const cocher = (l: Lieu, oui: boolean) => {
-    const id = ecoleChoisie(l);
-    const n = { ...coches };
-    if (oui && id) n[l.cle] = id;
-    else delete n[l.cle];
-    setChoix(n);
-  };
-  const choisirEcole = (l: Lieu, id: number) => {
-    setEcoleDe((x) => ({ ...x, [l.cle]: id }));
-    const n = { ...coches };
-    if (id) n[l.cle] = id;
-    else delete n[l.cle];
-    setChoix(n);
-  };
-  const toutCocher = (oui: boolean) => {
-    if (onglet === "ECARTS") {
-      // « Tout cocher » garde les rattachements qui ne sont pas douteux ; les douteux se décident un à un
-      const n = { ...decisions };
-      for (const e of ecarts)
-        if (!oui) delete n[e.cle];
-        else if (!e.douteux) n[e.cle] = "GARDER";
-      setDecisions(n);
-      return;
-    }
-    const n = { ...coches };
-    for (const l of lieux) {
-      const id = ecoleChoisie(l);
-      if (oui && id) n[l.cle] = id;
-      else delete n[l.cle];
-    }
-    setChoix(n);
-  };
-  const optionsEcoles = (l: Lieu) => {
-    const vus = new Set<number>();
-    const premiers = [l.proposee, ...l.autres].filter((s): s is StructureCourte => !!s && !vus.has(s.id) && !!vus.add(s.id));
-    const duDep = (l.departementId ? (ecolesParDep.get(l.departementId) ?? []) : []).filter((s) => !vus.has(s.id) && (!l.cycle || !s.cycle || s.cycle === l.cycle || s.type !== "ETABLISSEMENT"));
-    return [
-      ...premiers.map((s) => ({ valeur: s.id, libelle: `${s.nom}${s.localite ? ` (${s.localite})` : ""}` })),
-      ...duDep.map((s) => ({ valeur: s.id, libelle: `${s.nom}${s.localite ? ` (${s.localite})` : ""}` })),
-      ...centrales.filter((s) => !vus.has(s.id)).map((s) => ({ valeur: s.id, libelle: `${s.nom} — administration centrale` })),
-    ];
-  };
-
-  const aRattacher = Object.entries(coches);
-  const fichesARattacher = aRattacher.reduce((n, [cle]) => n + (r.lieux.find((l) => l.cle === cle)?.fiches ?? 0), 0);
-  const fichesDe = (d: (x: DecisionEcart) => boolean) => Object.entries(decisions).filter(([, x]) => d(x)).reduce((n, [cle]) => n + (r.ecarts.find((e) => e.cle === cle)?.fiches ?? 0), 0);
-  const fichesAAligner = fichesDe((x) => x === "GARDER");
-  const fichesADetacher = fichesDe((x) => x === "DETACHER");
-  const fichesADeplacer = fichesDe((x) => x.startsWith("VERS:"));
-  const nDecisions = Object.values(decisions).filter(Boolean).length;
-  const optionsEcart = (e: Ecart) => {
-    const vus = new Set<number>(e.rattachee ? [e.rattachee.id] : []);
-    const ailleurs = [e.autre, ...e.autres].filter((x): x is StructureCourte => !!x && !vus.has(x.id) && !!vus.add(x.id));
-    const duDep = (e.departementId ? (ecolesParDep.get(e.departementId) ?? []) : []).filter((x) => !vus.has(x.id) && (!e.cycle || !x.cycle || x.cycle === e.cycle || x.type !== "ETABLISSEMENT"));
-    return [
-      { valeur: "GARDER", libelle: `Garder : ${e.rattachee?.nom ?? "?"} (oublier le lieu écrit)` },
-      { valeur: "DETACHER", libelle: "Détacher : rattachement faux (repasse « sans structure »)" },
-      ...ailleurs.map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom}${x.id === e.autre?.id ? (e.autreSure ? " (proposé)" : " (à confirmer)") : ""}` })),
-      ...duDep.map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom}${x.localite ? ` (${x.localite})` : ""}` })),
-      ...centrales.filter((x) => !vus.has(x.id)).map((x) => ({ valeur: `VERS:${x.id}`, libelle: `Rattacher à : ${x.nom} — administration centrale` })),
-    ];
-  };
-
-  const enregistrer = async () => {
-    const quoi = [
-      fichesARattacher && `rattacher ${nf.format(fichesARattacher)} fiche(s) à leur structure`,
-      fichesAAligner && `garder la structure de ${nf.format(fichesAAligner)} fiche(s)`,
-      fichesADetacher && `détacher ${nf.format(fichesADetacher)} fiche(s) mal rattachée(s)`,
-      fichesADeplacer && `rattacher ailleurs ${nf.format(fichesADeplacer)} fiche(s) mal rattachée(s)`,
-    ].filter(Boolean);
-    if (!confirm(`Confirmer : ${quoi.join(", ")} ?`)) return;
+  const lancer = async () => {
+    if (!confirm("Placer tous les agents maintenant ? Chaque fiche sans structure reçoit une école ou une administration, et les écoles inconnues sont créées sous leur inspection.")) return;
     setEnvoi(true);
-    setMessage(null);
+    setErreur(null);
     try {
-      const d = Object.entries(decisions);
-      const x = await api.post<{ rattachees: number; alignees: number; detachees: number; deplacees: number; refus: string[] }>("/recensement/sans-ecole/appliquer", {
-        rattacher: aRattacher.map(([cle, structureId]) => ({ cle, structureId })),
-        aligner: d.filter(([, v]) => v === "GARDER").map(([cle]) => cle),
-        detacher: d.filter(([, v]) => v === "DETACHER").map(([cle]) => cle),
-        deplacer: d.filter(([, v]) => v.startsWith("VERS:")).map(([cle, v]) => ({ cle, structureId: Number(v.slice(5)) })),
-      });
-      setMessage({
-        ton: "vert",
-        texte: `Enregistré : ${nf.format(x.rattachees)} fiche(s) rattachée(s), ${nf.format(x.alignees)} fiche(s) gardée(s) dans leur structure, ${nf.format(x.detachees)} fiche(s) détachée(s), ${nf.format(x.deplacees)} fiche(s) rattachée(s) ailleurs.${x.refus.length ? ` Non fait (${x.refus.length}) : ${x.refus.slice(0, 3).join(" ; ")}` : ""} Leur lieu de service est maintenant le nom de leur structure.${x.detachees ? " Les fiches détachées sont dans « À confirmer » ou « Introuvables », avec leur lieu écrit." : ""}`,
-      });
-      setChoix(null);
-      setEcoleDe({});
-      setDecisions({});
-      a.recharger();
-    } catch (e) {
-      setMessage({ ton: "rouge", texte: (e as Error).message });
+      await api.post("/recensement/sans-ecole/placement", {});
+      recharger();
+    } catch (x) {
+      setErreur((x as Error).message);
     } finally {
       setEnvoi(false);
     }
   };
 
-  const c = r.compteurs;
-  const compte = (o: Onglet) => (o === "ECARTS" ? c.ecarts : o === "PROBABLE" ? c.probable : c.introuvable);
-  const appliquerSur = async () => {
-    if (!confirm(`Appliquer ce qui est sûr : rattacher ${nf.format(c.sur)} fiche(s) à la structure que leur lieu écrit désigne sans doute possible, et confirmer la structure de ${nf.format(c.memes)} fiche(s) dont le lieu écrit la désigne, écrite autrement ?`)) return;
-    setEnvoi(true);
-    setMessage(null);
-    try {
-      const x = await api.post<{ confirmees: number; rattachees: number; refus: string[] }>("/recensement/sans-ecole/appliquer", { sur: true, rattacher: [], aligner: [], detacher: [], deplacer: [] });
-      setMessage({ ton: "vert", texte: `Fait : ${nf.format(x.rattachees)} fiche(s) rattachée(s), ${nf.format(x.confirmees)} structure(s) confirmée(s). Leur lieu de service est le nom de leur structure.${x.refus.length ? ` Non fait (${x.refus.length}) : ${x.refus.slice(0, 3).join(" ; ")}` : ""}` });
-      a.recharger();
-    } catch (e) {
-      setMessage({ ton: "rouge", texte: (e as Error).message });
-    } finally {
-      setEnvoi(false);
-    }
-  };
+  if (d.etat === "FAIT") return <Termine d={d} />;
+  const echec = erreur ?? (d.etat === "A_FAIRE" ? d.erreur : null);
+
   return (
     <div className="space-y-4">
       <EnTete
         titre="Lieu de service"
-        sousTitre="Le lieu de service d’un agent est sa structure de rattachement : une seule information, la même sur la fiche, dans les pages des écoles, les notes et les Excel. Ici : rattacher les agents dont le lieu est seulement écrit, et trancher quand un lieu écrit contredit la structure. Une décision vaut pour toutes les fiches qui écrivent le même lieu."
+        sousTitre="Le lieu de service d’un agent est sa structure de rattachement. Le placement général donne une structure réelle, école ou administration, à chaque agent qui n’en a pas encore, par des règles fixes : plus aucun agent ne flotte, et le système reste stable ensuite (les nouvelles fiches sont placées de la même façon)."
       />
-      {message && <Alerte ton={message.ton}>{message.texte}</Alerte>}
+      {echec && <Alerte>L’opération n’a pas abouti : {echec}. Rien n’a été changé ; vous pouvez la relancer.</Alerte>}
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        <Chiffre libelle="Sans structure" valeur={nf.format(c.sansEcole + c.sansLieu)} ton="rouge" detail={`dont ${nf.format(c.sansLieu)} sans aucun lieu écrit (recensement)`} />
-        <Chiffre libelle="À trancher" valeur={nf.format(c.ecarts)} ton="bleu" detail={c.douteux ? `dont ${nf.format(c.douteux)} fiche(s) au rattachement douteux` : "lieu écrit ≠ structure"} />
-        <Chiffre libelle="À confirmer" valeur={nf.format(c.probable)} ton="jaune" detail="sans structure, nom proche" />
-        <Chiffre libelle="Introuvables" valeur={nf.format(c.introuvable)} ton="rouge" detail="sans structure, lieu inconnu" />
-      </div>
-
-      {(c.sur > 0 || c.memes > 0) && (
-        <Carte titre="Ce qui est sûr">
-          <div className="flex flex-wrap items-center gap-3 text-[13px]">
-            <CheckCheck className="size-5 text-marque-600" />
-            <span className="min-w-0 flex-1">
-              <b>{nf.format(c.sur)}</b> fiche(s) sans structure dont le lieu écrit désigne une structure sans doute possible ({nf.format(c.surLieux)} lieu(x)) : elles y seront rattachées.{" "}
-              <b>{nf.format(c.memes)}</b> fiche(s) dont le lieu écrit est leur structure, écrite autrement : la structure est confirmée. Aucun choix à faire.
-            </span>
-            {peutEnregistrer ? (
-              <Bouton variante="principal" chargement={envoi} onClick={() => void appliquerSur()}>
-                <CheckCheck /> Appliquer ce qui est sûr
-              </Bouton>
-            ) : (
-              <span className="text-zinc-500">Réservé au DG (et aux administrateurs).</span>
-            )}
+      {d.etat === "EN_COURS" ? (
+        <Carte>
+          <div className="flex items-center gap-4 py-6">
+            <span className="size-10 animate-spin rounded-full border-4 border-marque-200 border-t-marque-600" />
+            <div>
+              <div className="text-[15px] font-semibold text-encre">Placement de tous les agents en cours…</div>
+              <div className="text-[13px] text-zinc-500">Cela prend environ une minute. La page se met à jour seule.</div>
+            </div>
           </div>
         </Carte>
-      )}
-
-      <Carte titre="Trancher et confirmer">
-        <div className="space-y-3 text-[13px]">
-          <Segments valeur={onglet} changer={(o) => (setOnglet(o), setPage(1))} options={(Object.keys(ONGLETS) as Onglet[]).map((o) => ({ valeur: o, libelle: `${ONGLETS[o].libelle} (${nf.format(compte(o))} fiches)` }))} />
-          <p className="text-zinc-600">{ONGLETS[onglet].aide}</p>
-          <div className="flex flex-wrap items-center gap-2">
-            <Liste value={dep} onChange={(e) => (setDep(e.target.value), setPage(1))} vide="Tous les départements" options={departements.map((d) => ({ valeur: d, libelle: d }))} />
-            <Saisie placeholder="Chercher un lieu, une structure…" value={recherche} onChange={(e) => (setRecherche(e.target.value), setPage(1))} className="w-64" />
-            <Bouton variante="discret" onClick={() => toutCocher(true)} title="Les lignes affichées (filtre compris) qui ont une école choisie">
-              Tout cocher
-            </Bouton>
-            <Bouton variante="discret" onClick={() => toutCocher(false)}>
-              Tout décocher
-            </Bouton>
-            {onglet === "ECARTS" && (
-              <label className="flex cursor-pointer items-center gap-1.5 text-zinc-600">
-                <input type="checkbox" checked={douteuxSeuls} onChange={(e) => (setDouteuxSeuls(e.target.checked), setPage(1))} /> Seulement les rattachements douteux ({nf.format(c.douteux)} fiches)
-              </label>
-            )}
-            <span className="ml-auto text-zinc-500">{nf.format(total)} lieu(x)</span>
-          </div>
-
-          {!total ? (
-            <Vide>Rien dans cette liste.</Vide>
-          ) : onglet === "ECARTS" ? (
-            <Tableau>
-              <thead>
-                <tr>
-                  <th>Lieu de service écrit</th>
-                  <th>Rattachée à (lieu de service)</th>
-                  <th className="text-right">Fiches</th>
-                  <th className="w-80">Que faire ?</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tranche(ecarts).map((e) => (
-                  <tr key={e.cle}>
-                    <td>
-                      <div className="font-medium">« {e.lieu} »</div>
-                      {e.cycle && <div className="text-[11px] text-zinc-500">fiches du {CYCLES[e.cycle]?.toLowerCase() ?? e.cycle}</div>}
-                      {e.douteux && (
-                        <div className="mt-0.5 flex items-start gap-1 text-[11px] font-medium text-rouge-600">
-                          <TriangleAlert className="mt-px size-3.5 shrink-0" /> Rattachement douteux : {e.douteux}
-                        </div>
-                      )}
-                      {e.autre && <div className="text-[11px] text-or-700">Le lieu écrit désigne {e.autreSure ? "plutôt" : "peut-être"} « {e.autre.nom} »{e.autreSure ? "" : " (à confirmer)"}.</div>}
-                    </td>
-                    <td>
-                      <div>{e.rattachee?.nom ?? "—"}</div>
-                      <div className="text-[11px] text-zinc-500">{e.departement ?? ""}</div>
-                    </td>
-                    <td className="text-right tabular-nums">
-                      <button type="button" className="cursor-pointer font-medium text-marque-700 hover:underline" title="Voir ces fiches" onClick={() => setGroupe({ sorte: "ecart", cle: e.cle, titre: `« ${e.lieu} » · rattachées à ${e.rattachee?.nom ?? "?"}` })}>
-                        {nf.format(e.fiches)}
-                      </button>
-                    </td>
-                    <td>
-                      <Liste
-                        className={`w-80 max-w-full ${decisions[e.cle] === "DETACHER" ? "ring-2 ring-rouge-200" : ""}`}
-                        title={optionsEcart(e).find((o) => o.valeur === decisions[e.cle])?.libelle}
-                        value={decisions[e.cle] ?? ""}
-                        vide="Ne rien changer"
-                        onChange={(x) => setDecisions((d) => ({ ...d, [e.cle]: x.target.value as DecisionEcart }))}
-                        options={optionsEcart(e)}
-                      />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </Tableau>
+      ) : (
+        <Carte titre="Ce que fera le placement général">
+          {!d.apercu ? (
+            <div className="flex items-center gap-3 py-4 text-[13px] text-zinc-500">
+              <span className="size-5 animate-spin rounded-full border-2 border-marque-200 border-t-marque-600" /> Calcul de ce qui sera fait, sur les {nf.format(d.sans)} fiches sans structure…
+            </div>
           ) : (
-            <Tableau>
-              <thead>
-                <tr>
-                  <th className="w-10"></th>
-                  <th>Lieu de service écrit</th>
-                  <th>Structure où rattacher</th>
-                  <th className="text-right">Fiches</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tranche(lieux).map((l) => (
-                  <tr key={l.cle}>
-                    <td>
-                      <input type="checkbox" checked={!!coches[l.cle]} disabled={!ecoleChoisie(l)} title={ecoleChoisie(l) ? undefined : "Choisissez d’abord l’école"} onChange={(x) => cocher(l, x.target.checked)} />
-                    </td>
-                    <td>
-                      <div className="font-medium">« {l.lieu} »</div>
-                      <div className="text-[11px] text-zinc-500">
-                        {l.departement ?? "département non renseigné"}
-                        {l.cycle ? ` · ${CYCLES[l.cycle] ?? l.cycle}` : ""}
-                      </div>
-                    </td>
-                    <td className="min-w-72">
-                      <Liste
-                        value={ecoleChoisie(l) ?? ""}
-                        vide={l.etat === "INTROUVABLE" ? "Choisir l’école ou l’administration…" : undefined}
-                        onChange={(e) => choisirEcole(l, Number(e.target.value))}
-                        options={optionsEcoles(l)}
-                      />
-                      {l.ressemblance !== null && l.etat !== "INTROUVABLE" && (
-                        <div className="mt-0.5">
-                          <Badge ton={l.ressemblance >= 95 ? "vert" : "jaune"} titre="Ressemblance du lieu écrit et du nom de l’école">
-                            noms à {l.ressemblance} %
-                          </Badge>
-                        </div>
-                      )}
-                    </td>
-                    <td className="text-right whitespace-nowrap">
-                      <button type="button" className="cursor-pointer font-medium text-marque-700 tabular-nums hover:underline" title="Voir ces fiches" onClick={() => setGroupe({ sorte: "lieu", cle: l.cle, titre: `« ${l.lieu} »${l.departement ? ` · ${l.departement}` : ""}` })}>
-                        {nf.format(l.fiches)}
-                      </button>
-                      <div className="text-[11px] text-zinc-500">
-                        {Object.entries(l.statuts)
-                          .map(([s, n]) => `${n} ${STATUTS[s] ?? s.toLowerCase()}`)
-                          .join(", ")}
-                      </div>
-                    </td>
+            <div className="space-y-4 text-[13px]">
+              <p className="text-zinc-600">
+                <b>{nf.format(d.apercu.placees)}</b> agent(s) recevront leur lieu de service. Les {nf.format(d.ecrits)} fiche(s) dont un autre lieu avait été écrit gardent leur structure
+                {d.apercu.lieuxDeplaces ? <>, sauf {nf.format(d.apercu.lieuxDeplaces)} au rattachement douteux qui passent à la structure que leur lieu écrit désigne sans doute possible</> : null}.
+              </p>
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Règle</th>
+                    <th>Ce qu’elle fait</th>
+                    <th className="text-right">Agents</th>
                   </tr>
-                ))}
-              </tbody>
-            </Tableau>
-          )}
-          {pages > 1 && (
-            <div className="flex items-center justify-between">
-              <Bouton variante="discret" disabled={p0 <= 1} onClick={() => setPage(p0 - 1)}>
-                ← Précédent
-              </Bouton>
-              <span className="text-zinc-500">
-                Page {p0} sur {pages}
-              </span>
-              <Bouton variante="discret" disabled={p0 >= pages} onClick={() => setPage(p0 + 1)}>
-                Suivant →
-              </Bouton>
+                </thead>
+                <tbody>
+                  {REGLES.map((r) => (
+                    <tr key={r.code}>
+                      <td className="font-medium whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1.5 align-middle text-marque-700">{r.icone}</span> {r.libelle}
+                      </td>
+                      <td className="text-zinc-600">{r.detail}</td>
+                      <td className="text-right font-semibold tabular-nums">{nf.format(d.apercu!.parRegle[r.code] ?? 0)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Tableau>
+              {d.apercu.ecolesCreees > 0 && (
+                <div className="rounded-2xl bg-marque-50 p-4">
+                  <div className="font-semibold text-marque-800">{nf.format(d.apercu.ecolesCreees)} école(s) à créer dans l’organigramme, chacune sous une inspection (jamais sous une DDEPPSA)</div>
+                  <ul className="mt-1 list-disc pl-5 text-zinc-600">
+                    {(Object.keys(SOUS) as Sous[])
+                      .filter((k) => d.apercu!.ecolesSous[k])
+                      .map((k) => (
+                        <li key={k}>
+                          {nf.format(d.apercu!.ecolesSous[k]!)} sous {SOUS[k]}
+                        </li>
+                      ))}
+                  </ul>
+                  <div className="mt-2 text-[12px] text-zinc-500">
+                    Les plus nombreuses :{" "}
+                    {d.apercu.ecoles
+                      .slice(0, 12)
+                      .map((x) => `${x.nom}${x.cycle ? ` (${CYCLES[x.cycle]?.toLowerCase() ?? x.cycle})` : ""} · ${x.fiches}`)
+                      .join(" ; ")}
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-3">
+                {peutLancer ? (
+                  <Bouton variante="principal" chargement={envoi} onClick={() => void lancer()}>
+                    <CheckCircle2 /> Placer tous les agents
+                  </Bouton>
+                ) : (
+                  <span className="text-zinc-500">Le placement est lancé par le DG (ou un administrateur).</span>
+                )}
+              </div>
             </div>
           )}
-        </div>
-      </Carte>
-
-      <ExcelDDEPPSA departements={[...new Map([...r.lieux, ...r.ecarts].filter((x) => x.departementId && x.departement).map((x) => [x.departementId as number, x.departement as string])).entries()].sort((x, y) => x[1].localeCompare(y[1], "fr"))} />
-      {groupe && <FichesDuGroupe groupe={groupe} fermer={() => setGroupe(null)} />}
-
-      <Carte titre="Enregistrer">
-        <div className="flex flex-wrap items-center gap-3 text-[13px]">
-          <Link2 className="size-5 text-marque-600" />
-          <span>
-            <b>{nf.format(fichesARattacher)}</b> fiche(s) seront rattachées ({nf.format(aRattacher.length)} lieu(x)) ; à trancher : <b>{nf.format(fichesAAligner)}</b> gardée(s) dans leur structure,{" "}
-            <b>{nf.format(fichesADetacher)}</b> détachée(s), <b>{nf.format(fichesADeplacer)}</b> rattachée(s) ailleurs. Le lieu de service suit toujours la structure.
-          </span>
-          {peutEnregistrer ? (
-            <Bouton variante="principal" className="ml-auto" chargement={envoi} disabled={!aRattacher.length && !nDecisions} onClick={enregistrer}>
-              <Save /> Enregistrer
-            </Bouton>
-          ) : (
-            <span className="ml-auto text-zinc-500">L’enregistrement est réservé au DG (et aux administrateurs).</span>
-          )}
-        </div>
-      </Carte>
+        </Carte>
+      )}
     </div>
   );
 }
 
-/** Exactement les fiches d'un groupe : nom (vers la fiche), naissance, statut, matricule, inspection écrite. */
-function FichesDuGroupe({ groupe, fermer }: { groupe: { sorte: "lieu" | "ecart"; cle: string; titre: string }; fermer: () => void }) {
-  const f = useApi<{ id: number; nom: string; statut: string; naissance: string | null; matricule: string | null; telephone: string | null; inspection: string | null; ecole: string | null; cycle: string | null; source: string | null }[]>(`/recensement/sans-ecole/fiches?sorte=${groupe.sorte}&cle=${encodeURIComponent(groupe.cle)}`);
+/** Le compte rendu, une fois l'opération faite. */
+function Termine({ d }: { d: Extract<Etat, { etat: "FAIT" }> }) {
+  const r = d.resume;
+  const le = new Date(d.le);
+  const deps = Object.entries(r.parDepartement).sort((a, b) => b[1] - a[1]);
+  const max = Math.max(1, ...deps.map(([, n]) => n));
   return (
-    <Modale titre={`Fiches : ${groupe.titre}`} ouverte fermer={fermer} large>
-      {f.erreur ? (
-        <Alerte>{f.erreur}</Alerte>
-      ) : !f.donnees ? (
-        <Chargement />
-      ) : (
-        <div className="space-y-2 text-[13px]">
-          <p className="text-zinc-600">{nf.format(f.donnees.length)} fiche(s). Ouvrez une fiche pour la corriger une à une.</p>
-          <Tableau>
-            <thead>
-              <tr>
-                <th>Nom et prénoms</th>
-                <th>Naissance</th>
-                <th>Statut</th>
-                <th>Matricule</th>
-                <th>Cycle</th>
-                <th>Inspection écrite</th>
-                {f.donnees.some((x) => x.source) && <th title="Le lieu écrit dans le registre des volontaires ou des communautaires, d’où vient la fiche">Lieu dans le registre d’origine</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {f.donnees.map((x) => (
-                <tr key={x.id}>
-                  <td>
-                    <Link href={`/personnel/agents/${x.id}`} target="_blank" className="font-medium text-marque-700 hover:underline">
-                      {x.nom}
-                    </Link>
-                  </td>
-                  <td>{x.naissance ?? "—"}</td>
-                  <td>{STATUTS[x.statut] ?? x.statut.toLowerCase()}</td>
-                  <td>{x.matricule ?? "—"}</td>
-                  <td>{x.cycle ? (CYCLES[x.cycle] ?? x.cycle) : "—"}</td>
-                  <td>{x.inspection ?? "—"}</td>
-                  {f.donnees!.some((y) => y.source) && <td>{x.source ?? "—"}</td>}
-                </tr>
-              ))}
-            </tbody>
-          </Tableau>
+    <div className="space-y-4">
+      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-marque-700 via-marque-600 to-marque-500 p-8 text-white shadow-doux">
+        <div className="absolute -top-16 -right-16 size-64 rounded-full bg-white/10" />
+        <div className="absolute right-40 -bottom-20 size-48 rounded-full bg-white/5" />
+        <div className="relative flex flex-wrap items-center gap-6">
+          <div className="flex size-20 shrink-0 items-center justify-center rounded-full bg-white/15 ring-4 ring-white/20">
+            <CheckCircle2 className="size-11" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium tracking-wide text-white/80 uppercase">Opération réalisée</div>
+            <h1 className="mt-1 text-[28px] leading-tight font-semibold">Tous les agents ont reçu leur lieu de service</h1>
+            <p className="mt-2 max-w-3xl text-[14px] text-white/85">
+              Chaque agent de la base du personnel est rattaché à une école ou à une administration réelle de l’organigramme. Le lieu de service et la structure sont une seule
+              information, la même partout : fiche, pages des écoles, notes, Excel.
+            </p>
+            <div className="mt-3 text-[12px] text-white/70">
+              Placement général du {le.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })} à {le.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+              {d.par ? `, par ${d.par}` : ""}.
+            </div>
+          </div>
         </div>
-      )}
-    </Modale>
+      </section>
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Tuile icone={<Users className="size-5" />} libelle="Agents dans la base" valeur={nf.format(d.total)} detail={`${nf.format(d.total - d.sans)} avec leur lieu de service`} />
+        <Tuile icone={<MapPin className="size-5" />} libelle="Placés par l’opération" valeur={nf.format(r.placees)} detail={`en ${nf.format(r.duree)} s`} />
+        <Tuile icone={<Sparkles className="size-5" />} libelle="Écoles ajoutées à l’organigramme" valeur={nf.format(r.ecolesCreees)} detail="chacune sous son inspection" />
+        <Tuile icone={<CheckCircle2 className="size-5" />} libelle="Lieux écrits réglés" valeur={nf.format(r.lieuxGardes + r.lieuxDeplaces)} detail={r.lieuxDeplaces ? `dont ${nf.format(r.lieuxDeplaces)} corrigés` : "structure confirmée"} />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Carte titre="Comment chaque agent a été placé">
+          <ul className="space-y-2.5 text-[13px]">
+            {REGLES.filter((x) => r.parRegle[x.code]).map((x) => (
+              <li key={x.code} className="flex items-start gap-3">
+                <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-full bg-marque-50 text-marque-700">{x.icone}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="font-medium text-encre">{x.libelle}</span>
+                    <span className="font-semibold tabular-nums">{nf.format(r.parRegle[x.code]!)}</span>
+                  </div>
+                  <div className="text-[12px] text-zinc-500">{x.detail}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {d.depuis > 0 && <p className="mt-4 text-[12px] text-zinc-500">Depuis, {nf.format(d.depuis)} nouvelle(s) fiche(s) ont reçu leur lieu de service de la même façon, dès leur enregistrement.</p>}
+        </Carte>
+
+        <Carte titre="Agents placés, par département">
+          <ul className="space-y-2 text-[13px]">
+            {deps.map(([nom, n]) => (
+              <li key={nom}>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-encre">{nom}</span>
+                  <span className="font-semibold tabular-nums">{nf.format(n)}</span>
+                </div>
+                <div className="mt-1 h-1.5 rounded-full bg-zinc-100">
+                  <div className="h-1.5 rounded-full bg-marque-500" style={{ width: `${(100 * n) / max}%` }} />
+                </div>
+              </li>
+            ))}
+          </ul>
+        </Carte>
+      </div>
+    </div>
   );
 }
 
-/**
- * L'Excel à envoyer aux DDEPPSA (DG, 23/11/2026) : une ligne par personne dont l'école est douteuse,
- * ce que le système propose, et deux colonnes jaunes pour leur réponse.
- */
-function ExcelDDEPPSA({ departements }: { departements: [number, string][] }) {
-  const [dep, setDep] = useState("");
-  const [tout, setTout] = useState(false);
-  const [parLieu, setParLieu] = useState(true);
-  const [encours, setEncours] = useState(false);
-  const [erreur, setErreur] = useState<string | null>(null);
-  const telecharger = async () => {
-    setEncours(true);
-    setErreur(null);
-    try {
-      const nom = departements.find(([id]) => String(id) === dep)?.[1] ?? "toutes les DDEPPSA";
-      await api.telecharger(`/recensement/sans-ecole/excel?${dep ? `departement=${dep}&` : ""}${tout ? "tout=1&" : ""}${parLieu ? "par=lieu" : ""}`, parLieu ? `Lieux écrits à reconnaître - ${nom}.xlsx` : `Agents sans école à vérifier - ${nom}.xlsx`);
-    } catch (e) {
-      setErreur((e as Error).message);
-    } finally {
-      setEncours(false);
-    }
-  };
+function Tuile({ icone, libelle, valeur, detail }: { icone: React.ReactNode; libelle: string; valeur: string; detail: string }) {
   return (
-    <Carte titre="Faire vérifier par les DDEPPSA">
-      <div className="space-y-3 text-[13px]">
-        <Segments
-          valeur={parLieu ? "LIEU" : "PERSONNE"}
-          changer={(v) => setParLieu(v === "LIEU")}
-          options={[
-            { valeur: "LIEU", libelle: "Une ligne par lieu écrit" },
-            { valeur: "PERSONNE", libelle: "Une ligne par personne" },
-          ]}
-        />
-        <p className="text-zinc-600">
-          {parLieu
-            ? "Les écoles et structures écrites sur les fiches sans rattachement, une seule fois chacune : ce que c’est (école, inspection, direction, administration ou simple nom de lieu), le nombre de fiches, la structure proposée par le système ou « introuvable ». Trois colonnes jaunes pour la réponse : le nom exact dans l’organigramme, ou la structure à créer. Une réponse corrige d’un coup toutes les fiches de ce lieu."
-            : "Pour chaque personne dont l’école est douteuse (école probable, introuvable, ou lieu écrit différent de l’école) : son lieu écrit, l’école proposée par le système, son nom, sa naissance, son statut, son matricule, son téléphone. Deux colonnes jaunes pour la réponse de la DDEPPSA : l’école où l’agent travaille réellement, et une observation."}
-        </p>
-        {erreur && <Alerte>{erreur}</Alerte>}
-        <div className="flex flex-wrap items-center gap-3">
-          <Liste value={dep} onChange={(e) => setDep(e.target.value)} vide="Toutes les DDEPPSA (une synthèse en tête)" options={departements.map(([id, nom]) => ({ valeur: String(id), libelle: `DDEPPSA ${nom}` }))} />
-          <label className="flex cursor-pointer items-center gap-1.5 text-zinc-600">
-            <input type="checkbox" checked={tout} onChange={(e) => setTout(e.target.checked)} /> Inclure aussi les écoles trouvées (sûres)
-          </label>
-          <Bouton variante="principal" chargement={encours} onClick={() => void telecharger()}>
-            <FileSpreadsheet /> Télécharger l’Excel
-          </Bouton>
-        </div>
-      </div>
-    </Carte>
+    <div className="rounded-3xl bg-white p-5 shadow-doux">
+      <div className="flex size-9 items-center justify-center rounded-full bg-marque-50 text-marque-700">{icone}</div>
+      <div className="mt-3 text-xs text-zinc-500">{libelle}</div>
+      <div className="mt-0.5 text-2xl font-semibold text-encre tabular-nums">{valeur}</div>
+      <div className="mt-1 text-[11px] text-zinc-400">{detail}</div>
+    </div>
   );
 }

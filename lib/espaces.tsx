@@ -446,7 +446,7 @@ export const ESPACES: Espace[] = [
         libelle: "Lieu de service",
         icone: MapPinned,
         visible: traiter,
-        explication: "Le lieu de service de chaque agent est sa structure de rattachement. Ici : rattacher les agents dont seul le lieu est écrit, et trancher quand un lieu écrit contredit la structure.",
+        explication: "Le lieu de service de chaque agent est sa structure de rattachement. Le placement général et son compte rendu.",
       },
       {
         groupe: "La base du personnel",
@@ -623,13 +623,6 @@ export const ESPACES: Espace[] = [
         icone: School,
         visible: recenser,
         explication: "Pour chaque école : bâtiments, salles, classes ouvertes de l’année, agents rattachés, et le besoin en enseignants qui s’en déduit.",
-      },
-      {
-        href: "/ecoles/a-controler",
-        libelle: "Écoles à contrôler",
-        icone: Building2,
-        visible: traiter,
-        explication: "Les écoles qui se ressemblent (même école ou deux écoles) et celles absentes de l’organigramme (à proposer au DG) : pour compter juste les effectifs par école.",
       },
       {
         href: "/ecoles/repertoire",

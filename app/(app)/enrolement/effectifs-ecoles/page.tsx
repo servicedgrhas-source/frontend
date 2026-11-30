@@ -1,7 +1,6 @@
 "use client";
 
-import { ArrowRight, ChevronDown, ChevronRight, Download } from "lucide-react";
-import Link from "next/link";
+import { ChevronDown, ChevronRight, Download } from "lucide-react";
 import { Fragment, useState } from "react";
 import { CYCLES_ECOLES as CYCLES, EFFECTIFS, type Ecole, type Nombres, pourcent } from "@/components/ecoles/controle-ecoles";
 import { nf } from "@/components/enrolement/volontaires";
@@ -41,15 +40,6 @@ interface Effectifs {
   ecoles: Ecole[];
   calculeLe?: string;
   aJour?: boolean;
-}
-
-/** Le lien vers « Écoles à contrôler » (Structures scolaires), où la DGRHAS tranche (18/11/2026). */
-function VersStructures({ onglet, children }: { onglet: string; children: React.ReactNode }) {
-  return (
-    <Link href={`/ecoles/a-controler?controle=${onglet}`} className="inline-flex items-center gap-1 font-medium text-marque-700 hover:underline">
-      {children} <ArrowRight className="size-3.5" />
-    </Link>
-  );
 }
 
 /** Bloc gris qui pulse, à la place d'un contenu en cours de chargement. */
@@ -348,8 +338,7 @@ export default function EffectifsEcoles() {
                       fonctionnaire). Les volontaires et les communautaires ne comptent pas pour le seuil, mais ils sont dans le personnel compté.
                     </li>
                     <li>
-                      Une même école écrite de plusieurs façons dans les fichiers est comptée une seule fois ; les noms d’écoles sont vérifiés par la DGRHAS.{" "}
-                      {peut.traiter(profil.role) && <VersStructures onglet="ressemblances">Structures scolaires › Écoles à contrôler</VersStructures>}
+                      Une même école écrite de plusieurs façons dans les fichiers est comptée une seule fois ; les noms d’écoles sont vérifiés par la DGRHAS.
                     </li>
                     <li>
                       <strong className="tabular-nums">{nf.format(d.donnees.reclassees)}</strong> fonctionnaire(s) ou contractuel(s) comptés dans une nouvelle DDEPPSA (Congo-Oubangui, Djoué-Léfini, Nkéni-Alima).
