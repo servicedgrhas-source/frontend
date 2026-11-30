@@ -98,6 +98,22 @@ function NomsEcoles({ peutEnregistrer }: { peutEnregistrer: boolean }) {
     }
   };
 
+  // Toutes d'un coup (30/11/2026) : dans chaque groupe, l'école qui a le plus d'agents est gardée
+  const fusionnerTout = async () => {
+    if (!confirm(`Fusionner les ${nf.format(r.doublons.length)} groupe(s) d’écoles en double ? Dans chaque groupe, l’école qui a le plus d’agents est gardée ; les autres y passent (agents, classes, présence…) et sont fermées, leur nom reste reconnu.`)) return;
+    setEnvoi(true);
+    setMessage(null);
+    try {
+      const x = await api.post<{ groupes: number; fermees: number }>("/ecoles-noms/fusionner-tout", {});
+      setMessage({ ton: "vert", texte: `${nf.format(x.groupes)} groupe(s) fusionné(s) : ${nf.format(x.fermees)} école(s) en double fermée(s), leurs agents sont passés à l’école gardée.` });
+      a.recharger();
+    } catch (e) {
+      setMessage({ ton: "rouge", texte: (e as Error).message });
+    } finally {
+      setEnvoi(false);
+    }
+  };
+
   const enregistrer = async () => {
     if (!confirm(`Donner le nom normé à ${nf.format(r.changements.length)} école(s) ? L’ancien nom de chacune reste reconnu (fiches, notes, fichiers Excel).`)) return;
     setEnvoi(true);
@@ -192,6 +208,12 @@ function NomsEcoles({ peutEnregistrer }: { peutEnregistrer: boolean }) {
               </tbody>
             </Tableau>
           ) : onglet === "DOUBLONS" ? (
+            <div className="space-y-3">
+            {peutEnregistrer && r.doublons.length > 0 && (
+              <Bouton variante="principal" chargement={envoi} onClick={() => void fusionnerTout()}>
+                Fusionner les {nf.format(r.doublons.length)} doublon(s) d’un coup
+              </Bouton>
+            )}
             <Tableau>
               <thead>
                 <tr>
@@ -232,6 +254,7 @@ function NomsEcoles({ peutEnregistrer }: { peutEnregistrer: boolean }) {
                 ))}
               </tbody>
             </Tableau>
+            </div>
           ) : (
             <Tableau>
               <thead>
