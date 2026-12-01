@@ -1,53 +1,20 @@
 "use client";
 
-import { ArrowLeftRight, ArrowRight, CheckCircle2, ClipboardCheck, FileText, HandHeart, Layers, ShieldCheck, TriangleAlert, UserRound, Users, UsersRound } from "lucide-react";
+import { ArrowRight, Building2, HandHeart, Network, School, UserRound, UsersRound } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { type TableauBord } from "@/components/accueil/blocs-rubriques";
 import { RechercheGlobale } from "@/components/recherche-globale";
 import { TableauDeBordCircuit } from "@/components/tableau-circuit";
 import { useSession } from "@/components/session";
-import { SqueletteAccueil, SqueletteFiabiliser } from "@/components/squelette";
-import { Alerte, Bouton, Carte, Chiffre, Pastille, Progression } from "@/components/ui";
+import { SqueletteAccueil } from "@/components/squelette";
+import { Alerte, Carte, Chiffre } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import { ESPACES, rubriquesVisibles } from "@/lib/espaces";
-import { dateCourte, peut, romain } from "@/lib/libelles";
-import type { StatutNote } from "@/lib/types";
-
-interface TableauBord {
-  agents: { total: number; textesRecus: number; anomalies: number };
-  affectations: { statut: string; n: number }[];
-  notes: { module: string; statut: StatutNote; n: number }[];
-  recommandations: { enAttente: number; avisDirecteur: number; decisionDg: number; total: number };
-  /** Hors demandes retirées : total = en cours + en instance + accordées + refusées. */
-  mutations: { total: number; accordees: number; refusees: number; enCours: number; enInstance: number };
-  /** Paquets reçus de la FP (un envoi = une date de réception). */
-  /** Paquets de réception (anciens lots, par date) puis lots de publication de la base (« Arrêtés — lot VIII »). */
-  lots: {
-    cle: string;
-    numero: number;
-    dateReception: string | null;
-    typeTexte: string | null;
-    numeroFichier: number | null;
-    agents: number;
-    affectes: number;
-    lots: number;
-  }[];
-  /** Mutations et autres prestations (congés, attestations…), hors demandes retirées. */
-  demandes: { total: number; enCours: number; accordees: number; anomalies: number; autres: number; autresEnCours: number; enRetard: number };
-  /** Base du personnel : seules les fiches acceptées comptent (pas celles en contrôle ou rejetées). */
-  personnel: { total: number; complets: number; incomplets: number; aControler: number; aDecider: number; sansStructure: number; doublons: number; parStatut: Record<string, number>; retraits?: number };
-  registre: { volontaires: number; communautaires: number; sansCategorie: number; sansDepartement: number };
-  /** Structures à compléter (organigramme). */
-  structures?: { sansCycle: number; ecolesSansInspection: number; sansSuperieure: number };
-  paiementsDuMois: { population: string; statut: string; effectif: number; total: string }[];
-  ecoles: { ecoles: number; classes: number };
-}
+import { peut } from "@/lib/libelles";
 
 const nf = new Intl.NumberFormat("fr-FR");
-
-/** Paquets montrés sur l'accueil (les plus récents) ; la page « Lots » les a tous. */
-const PAQUETS_HISTOGRAMME = 12;
-const PAQUETS_LISTE = 6;
+const pc = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
 
 /** Comptes du circuit (DDEPPSA, cabinet, secrétariat) : leur propre tableau de bord. */
 const ROLES_CIRCUIT_SEUL = ["DDEPPSA", "CABINET", "SECRETARIAT"];
@@ -61,390 +28,202 @@ export default function TableauDeBord() {
   return ROLES_CIRCUIT_SEUL.includes(profil.role) ? <TableauDeBordCircuit /> : <TableauDeBordDgrhas />;
 }
 
-/** Tableau de bord de la DGRHAS : chiffres de tout le pays. */
+/** Une ligne d'une répartition : son nom, son nom court (sous la colonne), son nombre, son lien. */
+interface Part {
+  cle: string;
+  libelle: string;
+  court: string;
+  n: number;
+  href?: string;
+}
+
+const CYCLES_ORDRE: [string, string, string][] = [
+  ["PRESCOLAIRE", "Préscolaire", "Présco."],
+  ["PRIMAIRE", "Primaire", "Primaire"],
+  ["COLLEGE", "Collège", "Collège"],
+  ["LYCEE", "Lycée", "Lycée"],
+  ["ALPHABETISATION", "Alphabétisation", "Alpha."],
+  ["SANS_CYCLE", "Sans cycle", "Sans cycle"],
+];
+const TYPES_ORDRE: [string, string, string][] = [
+  ["ECOLES", "Écoles (établissements)", "Écoles"],
+  ["INSPECTIONS", "Inspections", "Inspections"],
+  ["DDEPPSA", "Directions départementales (DDEPPSA)", "DDEPPSA"],
+  ["DIRECTIONS", "Directions centrales et générales, cabinet, organismes", "Directions"],
+  ["SERVICES", "Services", "Services"],
+  ["BUREAUX", "Bureaux", "Bureaux"],
+];
+
+/**
+ * Tableau de bord de la DGRHAS (DG, 01/12/2026) : en priorité le nombre total des agents, des
+ * volontaires et des communautaires avec leur pourcentage ; les établissements, en tout et par cycle,
+ * avec les pourcentages ; les structures, avec les pourcentages ; et les histogrammes de ces
+ * pourcentages. Les autres informations sont sur la page de leur rubrique.
+ */
 function TableauDeBordDgrhas() {
   const { profil } = useSession();
   const { donnees: t, erreur } = useApi<TableauBord>("/tableau-de-bord");
   // Alertes de dépassement d'enveloppe : visibles du DG seulement
   const alertes = useApi<{ niveau: "rouge" | "jaune"; texte: string }[]>(peut.parametrer(profil.role) ? "/pilotage/alertes" : null);
+  const aujourdhui = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const haut = (
+    <>
+      {peut.traiter(profil.role) && <RechercheGlobale />}
+      <div>
+        <h1 className="text-[28px] font-semibold tracking-tight">Bonjour, {profil.nom.split(" ")[0]}</h1>
+        <p className="mt-0.5 text-sm text-zinc-400 first-letter:uppercase">{aujourdhui}</p>
+      </div>
+    </>
+  );
   if (erreur) return <Alerte>{erreur}</Alerte>;
-  // Pendant le calcul (18/11/2026) : la recherche et le bonjour tout de suite, le reste en squelette
   if (!t)
     return (
-      <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
-        <div className="min-w-0 space-y-6">
-          {peut.traiter(profil.role) && <RechercheGlobale />}
-          <div>
-            <h1 className="text-[28px] font-semibold tracking-tight">Bonjour, {profil.nom.split(" ")[0]}</h1>
-            <p className="mt-0.5 text-sm text-zinc-400 first-letter:uppercase">
-              {new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}
-            </p>
-          </div>
-          <SqueletteAccueil />
-        </div>
-        <SqueletteFiabiliser />
+      <div className="space-y-6">
+        {haut}
+        <SqueletteAccueil />
       </div>
     );
 
-  const aff = (s: string) => t.affectations.find((x) => x.statut === s)?.n ?? 0;
-  const notes = (m: string, s: StatutNote) => t.notes.find((x) => x.module === m && x.statut === s)?.n ?? 0;
-  const aujourdhui = new Date().toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const totalTextes = t.lots.reduce((s, l) => s + l.agents, 0);
-  const moisCourant = new Date().toLocaleDateString("fr-FR", { month: "long" });
-  /** Où en est le paiement du mois de chaque liste (volontaires, communautaires). */
-  const paiement = (population: "VOLONTAIRE" | "COMMUNAUTAIRE", n: number) => {
-    const etat = t.paiementsDuMois.find((x) => x.population === population);
-    const quoi = population === "VOLONTAIRE" ? "bourse" : "paiement";
-    return !n ? "registre vide" : !etat ? `${quoi} de ${moisCourant} à préparer` : etat.statut === "VALIDE" ? `${quoi} de ${moisCourant} validé${quoi === "bourse" ? "e" : ""}` : `${quoi} de ${moisCourant} en projet`;
-  };
-  const totalAffectes = t.lots.reduce((s, l) => s + l.affectes, 0);
+  const ps = t.personnel.parStatut;
+  const agents: Part[] = [
+    { cle: "FONCTIONNAIRE", libelle: "Fonctionnaires", court: "Fonct.", n: ps.FONCTIONNAIRE ?? 0, href: "/personnel/agents?statut=FONCTIONNAIRE" },
+    { cle: "CONTRACTUEL", libelle: "Contractuels", court: "Contract.", n: ps.CONTRACTUEL ?? 0, href: "/personnel/agents?statut=CONTRACTUEL" },
+    { cle: "VOLONTAIRE", libelle: "Volontaires", court: "Volont.", n: ps.VOLONTAIRE ?? 0, href: "/personnel/agents?statut=VOLONTAIRE" },
+    { cle: "COMMUNAUTAIRE", libelle: "Communautaires", court: "Commun.", n: ps.COMMUNAUTAIRE ?? 0, href: "/personnel/agents?statut=COMMUNAUTAIRE" },
+  ];
+  const totalAgents = agents.reduce((n, x) => n + x.n, 0);
+  const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
+  const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
+  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: cle === "ECOLES" ? "/ecoles" : "/administration/organigramme" }));
+  const totalStructures = types.reduce((n, x) => n + x.n, 0);
+  const part = (n: number, total: number) => `${pc.format(total ? (100 * n) / total : 0)} %`;
 
   return (
-    <div className="grid gap-8 xl:grid-cols-[minmax(0,1fr)_320px]">
-      {/* ----------------------------- Colonne principale ----------------------------- */}
-      <div className="min-w-0 space-y-6">
-        {peut.traiter(profil.role) && <RechercheGlobale />}
-        <div>
-          <h1 className="text-[28px] font-semibold tracking-tight">Bonjour, {profil.nom.split(" ")[0]}</h1>
-          <p className="mt-0.5 text-sm text-zinc-400 first-letter:uppercase">{aujourdhui}</p>
-        </div>
+    <div className="space-y-6">
+      {haut}
+      {alertes.donnees?.map((a, i) => (
+        <Alerte key={i} ton={a.niveau}>
+          {a.texte}{" "}
+          <Link href="/pilotage" className="font-semibold underline">
+            Voir le pilotage
+          </Link>
+        </Alerte>
+      ))}
 
-        {alertes.donnees?.map((a, i) => (
-          <Alerte key={i} ton={a.niveau}>
-            {a.texte}{" "}
-            <Link href="/pilotage" className="font-semibold underline">
-              Voir le pilotage
-            </Link>
-          </Alerte>
-        ))}
+      {/* En priorité : les agents, les volontaires et les communautaires, avec leur pourcentage */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Chiffre href="/personnel" icone={<UserRound />} ton="vert" libelle="Agents (base du personnel)" valeur={nf.format(totalAgents)} detail={t.personnel.retraits ? `hors ${nf.format(t.personnel.retraits)} dans la base des retraits` : undefined} />
+        <Chiffre href="/personnel/agents?statut=VOLONTAIRE" icone={<HandHeart />} ton="vert" libelle="Volontaires" valeur={nf.format(ps.VOLONTAIRE ?? 0)} detail={`${part(ps.VOLONTAIRE ?? 0, totalAgents)} des agents`} />
+        <Chiffre href="/personnel/agents?statut=COMMUNAUTAIRE" icone={<UsersRound />} ton="vert" libelle="Communautaires" valeur={nf.format(ps.COMMUNAUTAIRE ?? 0)} detail={`${part(ps.COMMUNAUTAIRE ?? 0, totalAgents)} des agents`} />
+      </div>
+      <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={agents} />
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-          <Chiffre
-            href="/personnel"
-            icone={<UserRound />}
-            ton="vert"
-            libelle="Agents dans la base du personnel"
-            valeur={nf.format(t.personnel.total)}
-            detail={
-              [
-                ["FONCTIONNAIRE", "fonctionnaires"],
-                ["CONTRACTUEL", "contractuels"],
-                ["VOLONTAIRE", "volontaires"],
-                ["COMMUNAUTAIRE", "communautaires"],
-              ]
-                .filter(([k]) => t.personnel.parStatut[k])
-                .map(([k, l]) => `${nf.format(t.personnel.parStatut[k])} ${l}`)
-                .join(" · ") +
-                (t.personnel.retraits ? ` · hors effectifs : ${nf.format(t.personnel.retraits)} dans la base des retraits` : "") || "Aucun agent pour l’instant"
-            }
-          />
-          <Chiffre href="/recrutement" icone={<Users />} libelle="Recrutés en cours (base des recrutés)" valeur={nf.format(t.agents.total)} detail={`Candidats suivis jusqu’à leur affectation · ${nf.format(t.agents.textesRecus)} textes reçus de la FP`} />
-          <Chiffre
-            href="/affectations"
-            icone={<ClipboardCheck />}
-            ton="jaune"
-            libelle="À affecter"
-            valeur={nf.format(aff("A_TRAITER"))}
-            detail={`${nf.format(aff("AFFECTE"))} affectés · ${nf.format(aff("EXCLU"))} exclus`}
-          />
-          {/* Le registre (qui sert à payer la bourse) fait foi ; tant qu'il est vide, les volontaires et
-              communautaires de la base du personnel sont montrés, pour ne pas afficher 0 à tort */}
-          {t.registre.volontaires || !t.personnel.parStatut.VOLONTAIRE ? (
-            <Chiffre href="/enrolement/volontaires" icone={<HandHeart />} ton="vert" libelle="Volontaires en poste" valeur={nf.format(t.registre.volontaires)} detail={`Bourse payée chaque mois · ${paiement("VOLONTAIRE", t.registre.volontaires)}`} />
-          ) : (
-            <Chiffre
-              href="/personnel/agents?statut=VOLONTAIRE"
-              icone={<HandHeart />}
-              ton="vert"
-              libelle="Volontaires dans la base du personnel"
-              valeur={nf.format(t.personnel.parStatut.VOLONTAIRE)}
-              detail="Registre de la bourse encore vide"
-            />
-          )}
-          <Chiffre
-            href="/mutations"
-            icone={<ArrowLeftRight />}
-            ton="bleu"
-            libelle="Demandes de mutation"
-            valeur={nf.format(t.mutations.total)}
-            detail={[
-              `${nf.format(t.mutations.enCours)} en cours`,
-              t.mutations.enInstance ? `${nf.format(t.mutations.enInstance)} en instance` : null,
-              `${nf.format(t.mutations.accordees)} accordées`,
-              t.demandes.autres ? `${nf.format(t.demandes.autres)} autre(s) demande(s)` : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          />
-          {/* Les communautaires actuels, à la place des recommandations (demandé le 04/11/2026) */}
-          {t.registre.communautaires || !t.personnel.parStatut.COMMUNAUTAIRE ? (
-            <Chiffre href="/enrolement/volontaires" icone={<UsersRound />} ton="vert" libelle="Communautaires en poste" valeur={nf.format(t.registre.communautaires)} detail={`Payés chaque mois · ${paiement("COMMUNAUTAIRE", t.registre.communautaires)}`} />
-          ) : (
-            <Chiffre
-              href="/personnel/agents?statut=COMMUNAUTAIRE"
-              icone={<UsersRound />}
-              ton="vert"
-              libelle="Communautaires dans la base du personnel"
-              valeur={nf.format(t.personnel.parStatut.COMMUNAUTAIRE)}
-              detail="Registre des communautaires encore vide"
-            />
-          )}
-        </div>
-
-        <Carte
-          titre="Textes reçus par lot"
-          actions={
-            <span className="text-xs text-zinc-400">
-              {t.lots.length > PAQUETS_HISTOGRAMME ? `${PAQUETS_HISTOGRAMME} derniers lots · ` : ""}
-              {nf.format(totalTextes)} agents au total
-            </span>
-          }
-        >
-          <Histogramme lots={t.lots.slice(-PAQUETS_HISTOGRAMME)} />
-        </Carte>
-
-        <Carte
-          titre="Lots de textes de la Fonction Publique"
-          actions={
-            <Link href="/lots" className="inline-flex items-center gap-1 text-xs font-medium text-marque-700 hover:underline">
-              Tout gérer <ArrowRight className="size-3.5" />
-            </Link>
-          }
-        >
-          <ul className="divide-y divide-zinc-100">
-            {[...t.lots].reverse().slice(0, PAQUETS_LISTE).map((l) => {
-              const fini = l.agents > 0 && l.affectes === l.agents;
-              return (
-                <li key={l.cle}>
-                  <Link href={l.numeroFichier ? `/affectations?lot=${l.numero}` : "/lots"} className="-mx-2 flex items-center gap-4 rounded-2xl px-2 py-3 transition-colors hover:bg-zinc-50">
-                    <Pastille ton={fini ? "vert" : l.affectes ? "jaune" : "gris"}>
-                      {fini ? <CheckCircle2 /> : <Layers />}
-                    </Pastille>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-sm font-medium">{nomLot(l)}</div>
-                      <div className="text-xs text-zinc-400">
-                        {l.numeroFichier ? "Lot de publication de la base : tous quotas" : `${l.lots} lot(s) : par quota et par type de texte`}
-                      </div>
-                    </div>
-                    <div className="text-right">
-                      <div className="text-sm font-semibold tabular-nums">{nf.format(l.agents)}</div>
-                      <div className="text-[11px] text-zinc-400">{l.affectes ? `${nf.format(l.affectes)} affectés` : "à traiter"}</div>
-                    </div>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-          {t.lots.length > PAQUETS_LISTE && (
-            <Link href="/lots" className="mt-2 block text-center text-xs text-zinc-500 hover:text-encre hover:underline">
-              {t.lots.length - PAQUETS_LISTE} autre(s) lot(s) ou paquet(s) : voir tous les lots
-            </Link>
-          )}
-        </Carte>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Chiffre href="/ecoles" icone={<School />} ton="bleu" libelle="Établissements scolaires" valeur={nf.format(totalEcoles)} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />
+        <Chiffre href="/administration/organigramme" icone={<Network />} ton="bleu" libelle="Structures (organigramme)" valeur={nf.format(totalStructures)} detail={`dont ${nf.format(totalStructures - totalEcoles)} hors écoles : inspections, directions, services, bureaux`} />
+      </div>
+      <div className="grid gap-6 2xl:grid-cols-2">
+        <Repartition titre="Les établissements, par cycle" icone={<School className="size-4" />} total={totalEcoles} unite="établissements" parts={cycles} />
+        <Repartition titre="Les structures, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
       </div>
 
-      {/* ------------------------------- Panneau de droite ------------------------------- */}
-      <aside className="space-y-6 xl:border-l xl:border-zinc-200/70 xl:pl-8">
-        {/* En premier : ce qui reste à corriger, toutes bases confondues */}
-        <Fiabiliser t={t} />
-        <section>
-          <h2 className="text-[15px] font-semibold">Avancement des affectations</h2>
-          <p className="mb-4 text-xs text-zinc-400">
-            {nf.format(totalAffectes)} agents affectés sur {nf.format(totalTextes)}
-            {t.lots.length > PAQUETS_LISTE ? ` · ${PAQUETS_LISTE} derniers lots` : ""}
-          </p>
-          <ul className="space-y-4">
-            {[...t.lots].reverse().slice(0, PAQUETS_LISTE).map((l) => {
-              const p = l.agents ? (100 * l.affectes) / l.agents : 0;
-              return (
-                <li key={l.cle}>
-                  <div className="mb-1.5 flex items-baseline justify-between text-[13px]">
-                    <span className="text-zinc-600">{nomLot(l)}</span>
-                    <span className="text-xs font-medium tabular-nums text-zinc-500">{Math.round(p)} %</span>
-                  </div>
-                  <Progression valeur={p} ton={p >= 100 ? "vert" : p > 0 ? "jaune" : "gris"} />
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-
-        <section className="rounded-3xl bg-white p-5 shadow-doux">
-          <h2 className="mb-3 text-[15px] font-semibold">Notes de service</h2>
-          {[
-            ["AFFECTATION", "Affectations", "/notes/affectation"],
-            ["MUTATION", "Mutations", "/notes/mutation"],
-            ["ENROLEMENT", "Enrôlement", "/notes/enrolement"],
-            ["NOMINATION", "Nominations", "/notes/nomination"],
-          ].map(([m, lib, href]) => (
-            <Link key={m} href={href} className="-mx-2 block rounded-2xl px-2 py-2.5 transition hover:bg-zinc-50">
-              <div className="mb-2 flex items-center gap-2.5">
-                <Pastille ton="gris" taille="sm"><FileText /></Pastille>
-                <span className="flex-1 text-[13px] font-medium">{lib}</span>
-                <ArrowRight className="size-3.5 text-zinc-300" />
-              </div>
-              {/* Une case par étape, chacune avec son libellé : pas de chiffre à deviner */}
-              <div className="grid grid-cols-4 gap-1.5">
-                {(
-                  [
-                    ["BROUILLON", "À soumettre", "bg-zinc-50 text-zinc-700"],
-                    ["SOUMISE", "Chez le DG", "bg-or-100 text-or-700"],
-                    ["VALIDEE", "Validées", "bg-sky-50 text-sky-700"],
-                    ["SIGNEE", "Signées", "bg-marque-50 text-marque-700"],
-                  ] as [StatutNote, string, string][]
-                ).map(([s, libelle, couleur]) => (
-                  <div key={s} className={`rounded-xl px-1 py-1.5 text-center ${notes(m, s) ? couleur : "bg-zinc-50 text-zinc-300"}`}>
-                    <div className="text-[15px] font-semibold leading-none tabular-nums">{notes(m, s)}</div>
-                    <div className="mt-1 text-[9.5px] leading-tight">{libelle}</div>
-                  </div>
-                ))}
-              </div>
-            </Link>
-          ))}
-        </section>
-
-      </aside>
+      <p className="text-[12px] text-zinc-500">
+        Les autres chiffres sont sur la page de leur rubrique : recrutement, affectations, volontaires et communautaires (bourse), mutations, notes de service, contrôle et vérification.
+      </p>
     </div>
   );
 }
 
 /**
- * Bases à fiabiliser : ce qui reste à corriger dans toutes les bases (recrutés, personnel, registre de l’enrôlement,
- * demandes), une ligne par problème, avec le lien vers la liste à corriger. Rien à corriger : « Bases fiables ».
+ * Une répartition : à gauche les nombres et les pourcentages, à droite l'histogramme des pourcentages
+ * (une seule série, une couleur ; le pourcentage écrit au-dessus de chaque colonne, le détail au survol).
  */
-function Fiabiliser({ t }: { t: TableauBord }) {
-  const toutes: { n: number; texte: string; href: string; ton: "rouge" | "jaune" }[] = [
-    { n: t.agents.anomalies, texte: "fiche(s) de la base des recrutés avec une anomalie (date, département, diplôme…)", href: "/recrutement?anomalies=1", ton: "rouge" },
-    { n: t.personnel.doublons, texte: "agent(s) du personnel en double probable (même nom, même date de naissance)", href: "/personnel/agents?controle=DOUBLON", ton: "rouge" },
-    { n: t.registre.sansCategorie, texte: "volontaire(s) ou communautaire(s) en poste sans catégorie (pas de montant)", href: "/enrolement/volontaires", ton: "rouge" },
-    { n: t.registre.sansDepartement, texte: "volontaire(s) ou communautaire(s) en poste sans département", href: "/enrolement/volontaires", ton: "rouge" },
-    { n: t.personnel.aControler, texte: "agent(s) ajouté(s) au recensement à contrôler", href: "/recensement/controle?onglet=controler", ton: "jaune" },
-    { n: t.structures?.sansCycle ?? 0, texte: "inspection(s) ou école(s) sans cycle (pas de préfixe, pas de besoin calculé)", href: "/administration/organigramme?completer=1", ton: "jaune" },
-    { n: t.structures?.ecolesSansInspection ?? 0, texte: "école(s) rattachée(s) à aucune inspection", href: "/administration/organigramme?completer=1", ton: "jaune" },
-    { n: t.structures?.sansSuperieure ?? 0, texte: "inspection(s), direction(s), service(s) ou bureau(x) sans structure supérieure (circuit bloqué)", href: "/administration/organigramme?completer=1", ton: "rouge" },
-    { n: t.personnel.aDecider, texte: "agent(s) ajouté(s) au recensement à accepter ou rejeter (DG)", href: "/recensement/controle?onglet=decider", ton: "jaune" },
-    { n: t.personnel.incomplets, texte: "fiche(s) du personnel incomplète(s) (rubriques ou pièces)", href: "/personnel/agents?complet=non", ton: "jaune" },
-    { n: t.personnel.sansStructure, texte: "agent(s) du personnel sans établissement de rattachement", href: "/personnel", ton: "jaune" },
-    { n: t.demandes.anomalies, texte: "demande(s) de mutation en cours avec une anomalie", href: "/mutations", ton: "jaune" },
-    { n: t.demandes.enRetard, texte: "demande(s) à la même étape depuis plus de 7 jours", href: "/a-traiter", ton: "jaune" },
-  ];
-  const lignes = toutes.filter((x) => x.n > 0);
-  if (!lignes.length)
-    return <Encart titre="Bases fiables" texte="Aucune anomalie dans les bases des recrutés, du personnel et de l’enrôlement." href="/personnel" action="Voir le personnel" />;
-  return (
-    <section className="rounded-3xl bg-white p-5 shadow-doux">
-      <h2 className="mb-1 flex items-center gap-2 text-[15px] font-semibold">
-        <TriangleAlert className="size-4 text-or-700" /> Bases à fiabiliser
-      </h2>
-      <p className="mb-3 text-[12px] text-zinc-500">Ce qui reste à corriger, toutes bases confondues. Un clic ouvre la liste.</p>
-      <ul className="space-y-1">
-        {lignes.map((x) => (
-          <li key={x.texte}>
-            <Link href={x.href} className="-mx-2 flex items-start gap-3 rounded-2xl px-2 py-2 transition hover:bg-zinc-50">
-              <span className={`min-w-12 text-right text-[15px] font-semibold tabular-nums ${x.ton === "rouge" ? "text-rouge-600" : "text-or-700"}`}>{nf.format(x.n)}</span>
-              <span className="flex-1 text-[12.5px] leading-snug text-zinc-600">{x.texte}</span>
-              <ArrowRight className="mt-0.5 size-3.5 shrink-0 text-zinc-300" />
-            </Link>
-          </li>
-        ))}
-      </ul>
-      <div className="mt-3 flex items-center gap-1.5 border-t border-zinc-100 pt-3 text-[11px] text-zinc-400">
-        <ShieldCheck className="size-3.5" /> {nf.format(t.personnel.complets)} fiche(s) du personnel complète(s) sur {nf.format(t.personnel.total)}
-      </div>
-    </section>
-  );
-}
-
-/** Encart d'action du panneau de droite, aux couleurs nationales. */
-function Encart({ titre, texte, href, action, alerte }: { titre: string; texte: string; href: string; action: string; alerte?: boolean }) {
-  return (
-    <section className="relative overflow-hidden rounded-3xl bg-gradient-to-b from-marque-50 to-white p-5 text-center shadow-doux">
-      <div className="mx-auto mb-4 flex h-20 items-end justify-center gap-1.5" aria-hidden>
-        <span className="h-10 w-7 rounded-t-xl bg-marque-500" />
-        <span className="h-16 w-7 rounded-t-xl bg-or-400" />
-        <span className="h-12 w-7 rounded-t-xl bg-rouge-600" />
-      </div>
-      <div className="flex items-center justify-center gap-1.5 text-sm font-semibold">
-        {alerte && <TriangleAlert className="size-4 text-or-700" />}
-        {titre}
-      </div>
-      <p className="mx-auto mt-1.5 max-w-60 text-xs leading-relaxed text-zinc-500">{texte}</p>
-      <Link href={href}>
-        <Bouton variante="sombre" className="mt-4 w-full">
-          {action}
-        </Bouton>
-      </Link>
-    </section>
-  );
-}
-
-/** Histogramme d'une seule série (textes par paquet ou par lot), avec info-bulle au survol. */
-/** Nom d'une barre : « Arr. VIII » pour un lot de la base, « 04/03 » pour un paquet. */
-const courtLot = (l: TableauBord["lots"][number]) =>
-  l.numeroFichier ? `${l.typeTexte === "DECRET" ? "Déc." : "Arr."} ${romain(l.numeroFichier)}` : dateCourte(l.dateReception).slice(0, 5);
-/** « Arrêtés — lot VIII » ou « Paquet du 04/03/2026 ». */
-const nomLot = (l: TableauBord["lots"][number]) =>
-  l.numeroFichier ? `${l.typeTexte === "DECRET" ? "Décrets" : "Arrêtés"} — lot ${romain(l.numeroFichier)}` : `Paquet du ${dateCourte(l.dateReception)}`;
-
-function Histogramme({ lots }: { lots: TableauBord["lots"] }) {
+function Repartition({ titre, icone, total, unite, parts }: { titre: string; icone: React.ReactNode; total: number; unite: string; parts: Part[] }) {
   const [survol, setSurvol] = useState<string | null>(null);
-  const max = Math.max(1, ...lots.map((l) => l.agents));
-  // « jj/mm » ; l'année en dessous (« 2026 ») si les paquets montrés couvrent plusieurs années :
-  // sur une seule ligne, douze dates « jj/mm/aa » ne tiennent pas et poussent les barres hors du cadre
-  const annees = new Set(lots.filter((l) => !l.numeroFichier).map((l) => l.dateReception?.slice(0, 4)));
-  const surDeuxLignes = annees.size > 1;
-  const basEtiquettes = surDeuxLignes ? "2.25rem" : "1.5rem";
-  const graduations = [0, 0.5, 1].map((f) => Math.round(f * max));
-
+  const pct = (n: number) => (total ? (100 * n) / total : 0);
+  // L'échelle : le plus grand pourcentage arrondi à la dizaine au-dessus (graduations lisibles)
+  const haut = Math.max(10, Math.ceil(Math.max(...parts.map((x) => pct(x.n))) / 10) * 10);
   return (
-    <div className="relative">
-      <div className="flex h-44 gap-1.5 pl-9 sm:gap-3">
-        {/* graduations */}
-        <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-col-reverse justify-between" style={{ bottom: basEtiquettes }}>
-          {graduations.map((g) => (
-            <div key={g} className="flex items-center gap-2">
-              <span className="w-7 text-right text-[10px] tabular-nums text-zinc-300">{nf.format(g)}</span>
-              <span className="h-px flex-1 bg-zinc-100" />
-            </div>
-          ))}
-        </div>
-        {lots.map((l) => {
-          const h = (l.agents / max) * 100;
-          const affH = l.agents ? (l.affectes / l.agents) * 100 : 0;
-          return (
-            <div
-              key={l.cle}
-              className="relative flex min-w-0 flex-1 flex-col items-center justify-end"
-              onMouseEnter={() => setSurvol(l.cle)}
-              onMouseLeave={() => setSurvol(null)}
-            >
-              {survol === l.cle && (
-                <div className="absolute z-10 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 0.5rem)` }}>
-                  <div className="font-semibold">{nomLot(l)}</div>
-                  <div className="text-white/70">{nf.format(l.agents)} textes · {nf.format(l.affectes)} affectés</div>
-                </div>
-              )}
-              <div className="relative flex w-full max-w-9 items-end" style={{ height: `calc(100% - ${basEtiquettes})` }}>
-                <div
-                  className={`relative w-full overflow-hidden rounded-t-[4px] transition-colors ${survol === l.cle ? "bg-marque-300" : "bg-marque-200"}`}
-                  style={{ height: `${Math.max(h, 1.5)}%` }}
-                >
-                  <div className="absolute inset-x-0 bottom-0 bg-marque-500" style={{ height: `${affH}%` }} />
-                </div>
+    <Carte
+      titre={
+        <span className="inline-flex items-center gap-2">
+          {icone} {titre}
+        </span>
+      }
+      actions={
+        <span className="text-xs text-zinc-400">
+          {nf.format(total)} {unite}
+        </span>
+      }
+    >
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+        <table className="w-full text-[13px]">
+          <thead>
+            <tr className="text-left text-[11px] tracking-wide text-zinc-400 uppercase">
+              <th className="pb-2 font-medium" />
+              <th className="pb-2 text-right font-medium">Nombre</th>
+              <th className="pb-2 text-right font-medium">%</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-zinc-100">
+            {parts.map((x) => (
+              <tr key={x.cle} className={survol === x.cle ? "bg-zinc-50" : undefined} onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
+                <td className="py-2 pr-2">
+                  {x.href ? (
+                    <Link href={x.href} className="hover:text-marque-700 hover:underline">
+                      {x.libelle}
+                    </Link>
+                  ) : (
+                    x.libelle
+                  )}
+                </td>
+                <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">{nf.format(x.n)}</td>
+                <td className="py-2 pl-3 text-right font-semibold whitespace-nowrap tabular-nums">{pc.format(pct(x.n))} %</td>
+              </tr>
+            ))}
+            <tr className="font-semibold">
+              <td className="pt-2">Total</td>
+              <td className="pt-2 pl-3 text-right whitespace-nowrap tabular-nums">{nf.format(total)}</td>
+              <td className="pt-2 pl-3 text-right whitespace-nowrap tabular-nums">100 %</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div className="relative h-64" role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pc.format(pct(x.n))} %`).join(", ")}`}>
+          {/* La zone des colonnes : la même pour les graduations et les colonnes (la ligne 0 % est leur base) */}
+          <div className="absolute top-6 right-0 bottom-7 left-10">
+            {[0, haut / 2, haut].map((g) => (
+              <div key={g} className="pointer-events-none absolute inset-x-0 flex items-center" style={{ bottom: `${(g / haut) * 100}%` }}>
+                <span className="absolute -left-10 w-8 -translate-y-px text-right text-[10px] text-zinc-300 tabular-nums">{pc.format(g)} %</span>
+                <span className="h-px flex-1 bg-zinc-100" />
               </div>
-              <span className={`mt-2 text-center text-[11px] leading-tight tabular-nums ${survol === l.cle ? "font-medium text-encre" : "text-zinc-400"}`}>
-                {courtLot(l)}
-                {surDeuxLignes && !l.numeroFichier && <span className="block text-[10px]">{l.dateReception?.slice(0, 4)}</span>}
-              </span>
+            ))}
+            <div className="absolute inset-0 flex gap-2">
+              {parts.map((x) => {
+                const h = (pct(x.n) / haut) * 100;
+                return (
+                  <div key={x.cle} className="relative h-full min-w-0 flex-1" onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
+                    {survol === x.cle && (
+                      <div className="absolute left-1/2 z-10 -translate-x-1/2 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 1.6rem)` }}>
+                        <div className="font-semibold">{x.libelle}</div>
+                        <div className="text-white/70">
+                          {nf.format(x.n)} {unite} · {pc.format(pct(x.n))} %
+                        </div>
+                      </div>
+                    )}
+                    <span className="absolute inset-x-0 text-center text-[11px] font-semibold text-zinc-600 tabular-nums" style={{ bottom: `calc(${h}% + 0.25rem)` }}>
+                      {pc.format(pct(x.n))} %
+                    </span>
+                    <div className={`absolute bottom-0 left-1/2 w-full max-w-12 -translate-x-1/2 rounded-t-[4px] transition-colors ${survol === x.cle ? "bg-marque-600" : "bg-marque-500"}`} style={{ height: `${x.n ? Math.max(h, 0.8) : 0}%` }} />
+                    <span className={`absolute inset-x-0 top-full mt-1.5 truncate text-center text-[11px] ${survol === x.cle ? "font-medium text-encre" : "text-zinc-500"}`}>{x.court}</span>
+                  </div>
+                );
+              })}
             </div>
-          );
-        })}
+          </div>
+        </div>
       </div>
-      <div className="mt-3 flex gap-4 text-[11px] text-zinc-500">
-        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-marque-200" /> Textes reçus</span>
-        <span className="inline-flex items-center gap-1.5"><span className="size-2.5 rounded-sm bg-marque-500" /> Dont affectés</span>
-      </div>
-    </div>
+    </Carte>
   );
 }
 

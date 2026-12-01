@@ -3,6 +3,7 @@
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { BlocsRubrique } from "@/components/accueil/blocs-rubriques";
 import { GuideEnrolement } from "@/components/enrolement/guide";
 import { useSession } from "@/components/session";
 import { Alerte, EnTete, Pastille } from "@/components/ui";
@@ -54,6 +55,9 @@ export function VueEspace() {
       )}
 
       {espace.cle === "enrolement" && peut.traiter(profil.role) && <GuideEnrolement />}
+
+      {/* Les chiffres de la rubrique, venus du tableau de bord (DG, 01/12/2026) */}
+      <BlocsRubrique domaine={espace.cle} />
 
       {/* Rubriques rangées par groupe (« Chaque mois : payer »…) quand le domaine en a */}
       {[...new Set(rubriques.map((r) => r.groupe ?? ""))].map((groupe) => (
