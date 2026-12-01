@@ -189,6 +189,21 @@ const DOUBLONS = "DOUBLON_FICHE_REGISTRE";
 
 /** Le DG met en retrait, groupe par groupe, après avoir vu combien de fiches partiraient. */
 /**
+ * Attend la fin d'une opération lancée en arrière-plan (01/12/2026 : 413 fusions = 3 min 30, au-delà
+ * du délai de l'hébergeur) : relue toutes les 3 secondes.
+ */
+async function attendreOperation<T>(): Promise<T> {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const e = await api.get<{ enCours: boolean; resultat: T | null; erreur: string | null }>("/recensement/retraits/operation");
+    if (!e.enCours) {
+      if (e.erreur) throw new Error(e.erreur);
+      return e.resultat as T;
+    }
+  }
+}
+
+/**
  * Les statuts alignés sur le registre (DG, 30/11/2026) : la fiche prend le statut du registre
  * (volontaire ou communautaire) ; les gardés qui ne sont pas en poste au registre deviennent fonctionnaires.
  */
@@ -210,7 +225,8 @@ function AlignerStatuts({ apres, erreur }: { apres: (t: string) => void; erreur:
     if (!n || !total || !confirm(`Changer le statut de ${nf(total)} fiche(s) ?`)) return;
     setEnvoi(true);
     try {
-      const x = await api.post<{ versVolontaire: number; versCommunautaire: number; versFonctionnaire: number }>("/recensement/retraits/statuts", {});
+      await api.post("/recensement/retraits/statuts", {});
+      const x = await attendreOperation<{ versVolontaire: number; versCommunautaire: number; versFonctionnaire: number }>();
       apres(`${nf(x.versVolontaire + x.versCommunautaire)} statut(s) alignés sur le registre, ${nf(x.versFonctionnaire)} fiche(s) devenues fonctionnaires.`);
       setN(null);
     } catch (e) {
@@ -286,7 +302,8 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
     if (!quoi.length || !confirm(`${quoi.join(", puis ")} ?`.replace(/^./, (c) => c.toUpperCase()))) return;
     setEnvoi(true);
     try {
-      const x = await api.post<{ retires: number; fusionnees?: number }>("/recensement/retraits/appliquer", { motifs: [...choisis] });
+      await api.post("/recensement/retraits/appliquer", { motifs: [...choisis] });
+      const x = await attendreOperation<{ retires: number; fusionnees?: number }>();
       apres(`${x.fusionnees ? `${nf(x.fusionnees)} doublon(s) supprimé(s), fusionné(s) dans la fiche du registre. ` : ""}${nf(x.retires)} fiche(s) mises dans la base des retraits. Elles ne comptent plus dans les effectifs.`);
       setApercu(null);
     } catch (e) {
@@ -356,6 +373,7 @@ function MiseEnRetrait({ apres, erreur }: { apres: (t: string) => void; erreur: 
               Annuler
             </Bouton>
           </div>
+          {envoi && <p className="text-zinc-500">En cours : la fusion des doublons peut prendre quelques minutes. Vous pouvez rester sur cette page, elle s’affichera dès que c’est fini.</p>}
         </div>
       )}
     </Carte>
