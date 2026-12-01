@@ -111,19 +111,13 @@ function TableauDeBordDgrhas() {
       ))}
 
       {/* En priorité (DG, 01/12/2026) : le total de la base du personnel, puis une carte par statut avec son pourcentage */}
-      <Link href="/personnel" className="group block rounded-3xl bg-gradient-to-br from-marque-700 to-marque-500 p-6 text-white shadow-doux transition hover:-translate-y-0.5 hover:shadow-lg">
-        <div className="flex flex-wrap items-center gap-5">
-          <span className="flex size-14 items-center justify-center rounded-full bg-white/15">
-            <UserRound className="size-7" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium text-white/80">Agents dans la base du personnel</div>
-            <div className="text-[40px] leading-tight font-semibold tabular-nums">{nf.format(totalAgents)}</div>
-            {t.personnel.retraits ? <div className="text-[12px] text-white/70">hors {nf.format(t.personnel.retraits)} dans la base des retraits</div> : null}
-          </div>
-          <ArrowRight className="size-5 text-white/70 transition group-hover:translate-x-0.5" />
-        </div>
-      </Link>
+      <CarteVerte
+        href="/personnel"
+        icone={<UserRound className="size-7" />}
+        libelle="Agents dans la base du personnel"
+        nombre={totalAgents}
+        detail={t.personnel.retraits ? `hors ${nf.format(t.personnel.retraits)} dans la base des retraits` : undefined}
+      />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {agents.map((x) => (
           <Chiffre
@@ -139,19 +133,40 @@ function TableauDeBordDgrhas() {
       </div>
       <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={agents} />
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-        <Chiffre href="/ecoles" icone={<School />} ton="bleu" libelle="Établissements scolaires" valeur={nf.format(totalEcoles)} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />
-        <Chiffre href="/administration/organigramme" icone={<Network />} ton="bleu" libelle="Structures administratives (hors écoles)" valeur={nf.format(totalStructures)} detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? x.court : x.court.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")} />
-      </div>
-      <div className="grid gap-6 2xl:grid-cols-2">
-        <Repartition titre="Les établissements, par cycle" icone={<School className="size-4" />} total={totalEcoles} unite="établissements" parts={cycles} />
-        <Repartition titre="Les structures administratives, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
-      </div>
+      {/* Chaque carte verte suivie de son histogramme (chef, 01/12/2026) */}
+      <CarteVerte href="/ecoles" icone={<School className="size-7" />} libelle="Établissements scolaires" nombre={totalEcoles} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />
+      <Repartition titre="Les établissements, par cycle" icone={<School className="size-4" />} total={totalEcoles} unite="établissements" parts={cycles} />
+
+      <CarteVerte
+        href="/administration/organigramme"
+        icone={<Network className="size-7" />}
+        libelle="Structures administratives (hors écoles)"
+        nombre={totalStructures}
+        detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? x.court : x.court.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")}
+      />
+      <Repartition titre="Les structures administratives, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
 
       <p className="text-[12px] text-zinc-500">
         Les autres chiffres sont sur la page de leur rubrique : recrutement, affectations, volontaires et communautaires (bourse), mutations, notes de service, contrôle et vérification.
       </p>
     </div>
+  );
+}
+
+/** Un total mis en évidence : la grande carte verte (agents, établissements, structures). */
+function CarteVerte({ href, icone, libelle, nombre, detail }: { href: string; icone: React.ReactNode; libelle: string; nombre: number; detail?: string }) {
+  return (
+    <Link href={href} className="group block rounded-3xl bg-gradient-to-br from-marque-700 to-marque-500 p-6 text-white shadow-doux transition hover:-translate-y-0.5 hover:shadow-lg">
+      <div className="flex flex-wrap items-center gap-5">
+        <span className="flex size-14 items-center justify-center rounded-full bg-white/15">{icone}</span>
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-medium text-white/80">{libelle}</div>
+          <div className="text-[40px] leading-tight font-semibold tabular-nums">{nf.format(nombre)}</div>
+          {detail ? <div className="text-[12px] text-white/70">{detail}</div> : null}
+        </div>
+        <ArrowRight className="size-5 text-white/70 transition group-hover:translate-x-0.5" />
+      </div>
+    </Link>
   );
 }
 

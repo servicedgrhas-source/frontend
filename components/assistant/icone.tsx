@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageCircleQuestion } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import Link from "next/link";
 import { cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
@@ -39,10 +39,10 @@ export function IconeAssistant({ chemin }: { chemin: string }) {
       className={cx(
         "no-print fixed right-4 z-40 flex size-14 items-center justify-center rounded-full text-white shadow-xl transition hover:scale-105",
         PAGES_BARRE_EN_BAS.some((x) => x.test(chemin)) ? "bottom-24" : "bottom-4",
-        e.prete ? "bg-marque-600 hover:bg-marque-700" : "bg-zinc-400 hover:bg-zinc-500",
+        e.prete ? "bg-gradient-to-br from-marque-700 to-marque-500" : "bg-zinc-400 hover:bg-zinc-500",
       )}
     >
-      <MessageCircleQuestion className="size-7" />
+      <Sparkles className="size-7" />
     </Link>
   );
 }

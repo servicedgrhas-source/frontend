@@ -1,19 +1,19 @@
 "use client";
 
-import { ArrowRight, Send, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ArrowUp, CalendarClock, ClipboardCheck, HandHeart, KeyRound, School, ShieldCheck, Sparkles, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { VueReponse, type Catalogue, type Reponse } from "@/components/assistant/reponse";
+import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { VueReponse, type Calcul, type Catalogue, type Reponse } from "@/components/assistant/reponse";
 import { useEtatAssistant, type EtatAssistant } from "@/components/assistant/icone";
 import { useSession } from "@/components/session";
-import { Alerte, Bouton, Carte, Chargement, EnTete, Saisie } from "@/components/ui";
+import { Alerte, Chargement, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 
 /*
  * L'assistant (01/12/2026) : la page où l'on pose ses questions avec ses mots, ouverte par l'icône en
- * bas à droite. L'IA traduit la question en un calcul du catalogue, le système calcule. Aucun nom
- * d'agent ne part, ni aucun chiffre ; ce qui part est montré. Les questions restent le temps de la
- * session (rien n'est gardé sur l'appareil).
+ * bas à droite. L'IA traduit la question en un calcul du catalogue, le système calcule. Les noms sont
+ * retirés avant l'envoi ; ce qui part est montré. Même éteint, les questions toutes prêtes répondent
+ * dans la conversation, sans l'IA. Rien n'est gardé sur l'appareil.
  */
 
 interface ReponseQuestion {
@@ -26,15 +26,54 @@ interface ReponseQuestion {
   lien?: { href: string; libelle: string };
   envoye: string | null;
 }
+type Prete = Catalogue["questions"][number];
 interface Echange {
   id: number;
   question: string;
+  /** La question de départ (« La même question, par genre » garde son sens). */
+  sujet: string;
   r?: ReponseQuestion;
   erreur?: string;
 }
 
 const QUESTIONS = "/administration/questions";
-const EXEMPLES = ["Combien de fonctionnaires dans le Niari ?", "Combien de départs à la retraite l’an prochain, par département ?", "Quelles écoles n’ont aucun agent dans le Pool ?"];
+const ICONES: Record<string, LucideIcon> = {
+  Effectifs: UsersRound,
+  Retraites: CalendarClock,
+  "Écoles et structures": School,
+  "Volontaires et communautaires": HandHeart,
+  Enrôlement: ClipboardCheck,
+  "Mutations et nominations": ArrowLeftRight,
+};
+
+/** Sans accents ni majuscules, mots seulement. */
+const aPlat = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+/** Le « ? » ne part jamais seul à la ligne. */
+const lisible = (t: string) => t.replace(/ ([?!:;])/g, " $1");
+const PETITS = new Set(["combien", "quel", "quelle", "quels", "quelles", "les", "des", "une", "dans", "par", "pour", "est", "sont", "avons", "nous", "chez", "qui"]);
+
+/** Les questions toutes prêtes qui ressemblent à ce qui est écrit, la plus proche d'abord. */
+function ressemblantes(texte: string, questions: Prete[], max: number): Prete[] {
+  const mots = aPlat(texte)
+    .split(" ")
+    .filter((m) => m.length >= 3 && !PETITS.has(m));
+  if (!mots.length) return [];
+  return questions
+    .map((q) => {
+      const t = aPlat(`${q.theme} ${q.texte}`).split(" ");
+      return { q, n: mots.filter((m) => t.some((x) => x.startsWith(m) || (m.length >= 5 && x.length >= 5 && m.startsWith(x)))).length };
+    })
+    .filter((x) => x.n)
+    .sort((a, b) => b.n - a.n)
+    .slice(0, max)
+    .map((x) => x.q);
+}
 
 // Les échanges de la personne connectée, gardés en mémoire quand on change de page
 let fil: { compte: string; echanges: Echange[] } = { compte: "", echanges: [] };
@@ -49,11 +88,12 @@ let prochain = 1;
 export default function Page() {
   const { profil } = useSession();
   if (profil.role !== "DG" && profil.role !== "ADMIN") return <Alerte>L’assistant est ouvert au DG pendant l’essai.</Alerte>;
-  return <Assistant compte={profil.id} />;
+  return <Assistant compte={profil.id} prenom={profil.nom.split(" ")[0]} />;
 }
 
-function Assistant({ compte }: { compte: string }) {
+function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
   const etat = useEtatAssistant();
+  const cat = useApi<Catalogue>("/assistant/catalogue");
   const echanges = useSyncExternalStore(
     (f) => (ecouteurs.add(f), () => void ecouteurs.delete(f)),
     () => (fil.compte === compte ? fil.echanges : VIDE),
@@ -61,19 +101,51 @@ function Assistant({ compte }: { compte: string }) {
   );
   const [texte, setTexte] = useState("");
   const [encours, setEncours] = useState(false);
-  const fin = useRef<HTMLDivElement>(null);
+  const dernier = useRef<HTMLDivElement>(null);
+  const saisie = useRef<HTMLTextAreaElement>(null);
   const nombre = echanges.length;
   useEffect(() => {
-    if (nombre) fin.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (nombre) dernier.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [nombre]);
   const e = etat.donnees;
+  const questions = cat.donnees?.questions ?? [];
 
-  const demander = async (question: string) => {
-    if (question.length < 5 || encours) return;
+  const ajouter = (x: Omit<Echange, "id">) => {
     const id = prochain++;
-    const avant = fil.compte === compte ? fil.echanges : [];
-    poserFil(compte, [...avant, { id, question }]);
+    poserFil(compte, [...(fil.compte === compte ? fil.echanges : []), { id, ...x }]);
+    return id;
+  };
+  /** Une réponse du catalogue, sans l'IA : question toute prête, ou la même présentée autrement. */
+  const repondre = (question: string, sujet: string, calcul: string, valeurs: Record<string, string>) => {
+    const { par, ...criteres } = valeurs;
     setTexte("");
+    ajouter({ question, sujet, r: { statut: "COMPRISE", calcul, valeurs: criteres, par: par ?? null, envoye: null } });
+  };
+  const choisir = (q: { texte: string; calcul: string; valeurs?: Record<string, string> }) => repondre(q.texte, q.texte, q.calcul, q.valeurs ?? {});
+
+  const demander = async () => {
+    const question = texte.trim();
+    if (question.length < 5 || encours || !e) return;
+    // Une question toute prête écrite telle quelle : pas besoin de l'IA
+    const exacte = questions.find((q) => aPlat(q.texte) === aPlat(question));
+    if (exacte) return choisir(exacte);
+    setTexte("");
+    if (!e.prete) {
+      const proches = ressemblantes(question, questions, 3);
+      ajouter({
+        question,
+        sujet: question,
+        r: {
+          statut: "PAS_COMPRISE",
+          envoye: null,
+          message: proches.length ? "L’assistant est éteint : je réponds seulement aux questions toutes prêtes. Peut-être l’une de celles-ci ?" : "L’assistant est éteint : je réponds seulement aux questions toutes prêtes.",
+          proches: proches.map((q) => ({ texte: q.texte, calcul: q.calcul, valeurs: q.valeurs ?? {} })),
+          lien: proches.length ? undefined : { href: QUESTIONS, libelle: "Voir toutes les questions" },
+        },
+      });
+      return;
+    }
+    const id = ajouter({ question, sujet: question });
     setEncours(true);
     const finir = (x: Partial<Echange>) =>
       poserFil(
@@ -90,114 +162,259 @@ function Assistant({ compte }: { compte: string }) {
     }
   };
 
+  if (etat.erreur || cat.erreur) return <Alerte>{etat.erreur ?? cat.erreur}</Alerte>;
+  if (!e || !cat.donnees) return <Chargement />;
+
+  const zone = (
+    <ZoneSaisie
+      saisie={saisie}
+      texte={texte}
+      changer={setTexte}
+      envoyer={() => void demander()}
+      encours={encours}
+      suggestions={ressemblantes(texte, questions, 4)}
+      choisir={choisir}
+      enHaut={!echanges.length}
+    />
+  );
+
   return (
-    <div className="mx-auto max-w-4xl space-y-5">
-      <EnTete
-        titre="Assistant"
-        sousTitre="Posez votre question avec vos mots : l’assistant la comprend, le système calcule la réponse. Les noms sont retirés avant l’envoi."
-        actions={
-          !!echanges.length && (
-            <Bouton onClick={() => poserFil(compte, [])}>
-              <Trash2 /> Effacer
-            </Bouton>
-          )
-        }
-      />
-      {etat.erreur && <Alerte>{etat.erreur}</Alerte>}
-      {!e ? (
-        !etat.erreur && <Chargement />
-      ) : !e.prete ? (
-        <Eteint e={e} change={etat.setDonnees} />
+    <div className="mx-auto flex max-w-5xl flex-col gap-5">
+      {!echanges.length ? (
+        <>
+          <section className="relative rounded-[28px] bg-gradient-to-br from-nuit via-marque-700 to-marque-500 p-6 text-white shadow-doux sm:p-9">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <span className="flex size-14 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/20">
+                <Sparkles className="size-7" />
+              </span>
+              <Interrupteur e={e} change={etat.setDonnees} surFonce />
+            </div>
+            <h1 className="mt-5 text-[26px] leading-tight font-semibold tracking-tight sm:text-[32px]">Bonjour {prenom}, que voulez-vous savoir ?</h1>
+            <p className="mt-1.5 max-w-2xl text-[14px] text-white/75">
+              {e.prete ? "Écrivez votre question avec vos mots : le système calcule la réponse dans nos bases." : "Choisissez une question ci-dessous : le système y répond tout de suite, sans l’IA."}
+            </p>
+            <div className="mt-6">{zone}</div>
+          </section>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {Object.entries(ICONES).map(([theme, Icone]) => (
+              <section key={theme} className="rounded-3xl bg-white p-5 shadow-doux">
+                <div className="mb-2 flex items-center gap-2.5">
+                  <span className="flex size-9 items-center justify-center rounded-xl bg-marque-50 text-marque-700">
+                    <Icone className="size-5" />
+                  </span>
+                  <span className="text-[14px] font-semibold">{theme}</span>
+                </div>
+                <ul>
+                  {questions
+                    .filter((q) => q.theme === theme)
+                    .slice(0, 3)
+                    .map((q) => (
+                      <li key={q.texte}>
+                        <button type="button" onClick={() => choisir(q)} className="group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer items-center gap-2 rounded-xl px-2 py-2 text-left text-[13px] text-zinc-600 transition hover:bg-marque-50 hover:text-marque-700">
+                          <span className="flex-1">{lisible(q.texte)}</span>
+                          <ArrowRight className="size-3.5 shrink-0 text-zinc-300 transition group-hover:translate-x-0.5 group-hover:text-marque-600" />
+                        </button>
+                      </li>
+                    ))}
+                </ul>
+              </section>
+            ))}
+          </div>
+          <Link href={QUESTIONS} className="inline-flex items-center gap-1 self-center text-[13px] font-medium text-marque-700 hover:underline">
+            Toutes les questions, avec leurs critères <ArrowRight className="size-3.5" />
+          </Link>
+        </>
       ) : (
         <>
-          {!echanges.length && (
-            <Carte titre="Par exemple">
-              <ul className="space-y-1">
-                {EXEMPLES.map((x) => (
-                  <li key={x}>
-                    <button type="button" className="-mx-2 w-full cursor-pointer rounded-xl px-2 py-2 text-left text-[13px] text-marque-700 hover:bg-zinc-50" onClick={() => void demander(x)}>
-                      {x}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              <Link href={QUESTIONS} className="mt-2 inline-flex items-center gap-1 text-[12px] font-medium text-zinc-500 hover:underline">
-                Choisir une question toute prête <ArrowRight className="size-3.5" />
-              </Link>
-            </Carte>
-          )}
-          {echanges.map((x, i) => (
-            <div key={x.id} ref={i === echanges.length - 1 ? fin : undefined} className="scroll-mt-4 space-y-2">
-              <div className="flex justify-end">
-                <div className="max-w-[85%] rounded-3xl rounded-br-lg bg-marque-600 px-4 py-2.5 text-[14px] text-white">{x.question}</div>
+          <header className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <Avatar />
+              <div>
+                <h1 className="text-[18px] leading-tight font-semibold">Assistant</h1>
+                <div className="text-[12px] text-zinc-500">{e.prete ? `${e.envoyees} question(s) sur ${e.limite} envoyée(s) aujourd’hui` : "Questions toutes prêtes"}</div>
               </div>
-              <Carte>{x.erreur ? <Alerte>{x.erreur}</Alerte> : !x.r ? <Chargement /> : <UneReponse r={x.r} />}</Carte>
             </div>
-          ))}
-          <div className="sticky bottom-3 z-20 rounded-3xl bg-white p-3 shadow-lg ring-1 ring-zinc-200">
-            <form
-              className="flex gap-2"
-              onSubmit={(x) => {
-                x.preventDefault();
-                void demander(texte.trim());
-              }}
-            >
-              <Saisie className="w-full min-w-0 flex-1" maxLength={300} autoFocus value={texte} onChange={(x) => setTexte(x.target.value)} placeholder="Votre question…" aria-label="Votre question" />
-              <Bouton type="submit" variante="principal" chargement={encours} disabled={texte.trim().length < 5}>
-                <Send /> Demander
-              </Bouton>
-            </form>
-            <div className="mt-2 flex items-center justify-between gap-3 text-[11px] text-zinc-400">
-              <span>
-                {e.envoyees} question(s) sur {e.limite} aujourd’hui
-              </span>
-              <Eteindre change={etat.setDonnees} />
+            <div className="flex flex-wrap items-center gap-3">
+              <Interrupteur e={e} change={etat.setDonnees} />
+              <button type="button" onClick={() => poserFil(compte, [])} className="inline-flex cursor-pointer items-center gap-1.5 rounded-2xl bg-white px-3.5 py-2 text-[13px] font-medium shadow-doux transition hover:bg-marque-50 hover:text-marque-700">
+                <SquarePen className="size-4" /> Nouvelle conversation
+              </button>
             </div>
+          </header>
+          <div className="space-y-7">
+            {echanges.map((x, i) => (
+              <div key={x.id} ref={i === echanges.length - 1 ? dernier : undefined} className={cx("animate-apparition scroll-mt-4 space-y-3", i === echanges.length - 1 && "min-h-[60vh]")}>
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] rounded-3xl rounded-br-md bg-marque-600 px-5 py-3 text-[14px] text-white shadow-doux">{lisible(x.question)}</div>
+                </div>
+                <div className="flex gap-3">
+                  <div className="hidden sm:block">
+                    <Avatar />
+                  </div>
+                  <div className="min-w-0 flex-1 rounded-3xl bg-white p-5 shadow-doux sm:rounded-tl-md">
+                    {x.erreur ? <Alerte>{x.erreur}</Alerte> : !x.r ? <Reflechit texte="Je lis votre question" /> : <UneReponse r={x.r} sujet={x.sujet} cat={cat.donnees!} choisir={choisir} repondre={repondre} />}
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
+          <div className="sticky bottom-3 z-20 pt-2">{zone}</div>
         </>
       )}
     </div>
   );
 }
 
-function UneReponse({ r }: { r: ReponseQuestion }) {
-  const compris = r.statut === "COMPRISE" && !!r.calcul;
-  const criteres = { ...r.valeurs, par: r.par ?? undefined };
-  const reponse = useApi<Reponse>(compris ? `/assistant/calculs/${r.calcul}${qs(criteres)}` : null);
-  const cat = useApi<Catalogue>(compris ? "/assistant/catalogue" : null);
-  const calcul = cat.donnees?.calculs.find((c) => c.code === r.calcul);
+function Avatar() {
   return (
-    <div className="space-y-3">
-      {!compris ? (
+    <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-marque-700 to-marque-500 text-white shadow-doux">
+      <Sparkles className="size-5" />
+    </span>
+  );
+}
+
+/** Le champ : Entrée envoie ; pendant qu'on écrit, les questions toutes prêtes qui ressemblent. */
+function ZoneSaisie({
+  saisie,
+  texte,
+  changer,
+  envoyer,
+  encours,
+  suggestions,
+  choisir,
+  enHaut,
+}: {
+  saisie: RefObject<HTMLTextAreaElement | null>;
+  texte: string;
+  changer: (t: string) => void;
+  envoyer: () => void;
+  encours: boolean;
+  suggestions: Prete[];
+  choisir: (q: Prete) => void;
+  /** Au début : les propositions s'ouvrent sous le champ ; dans la conversation, au-dessus. */
+  enHaut: boolean;
+}) {
+  const [actif, setActif] = useState(false);
+  const pret = texte.trim().length >= 5 && !encours;
+  return (
+    <div className="relative" onFocus={() => setActif(true)} onBlur={(x) => !x.currentTarget.contains(x.relatedTarget) && setActif(false)}>
+      {actif && !!suggestions.length && texte.trim().length >= 4 && (
+        <ul className={cx("absolute inset-x-0 z-30 overflow-hidden rounded-2xl bg-white py-1.5 text-encre shadow-2xl ring-1 ring-zinc-200", enHaut ? "top-full mt-2" : "bottom-full mb-2")}>
+          {suggestions.map((q) => (
+            <li key={q.texte}>
+              <button type="button" onClick={() => choisir(q)} className="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-left text-[13px] hover:bg-marque-50 hover:text-marque-700">
+                <span className="flex-1">{lisible(q.texte)}</span>
+                <span className="hidden text-[11px] text-zinc-400 sm:inline">{q.theme}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex items-end gap-2 rounded-3xl bg-white p-2 pl-5 shadow-xl ring-1 ring-zinc-200 focus-within:ring-2 focus-within:ring-marque-300"
+        onSubmit={(x) => {
+          x.preventDefault();
+          envoyer();
+        }}
+      >
+        <textarea
+          ref={saisie}
+          rows={1}
+          maxLength={300}
+          value={texte}
+          onChange={(x) => changer(x.target.value.replace(/\n/g, " "))}
+          onKeyDown={(x) => {
+            if (x.key === "Enter" && !x.shiftKey) {
+              x.preventDefault();
+              envoyer();
+            }
+          }}
+          placeholder="Combien de départs à la retraite l’an prochain ?"
+          aria-label="Votre question"
+          className="field-sizing-content max-h-32 min-h-11 w-full min-w-0 flex-1 resize-none bg-transparent py-2.5 text-[15px] text-encre outline-none placeholder:text-zinc-400"
+        />
+        <button type="submit" disabled={!pret} aria-label="Demander" title="Demander (Entrée)" className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-2xl bg-marque-600 text-white transition hover:bg-marque-700 disabled:cursor-default disabled:bg-zinc-200 disabled:text-zinc-400">
+          <ArrowUp className="size-5" />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+function Reflechit({ texte }: { texte: string }) {
+  return (
+    <div className="flex items-center gap-3 text-[14px] text-zinc-500" role="status">
+      <span className="flex gap-1" aria-hidden>
+        {[0, 1, 2].map((i) => (
+          <span key={i} className="size-2 animate-bounce rounded-full bg-marque-500 motion-reduce:animate-none" style={{ animationDelay: `${i * 140}ms` }} />
+        ))}
+      </span>
+      {texte}…
+    </div>
+  );
+}
+
+function UneReponse({
+  r,
+  sujet,
+  cat,
+  choisir,
+  repondre,
+}: {
+  r: ReponseQuestion;
+  sujet: string;
+  cat: Catalogue;
+  choisir: (q: { texte: string; calcul: string; valeurs?: Record<string, string> }) => void;
+  repondre: (question: string, sujet: string, calcul: string, valeurs: Record<string, string>) => void;
+}) {
+  const calcul: Calcul | undefined = r.statut === "COMPRISE" ? cat.calculs.find((c) => c.code === r.calcul) : undefined;
+  const criteres = { ...r.valeurs, par: r.par ?? undefined };
+  const reponse = useApi<Reponse>(calcul ? `/assistant/calculs/${calcul.code}${qs(criteres)}` : null);
+  const d = reponse.donnees;
+  // Les autres présentations de la même réponse (pas celle d'un critère déjà choisi)
+  const autres = calcul && d ? calcul.par.filter((p) => p.code !== d.par && !(p.code in d.valeurs && p.code !== "retraite")) : [];
+  return (
+    <div className="space-y-4">
+      {!calcul ? (
         <div className="text-[14px]">
           <p>{r.message}</p>
+          {!!r.proches?.length && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {r.proches.map((p) => (
+                <button key={p.texte} type="button" onClick={() => choisir(p)} className="cursor-pointer rounded-2xl bg-marque-50 px-3.5 py-2 text-left text-[13px] font-medium text-marque-700 transition hover:bg-marque-100">
+                  {lisible(p.texte)}
+                </button>
+              ))}
+            </div>
+          )}
           {r.lien && (
-            <Link href={r.lien.href} className="mt-2 inline-flex items-center gap-1 font-medium text-marque-700 hover:underline">
+            <Link href={r.lien.href} className="mt-3 inline-flex items-center gap-1 text-[13px] font-medium text-marque-700 hover:underline">
               {r.lien.libelle} <ArrowRight className="size-3.5" />
             </Link>
           )}
-          {!!r.proches?.length && (
-            <ul className="mt-2 space-y-1 text-[13px]">
-              {r.proches.map((p) => (
-                <li key={p.texte}>
-                  <Link href={`${QUESTIONS}${qs({ calcul: p.calcul, ...p.valeurs })}`} className="font-medium text-marque-700 hover:underline">
-                    {p.texte}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
-      ) : reponse.erreur || cat.erreur ? (
-        <Alerte>{reponse.erreur ?? cat.erreur}</Alerte>
-      ) : !reponse.donnees || !calcul ? (
-        <Chargement />
+      ) : reponse.erreur ? (
+        <Alerte>{reponse.erreur}</Alerte>
+      ) : !d ? (
+        <Reflechit texte="Le système calcule" />
       ) : (
         <>
-          <VueReponse r={reponse.donnees} calcul={calcul} />
-          <Link href={`${QUESTIONS}${qs({ calcul: r.calcul, ...criteres })}`} className="inline-flex items-center gap-1 text-[12px] font-medium text-marque-700 hover:underline">
-            Changer un critère <ArrowRight className="size-3.5" />
-          </Link>
+          <VueReponse r={d} calcul={calcul} />
+          <div className="flex flex-wrap items-center gap-2 border-t border-zinc-100 pt-4">
+            {autres.map((p) => (
+              <button
+                key={p.code}
+                type="button"
+                onClick={() => repondre(`${sujet} — présenté par : ${p.libelle.toLowerCase()}`, sujet, calcul.code, { ...d.valeurs, par: p.code })}
+                className="cursor-pointer rounded-full bg-zinc-100 px-3 py-1.5 text-[12px] font-medium text-zinc-600 transition hover:bg-marque-50 hover:text-marque-700"
+              >
+                Par {p.libelle.toLowerCase()}
+              </button>
+            ))}
+            <Link href={`${QUESTIONS}${qs({ calcul: calcul.code, ...d.valeurs, par: d.par ?? undefined })}`} className="ml-auto inline-flex items-center gap-1 text-[12px] font-medium text-marque-700 hover:underline">
+              Changer un critère <ArrowRight className="size-3.5" />
+            </Link>
+          </div>
         </>
       )}
       <p className="flex items-start gap-1.5 text-[11px] text-zinc-400">
@@ -208,51 +425,51 @@ function UneReponse({ r }: { r: ReponseQuestion }) {
   );
 }
 
-async function regler(active: boolean, change: (e: EtatAssistant) => void) {
-  if (
-    active &&
-    !confirm(
-      "Allumer l’assistant ?\n\nVos questions seront envoyées à un service étranger (Anthropic, aux États-Unis) pour être comprises. Les noms, matricules, téléphones et dates de naissance sont retirés avant l’envoi ; aucune fiche et aucun chiffre ne partent.\n\nVotre accord sera noté au journal.",
-    )
-  )
-    return;
-  change(await api.post<EtatAssistant>("/assistant/ia", { active }));
-}
-
-function Eteindre({ change }: { change: (e: EtatAssistant) => void }) {
-  return (
-    <button type="button" className="cursor-pointer hover:underline" onClick={() => void regler(false, change).catch((x: Error) => alert(x.message))}>
-      éteindre l’assistant
-    </button>
-  );
-}
-
-function Eteint({ e, change }: { e: EtatAssistant; change: (e: EtatAssistant) => void }) {
+/** L'état, et l'interrupteur pour les deux comptes qui peuvent l'utiliser (DG, compte créateur). */
+function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: EtatAssistant) => void; surFonce?: boolean }) {
+  const [encours, setEncours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
-  const clic = (active: boolean) => {
+  const basculer = async () => {
+    if (
+      !e.active &&
+      !confirm(
+        "Allumer l’assistant ?\n\nLes questions seront envoyées à un service étranger (Anthropic, aux États-Unis) pour être comprises. Les noms, matricules, téléphones et dates de naissance sont retirés avant l’envoi ; aucune fiche et aucun chiffre ne partent.\n\nIl sera ouvert au DG et aux administrateurs. Ce choix est noté au journal.",
+      )
+    )
+      return;
+    setEncours(true);
     setErreur(null);
-    regler(active, change).catch((x: Error) => setErreur(x.message));
+    try {
+      change(await api.post<EtatAssistant>("/assistant/ia", { active: !e.active }));
+    } catch (x) {
+      setErreur((x as Error).message);
+    } finally {
+      setEncours(false);
+    }
   };
+  const texte = e.prete ? "Allumé" : e.active ? "Attend sa clé" : "Éteint";
   return (
-    <Carte titre={e.active ? "L’assistant attend sa clé" : "L’assistant est éteint"}>
-      <div className="space-y-3 text-[13px] text-zinc-600">
-        {e.active ? <p>Sa clé n’est pas encore sur le serveur : l’administrateur doit l’ajouter.</p> : <p>Aucune question ne sort. {e.cle ? "" : "Sa clé n’est pas encore sur le serveur."}</p>}
-        {erreur && <Alerte>{erreur}</Alerte>}
-        <div className="flex flex-wrap items-center gap-3">
-          {e.active ? (
-            <Bouton onClick={() => clic(false)}>Éteindre</Bouton>
-          ) : e.peutActiver ? (
-            <Bouton variante="principal" onClick={() => clic(true)}>
-              Allumer l’assistant
-            </Bouton>
-          ) : (
-            <span className="text-zinc-500">Seul le DG peut l’allumer.</span>
-          )}
-          <Link href={QUESTIONS} className="inline-flex items-center gap-1 font-medium text-marque-700 hover:underline">
-            Choisir une question toute prête <ArrowRight className="size-3.5" />
-          </Link>
-        </div>
+    <div className="flex flex-col items-end gap-1">
+      <div className={cx("flex items-center gap-2.5 rounded-full px-3.5 py-2 text-[13px] font-medium", surFonce ? "bg-white/15 ring-1 ring-white/20" : "bg-white shadow-doux")}>
+        {e.active && !e.cle ? <KeyRound className="size-4" /> : <span className={cx("size-2.5 rounded-full", e.prete ? "bg-or-400" : surFonce ? "bg-white/40" : "bg-zinc-300")} />}
+        {texte}
+        {e.peutActiver && (
+          <button
+            type="button"
+            role="switch"
+            aria-checked={e.active}
+            aria-label={e.active ? "Éteindre l’assistant" : "Allumer l’assistant"}
+            title={e.active ? "Éteindre l’assistant" : "Allumer l’assistant"}
+            disabled={encours}
+            onClick={() => void basculer()}
+            className={cx("relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition disabled:opacity-50", e.active ? "bg-or-400" : surFonce ? "bg-white/30" : "bg-zinc-300")}
+          >
+            <span className={cx("absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform", e.active && "translate-x-5")} />
+          </button>
+        )}
       </div>
-    </Carte>
+      {e.active && !e.cle && <span className={cx("text-[11px]", surFonce ? "text-white/70" : "text-zinc-500")}>Ajoutez ANTHROPIC_API_KEY sur Render</span>}
+      {erreur && <span className={cx("text-[11px]", surFonce ? "text-white" : "text-rouge-600")}>{erreur}</span>}
+    </div>
   );
 }
