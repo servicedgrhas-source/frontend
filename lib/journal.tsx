@@ -23,6 +23,7 @@ import {
   UserPen,
   UserPlus,
   type LucideIcon,
+  Search,
 } from "lucide-react";
 import type { Role } from "@/lib/api";
 import { dateLongue, GROUPES_MUTATION, ROLES, type Ton } from "@/lib/libelles";
@@ -491,6 +492,8 @@ function decrireBase(e: Entree, refs: Referentiels, parametres: Record<string, s
         ton: e.action === "REFERENTIEL_AJOUTE" ? "vert" : "jaune",
         texte: d.libelle ? String(d.libelle) : undefined,
       };
+    case "ASSISTANT_CALCUL":
+      return { titre: "Question posée dans « Questions et chiffres »", icone: Search, ton: "gris", texte: typeof d.total === "number" ? `Réponse : ${d.total.toLocaleString("fr-FR")}` : undefined };
     default:
       return { titre: e.action.replaceAll("_", " ").toLowerCase().replace(/^./, (c) => c.toUpperCase()), icone: FileText, ton: "gris" };
   }

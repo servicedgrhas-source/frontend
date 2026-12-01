@@ -2,7 +2,7 @@
 
 import { SaisieMotDePasse } from "./mot-de-passe";
 import { SqueletteApplication } from "./squelette";
-import { ArrowLeft, Bell, Inbox, KeyRound, LayoutDashboard, Lock, LogOut, Menu as IconeMenu, PanelLeftClose, PanelLeftOpen, UserRound, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Bell, CircleHelp, Inbox, KeyRound, LayoutDashboard, Lock, LogOut, Menu as IconeMenu, PanelLeftClose, PanelLeftOpen, UserRound, X, type LucideIcon } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -427,6 +427,7 @@ export function Coquille({ children }: { children: ReactNode }) {
 
           <nav className="flex-1 overflow-x-hidden overflow-y-auto px-3 pb-4 md:group-data-[reduit=true]/menu:[scrollbar-width:none]!">
             {p.role !== "STRUCTURE" && <LienMenu href="/" libelle={(p.role === "VISITEUR" || p.compteVide) && p.droits?.["/"] !== "LECTURE" && p.droits?.["/"] !== "MODIFICATION" ? "Accueil" : "Tableau de bord"} icone={LayoutDashboard} actif={chemin === "/"} principal reduit={reduit} />}
+            {(p.role === "DG" || p.role === "ADMIN") && <LienMenu href="/assistant" libelle="Questions et chiffres" icone={CircleHelp} actif={chemin === "/assistant"} principal reduit={reduit} titre="Choisir une question : le système calcule la réponse" />}
             {p.role !== "VISITEUR" && !p.compteVide && <LienMenu href="/a-traiter" libelle="Dossiers à traiter" icone={Inbox} actif={chemin === "/a-traiter"} principal reduit={reduit} nombre={circuit?.aTraiter} titre="Demandes qui attendent votre visa et votre avis" />}
             {p.role !== "VISITEUR" && !p.compteVide && <button
               type="button"

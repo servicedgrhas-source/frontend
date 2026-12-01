@@ -15,6 +15,7 @@ import { Alerte, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Tableau, Vide
 import { api, qs, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { libelleRattachement } from "@/lib/structures";
+import { CHOIX_CRITERES, CRITERES_LISTE, libelleCritere, type CritereListe } from "@/lib/criteres-agents";
 
 interface Ligne {
   id: number;
@@ -56,9 +57,14 @@ export function VueAgents() {
     anomalies: params.get("anomalies") ?? "",
     effectif: params.get("effectif") ?? "",
     rattachement: params.get("rattachement") ?? "",
+    ...(Object.fromEntries(CRITERES_LISTE.map((k) => [k, params.get(k) ?? ""])) as Record<CritereListe, string>),
+    // Liste ouverte depuis « Questions et chiffres » : seulement les fiches admises, celles qui sont comptées
+    admis: params.get("admis") ?? "",
     page: Number(params.get("page") ?? 1),
   };
   const liste = useApi<{ total: number; page: number; parPage: number; lignes: Ligne[]; parAnomalie?: { code: string; libelle: string; n: number }[] }>(`/recensement/agents${qs(f)}`);
+  const criteres = CRITERES_LISTE.filter((k) => f[k]);
+  const [plus, setPlus] = useState(false);
   // Mode « fiches présentant des anomalies » : tous les problèmes, ou un seul (filtre « controle »)
   const enAnomalies = !!f.anomalies || !!f.controle;
   const tableau = useApi<{ controles: { code: string; libelle: string; n: number }[] }>("/recensement/tableau");
@@ -134,6 +140,33 @@ export function VueAgents() {
             ]}
           />
         </form>
+        {plus ? (
+          <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+            <Liste value={f.genre} onChange={(e) => aller({ genre: e.target.value })} vide="Hommes et femmes" options={CHOIX_CRITERES.genre} />
+            <Liste value={f.categorie} onChange={(e) => aller({ categorie: e.target.value })} vide="Toutes les catégories" options={CHOIX_CRITERES.categorie} />
+            <Liste value={f.lieu} onChange={(e) => aller({ lieu: e.target.value })} vide="Tous les lieux de service" options={CHOIX_CRITERES.lieu} />
+            <Liste value={f.cycle} onChange={(e) => aller({ cycle: e.target.value })} vide="Tous les cycles" options={CHOIX_CRITERES.cycle} />
+            <Liste value={f.matricule} onChange={(e) => aller({ matricule: e.target.value })} vide="Avec ou sans matricule" options={CHOIX_CRITERES.matricule} />
+          </div>
+        ) : (
+          <button type="button" className="mt-3 text-[12px] font-medium text-marque-700 hover:underline" onClick={() => setPlus(true)}>
+            Plus de filtres (genre, catégorie, lieu, cycle, matricule)
+          </button>
+        )}
+        {(!!criteres.length || !!f.admis) && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+            <span className="text-zinc-500">Critères :</span>
+            {criteres.map((k) => (
+              <span key={k} className="inline-flex items-center gap-2 rounded-full bg-or-100 px-3 py-1 font-medium text-or-700">
+                {libelleCritere(k, f[k])}
+                <button type="button" className="text-or-700 hover:underline" onClick={() => aller({ [k]: "" } as Partial<typeof f>)}>
+                  retirer
+                </button>
+              </span>
+            ))}
+            {f.admis && <span className="text-zinc-500">fiches admises seulement</span>}
+          </div>
+        )}
         {enAnomalies && liste.donnees?.parAnomalie && (
           <div className="mt-4 rounded-2xl bg-or-50 p-3 ring-1 ring-or-200">
             <div className="mb-2 text-[13px] font-semibold text-or-800">Fiches présentant des anomalies : choisissez un problème, puis « Corriger » sur chaque fiche</div>
