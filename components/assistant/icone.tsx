@@ -13,6 +13,8 @@ export interface EtatAssistant {
   limite: number;
   envoyees: number;
   peutActiver: boolean;
+  /** Voit l'icône même éteinte : le DG, et le compte créé par le système au tout début. */
+  visibleEteint?: boolean;
 }
 
 export const useEtatAssistant = () => useApi<EtatAssistant>("/assistant/ia");
@@ -26,8 +28,8 @@ const PAGES_BARRE_EN_BAS = [/^\/administration\/(droits|menu)$/, /^\/personnel\/
  */
 export function IconeAssistant({ chemin }: { chemin: string }) {
   const { donnees: e } = useEtatAssistant();
-  // Éteint : seul le DG la voit, pour l'allumer
-  if (chemin === "/assistant" || !e || (!e.active && !e.peutActiver)) return null;
+  // Éteint : le DG la voit (pour l'allumer), et le compte créé par le système au tout début
+  if (chemin === "/assistant" || !e || (!e.active && !e.visibleEteint)) return null;
   const titre = e.prete ? "Poser une question" : "Assistant (éteint)";
   return (
     <Link
