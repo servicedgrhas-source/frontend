@@ -110,11 +110,32 @@ function TableauDeBordDgrhas() {
         </Alerte>
       ))}
 
-      {/* En priorité : les agents, les volontaires et les communautaires, avec leur pourcentage */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <Chiffre href="/personnel" icone={<UserRound />} ton="vert" libelle="Agents (base du personnel)" valeur={nf.format(totalAgents)} detail={t.personnel.retraits ? `hors ${nf.format(t.personnel.retraits)} dans la base des retraits` : undefined} />
-        <Chiffre href="/personnel/agents?statut=VOLONTAIRE" icone={<HandHeart />} ton="vert" libelle="Volontaires" valeur={nf.format(ps.VOLONTAIRE ?? 0)} detail={`${part(ps.VOLONTAIRE ?? 0, totalAgents)} des agents`} />
-        <Chiffre href="/personnel/agents?statut=COMMUNAUTAIRE" icone={<UsersRound />} ton="vert" libelle="Communautaires" valeur={nf.format(ps.COMMUNAUTAIRE ?? 0)} detail={`${part(ps.COMMUNAUTAIRE ?? 0, totalAgents)} des agents`} />
+      {/* En priorité (DG, 01/12/2026) : le total de la base du personnel, puis une carte par statut avec son pourcentage */}
+      <Link href="/personnel" className="group block rounded-3xl bg-gradient-to-br from-marque-700 to-marque-500 p-6 text-white shadow-doux transition hover:-translate-y-0.5 hover:shadow-lg">
+        <div className="flex flex-wrap items-center gap-5">
+          <span className="flex size-14 items-center justify-center rounded-full bg-white/15">
+            <UserRound className="size-7" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium text-white/80">Agents dans la base du personnel</div>
+            <div className="text-[40px] leading-tight font-semibold tabular-nums">{nf.format(totalAgents)}</div>
+            {t.personnel.retraits ? <div className="text-[12px] text-white/70">hors {nf.format(t.personnel.retraits)} dans la base des retraits</div> : null}
+          </div>
+          <ArrowRight className="size-5 text-white/70 transition group-hover:translate-x-0.5" />
+        </div>
+      </Link>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {agents.map((x) => (
+          <Chiffre
+            key={x.cle}
+            href={x.href}
+            icone={x.cle === "VOLONTAIRE" ? <HandHeart /> : x.cle === "COMMUNAUTAIRE" ? <UsersRound /> : <UserRound />}
+            ton={x.cle === "FONCTIONNAIRE" || x.cle === "CONTRACTUEL" ? "bleu" : "vert"}
+            libelle={x.libelle}
+            valeur={nf.format(x.n)}
+            detail={`${part(x.n, totalAgents)} des agents`}
+          />
+        ))}
       </div>
       <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={agents} />
 
@@ -191,7 +212,7 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
 
         <div className="relative h-64" role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pc.format(pct(x.n))} %`).join(", ")}`}>
           {/* La zone des colonnes : la même pour les graduations et les colonnes (la ligne 0 % est leur base) */}
-          <div className="absolute top-6 right-0 bottom-7 left-10">
+          <div className="absolute top-10 right-0 bottom-7 left-10">
             {[0, haut / 2, haut].map((g) => (
               <div key={g} className="pointer-events-none absolute inset-x-0 flex items-center" style={{ bottom: `${(g / haut) * 100}%` }}>
                 <span className="absolute -left-10 w-8 -translate-y-px text-right text-[10px] text-zinc-300 tabular-nums">{pc.format(g)} %</span>
@@ -204,15 +225,17 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
                 return (
                   <div key={x.cle} className="relative h-full min-w-0 flex-1" onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
                     {survol === x.cle && (
-                      <div className="absolute left-1/2 z-10 -translate-x-1/2 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 1.6rem)` }}>
+                      <div className="absolute left-1/2 z-10 -translate-x-1/2 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 2.4rem)` }}>
                         <div className="font-semibold">{x.libelle}</div>
                         <div className="text-white/70">
                           {nf.format(x.n)} {unite} · {pc.format(pct(x.n))} %
                         </div>
                       </div>
                     )}
-                    <span className="absolute inset-x-0 text-center text-[11px] font-semibold text-zinc-600 tabular-nums" style={{ bottom: `calc(${h}% + 0.25rem)` }}>
-                      {pc.format(pct(x.n))} %
+                    {/* Au-dessus du bâton : le pourcentage, et juste en dessous le nombre (DG, 01/12/2026) */}
+                    <span className="absolute inset-x-0 text-center leading-tight tabular-nums" style={{ bottom: `calc(${h}% + 0.25rem)` }}>
+                      <span className="block text-[11px] font-semibold text-zinc-700">{pc.format(pct(x.n))} %</span>
+                      <span className="block text-[10px] text-zinc-500">{nf.format(x.n)}</span>
                     </span>
                     <div className={`absolute bottom-0 left-1/2 w-full max-w-12 -translate-x-1/2 rounded-t-[4px] transition-colors ${survol === x.cle ? "bg-marque-600" : "bg-marque-500"}`} style={{ height: `${x.n ? Math.max(h, 0.8) : 0}%` }} />
                     <span className={`absolute inset-x-0 top-full mt-1.5 truncate text-center text-[11px] ${survol === x.cle ? "font-medium text-encre" : "text-zinc-500"}`}>{x.court}</span>
