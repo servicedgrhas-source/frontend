@@ -492,6 +492,12 @@ function decrireBase(e: Entree, refs: Referentiels, parametres: Record<string, s
         ton: e.action === "REFERENTIEL_AJOUTE" ? "vert" : "jaune",
         texte: d.libelle ? String(d.libelle) : undefined,
       };
+    case "ASSISTANT_QUESTION":
+      return { titre: "Question posée à l’assistant", icone: Search, ton: "gris", texte: d.envoyee ? `Envoyé à l’IA (sans nom) : « ${String(d.envoye ?? "")} »` : "Rien n’a été envoyé à l’IA." };
+    case "ASSISTANT_IA_ALLUMEE":
+      return { titre: "Assistant allumé : les questions (sans nom) partent vers l’IA", icone: Settings, ton: "jaune" };
+    case "ASSISTANT_IA_ETEINTE":
+      return { titre: "Assistant éteint", icone: Settings, ton: "gris" };
     case "ASSISTANT_CALCUL":
       return { titre: "Question posée dans « Questions et chiffres »", icone: Search, ton: "gris", texte: typeof d.total === "number" ? `Réponse : ${d.total.toLocaleString("fr-FR")}` : undefined };
     default:

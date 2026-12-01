@@ -4,6 +4,7 @@ import { ArrowRight, CircleHelp, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
+import { AssistantQuestion } from "@/components/assistant-question";
 import { useSession } from "@/components/session";
 import { Alerte, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Tableau, Vide, cx } from "@/components/ui";
 import { qs, useApi } from "@/lib/api";
@@ -91,6 +92,7 @@ function Questions() {
         !cat.erreur && <Chargement />
       ) : (
         <>
+          <AssistantQuestion />
           {calcul && (
             <Carte titre={calcul.libelle} actions={<Bouton onClick={() => router.push("/assistant")}>Toutes les questions</Bouton>}>
               {reponse.erreur ? (
