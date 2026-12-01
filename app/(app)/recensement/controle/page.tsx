@@ -34,14 +34,14 @@ interface Ligne {
   avisControle: "FAVORABLE" | "DEFAVORABLE" | null;
   controlePar: string | null;
 }
-type Reponse = { total: number; page: number; parPage: number; lignes: Ligne[] };
+type Reponse = { total: number; page: number; parPage: number; lignes: Ligne[]; parAjout?: Record<string, number> };
 
 const dateFr = (d: string | null | undefined) => (d ? d.slice(0, 10).split("-").reverse().join("/") : "—");
 const ONGLETS = [
-  { valeur: "controler", libelle: "À contrôler" },
-  { valeur: "decider", libelle: "À décider par le DG" },
-  { valeur: "acceptes", libelle: "Acceptés" },
-  { valeur: "rejetes", libelle: "Rejetés" },
+  { valeur: "controler", libelle: "À contrôler", ajout: "A_CONTROLER" },
+  { valeur: "decider", libelle: "À décider par le DG", ajout: "A_DECIDER" },
+  { valeur: "acceptes", libelle: "Acceptés", ajout: "ACCEPTES" },
+  { valeur: "rejetes", libelle: "Rejetés", ajout: "REJETES" },
 ] as const;
 type Onglet = (typeof ONGLETS)[number]["valeur"];
 
@@ -71,13 +71,9 @@ function Controle() {
 
   const campagnes = useApi<{ lignes: Campagne[] }>("/recensement/campagnes");
   const recensement = campagne ? campagnes.donnees?.lignes.find((x) => x.id === campagne) : undefined;
-  const listes: Record<Onglet, ReturnType<typeof useApi<Reponse>>> = {
-    controler: useApi<Reponse>(`/recensement/agents${qs({ ajout: "A_CONTROLER", campagne })}`),
-    decider: useApi<Reponse>(`/recensement/agents${qs({ ajout: "A_DECIDER", campagne })}`),
-    acceptes: useApi<Reponse>(`/recensement/agents${qs({ ajout: "ACCEPTES", campagne })}`),
-    rejetes: useApi<Reponse>(`/recensement/agents${qs({ ajout: "REJETES", campagne })}`),
-  };
-  const courante = listes[onglet];
+  // L'onglet ouvert seulement (01/12/2026) ; sa réponse donne aussi le nombre de chaque onglet
+  const courante = useApi<Reponse>(`/recensement/agents${qs({ ajout: ONGLETS.find((o) => o.valeur === onglet)!.ajout, campagne })}`);
+  const nombres = courante.donnees?.parAjout;
 
   if (!peutRecenser(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS, aux DDEPPSA et aux chefs d’établissement.</Alerte>;
 
@@ -109,12 +105,12 @@ function Controle() {
             setOnglet(v);
             router.replace(`/recensement/controle${qs({ campagne, onglet: v })}`, { scroll: false });
           }}
-          options={ONGLETS.map((o) => ({ valeur: o.valeur, libelle: `${o.libelle}${listes[o.valeur].donnees ? ` (${listes[o.valeur].donnees!.total})` : ""}` }))}
+          options={ONGLETS.map((o) => ({ valeur: o.valeur, libelle: `${o.libelle}${nombres ? ` (${nombres[o.ajout] ?? 0})` : ""}` }))}
         />
         <div className="mt-4">
           {courante.erreur ? (
             <Alerte>{courante.erreur}</Alerte>
-          ) : !courante.donnees ? (
+          ) : !courante.donnees || courante.chargement ? (
             <Chargement />
           ) : !courante.donnees.lignes.length ? (
             <Vide>
@@ -178,7 +174,7 @@ function Controle() {
               </tbody>
             </Tableau>
           )}
-          {!!courante.donnees && courante.donnees.total > courante.donnees.lignes.length && (
+          {!!courante.donnees && !courante.chargement && courante.donnees.total > courante.donnees.lignes.length && (
             <p className="mt-3 text-[12px] text-zinc-500">
               {courante.donnees.lignes.length} affichés sur {courante.donnees.total}.{" "}
               <Link href={`/personnel/agents${qs({ controle: onglet === "controler" ? "CONTENTIEUX" : onglet === "decider" ? "CONTENTIEUX_DG" : undefined })}`} className="font-medium text-marque-700 hover:underline">

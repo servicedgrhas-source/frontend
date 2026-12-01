@@ -2,6 +2,8 @@
 
 import { AlertTriangle, ArrowRight, CheckCircle2, FileWarning, Users } from "lucide-react";
 import Link from "next/link";
+import { useEffect } from "react";
+import { FraicheurCalcul } from "@/components/fraicheur-calcul";
 import { CentreControleEffectifs } from "@/components/recensement/centre-controle";
 import { libelleStatut, peutRecenser, useConfigRecensement } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
@@ -22,6 +24,8 @@ interface Tableau {
   piecesManquantes: { code: string; libelle: string; n: number; total: number }[];
   controles: { code: string; libelle: string; n: number }[];
   parRattachement: { rattachement: string; n: number }[];
+  calculeLe?: string;
+  aJour?: boolean;
 }
 
 /**
@@ -78,7 +82,12 @@ function LigneLien({ href, texte, n, ton = "or" }: { href: string; texte: string
 export default function TableauRecensement() {
   const { profil, refs } = useSession();
   const config = useConfigRecensement();
-  const { donnees: t, erreur } = useApi<Tableau>("/recensement/tableau");
+  const { donnees: t, erreur, recharger } = useApi<Tableau>("/recensement/tableau");
+  // Une correction faite juste avant d'ouvrir la page : le serveur la voit au bout de 10 secondes
+  useEffect(() => {
+    const r = setTimeout(recharger, 12_000);
+    return () => clearTimeout(r);
+  }, [recharger]);
   if (!peutRecenser(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS, aux DDEPPSA et aux chefs d’établissement.</Alerte>;
   if (erreur) return <Alerte>{erreur}</Alerte>;
   const c = config.donnees?.configuration;
@@ -100,6 +109,7 @@ export default function TableauRecensement() {
   return (
     <div className="space-y-6">
       {entete}
+      <FraicheurCalcul calculeLe={t.calculeLe} aJour={t.aJour} recharger={recharger} />
 
       {!t.total ? (
         <Carte>

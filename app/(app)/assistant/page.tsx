@@ -1,16 +1,16 @@
 "use client";
 
-import { ArrowLeftRight, ArrowRight, ArrowUp, CalendarClock, ClipboardCheck, HandHeart, KeyRound, School, ShieldCheck, Sparkles, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ArrowUp, CalendarClock, ClipboardCheck, HandHeart, KeyRound, Plus, School, ShieldCheck, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { VueReponse, type Calcul, type Catalogue, type Reponse } from "@/components/assistant/reponse";
-import { useEtatAssistant, type EtatAssistant } from "@/components/assistant/icone";
+import { PhotoSira, SIRA, SIRA_EN_ENTIER, useEtatAssistant, type EtatAssistant } from "@/components/assistant/icone";
 import { useSession } from "@/components/session";
 import { Alerte, Chargement, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 
 /*
- * L'assistant (01/12/2026) : la page où l'on pose ses questions avec ses mots, ouverte par l'icône en
+ * SIRA, l'assistant (01/12/2026) : la page où l'on pose ses questions avec ses mots, ouverte par l'icône en
  * bas à droite. L'IA traduit la question en un calcul du catalogue, le système calcule. Les noms sont
  * retirés avant l'envoi ; ce qui part est montré. Même éteint, les questions toutes prêtes répondent
  * dans la conversation, sans l'IA. Rien n'est gardé sur l'appareil.
@@ -87,7 +87,7 @@ let prochain = 1;
 
 export default function Page() {
   const { profil } = useSession();
-  if (profil.role !== "DG" && profil.role !== "ADMIN") return <Alerte>L’assistant est ouvert au DG pendant l’essai.</Alerte>;
+  if (profil.role !== "DG" && profil.role !== "ADMIN") return <Alerte>SIRA est ouvert au DG pendant l’essai.</Alerte>;
   return <Assistant compte={profil.id} prenom={profil.nom.split(" ")[0]} />;
 }
 
@@ -138,7 +138,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         r: {
           statut: "PAS_COMPRISE",
           envoye: null,
-          message: proches.length ? "L’assistant est éteint : je réponds seulement aux questions toutes prêtes. Peut-être l’une de celles-ci ?" : "L’assistant est éteint : je réponds seulement aux questions toutes prêtes.",
+          message: proches.length ? "SIRA est éteint : je réponds seulement aux questions toutes prêtes. Peut-être l’une de celles-ci ?" : "SIRA est éteint : je réponds seulement aux questions toutes prêtes.",
           proches: proches.map((q) => ({ texte: q.texte, calcul: q.calcul, valeurs: q.valeurs ?? {} })),
           lien: proches.length ? undefined : { href: QUESTIONS, libelle: "Voir toutes les questions" },
         },
@@ -162,6 +162,14 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
     }
   };
 
+  /** Repartir de zéro : le fil s'efface, le champ est vide et prêt. */
+  const recommencer = () => {
+    poserFil(compte, []);
+    setTexte("");
+    window.scrollTo({ top: 0 });
+    setTimeout(() => saisie.current?.focus(), 50);
+  };
+
   if (etat.erreur || cat.erreur) return <Alerte>{etat.erreur ?? cat.erreur}</Alerte>;
   if (!e || !cat.donnees) return <Chargement />;
 
@@ -174,6 +182,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
       encours={encours}
       suggestions={ressemblantes(texte, questions, 4)}
       choisir={choisir}
+      recommencer={recommencer}
       enHaut={!echanges.length}
     />
   );
@@ -184,9 +193,13 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         <>
           <section className="relative rounded-[28px] bg-gradient-to-br from-nuit via-marque-700 to-marque-500 p-6 text-white shadow-doux sm:p-9">
             <div className="flex flex-wrap items-start justify-between gap-4">
-              <span className="flex size-14 items-center justify-center rounded-2xl bg-white/15 ring-1 ring-white/20">
-                <Sparkles className="size-7" />
-              </span>
+              <div className="flex items-center gap-3.5">
+                <PhotoSira taille={60} />
+                <div>
+                  <div className="text-[20px] leading-tight font-bold tracking-wide">{SIRA}</div>
+                  <div className="text-[12px] text-white/75">{SIRA_EN_ENTIER}</div>
+                </div>
+              </div>
               <Interrupteur e={e} change={etat.setDonnees} surFonce />
             </div>
             <h1 className="mt-5 text-[26px] leading-tight font-semibold tracking-tight sm:text-[32px]">Bonjour {prenom}, que voulez-vous savoir ?</h1>
@@ -228,18 +241,15 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         <>
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <Avatar />
+              <PhotoSira taille={44} />
               <div>
-                <h1 className="text-[18px] leading-tight font-semibold">Assistant</h1>
+                <h1 className="text-[18px] leading-tight font-semibold" title={SIRA_EN_ENTIER}>
+                  {SIRA}
+                </h1>
                 <div className="text-[12px] text-zinc-500">{e.prete ? `${e.envoyees} question(s) sur ${e.limite} envoyée(s) aujourd’hui` : "Questions toutes prêtes"}</div>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-3">
-              <Interrupteur e={e} change={etat.setDonnees} />
-              <button type="button" onClick={() => poserFil(compte, [])} className="inline-flex cursor-pointer items-center gap-1.5 rounded-2xl bg-white px-3.5 py-2 text-[13px] font-medium shadow-doux transition hover:bg-marque-50 hover:text-marque-700">
-                <SquarePen className="size-4" /> Nouvelle conversation
-              </button>
-            </div>
+            <Interrupteur e={e} change={etat.setDonnees} />
           </header>
           <div className="space-y-7">
             {echanges.map((x, i) => (
@@ -249,7 +259,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
                 </div>
                 <div className="flex gap-3">
                   <div className="hidden sm:block">
-                    <Avatar />
+                    <PhotoSira taille={44} />
                   </div>
                   <div className="min-w-0 flex-1 rounded-3xl bg-white p-5 shadow-doux sm:rounded-tl-md">
                     {x.erreur ? <Alerte>{x.erreur}</Alerte> : !x.r ? <Reflechit texte="Je lis votre question" /> : <UneReponse r={x.r} sujet={x.sujet} cat={cat.donnees!} choisir={choisir} repondre={repondre} />}
@@ -258,22 +268,14 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
               </div>
             ))}
           </div>
-          <div className="sticky bottom-3 z-20 pt-2">{zone}</div>
+          <div className="sticky bottom-0 z-20 -mx-1 bg-gradient-to-t from-fond from-75% to-transparent px-1 pt-6 pb-3">{zone}</div>
         </>
       )}
     </div>
   );
 }
 
-function Avatar() {
-  return (
-    <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-marque-700 to-marque-500 text-white shadow-doux">
-      <Sparkles className="size-5" />
-    </span>
-  );
-}
-
-/** Le champ : Entrée envoie ; pendant qu'on écrit, les questions toutes prêtes qui ressemblent. */
+/** Le champ : Entrée envoie ; pendant qu'on écrit, les questions toutes prêtes qui ressemblent ; « + » : le menu. */
 function ZoneSaisie({
   saisie,
   texte,
@@ -282,6 +284,7 @@ function ZoneSaisie({
   encours,
   suggestions,
   choisir,
+  recommencer,
   enHaut,
 }: {
   saisie: RefObject<HTMLTextAreaElement | null>;
@@ -291,15 +294,30 @@ function ZoneSaisie({
   encours: boolean;
   suggestions: Prete[];
   choisir: (q: Prete) => void;
+  recommencer: () => void;
   /** Au début : les propositions s'ouvrent sous le champ ; dans la conversation, au-dessus. */
   enHaut: boolean;
 }) {
   const [actif, setActif] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const plus = useRef<HTMLDivElement>(null);
+  // Un clic ailleurs, ou Échap, ferme le petit menu
+  useEffect(() => {
+    if (!menu) return;
+    const dehors = (x: PointerEvent) => !plus.current?.contains(x.target as Node) && setMenu(false);
+    const echap = (x: KeyboardEvent) => x.key === "Escape" && setMenu(false);
+    document.addEventListener("pointerdown", dehors);
+    document.addEventListener("keydown", echap);
+    return () => {
+      document.removeEventListener("pointerdown", dehors);
+      document.removeEventListener("keydown", echap);
+    };
+  }, [menu]);
   const pret = texte.trim().length >= 5 && !encours;
   return (
     <div className="relative" onFocus={() => setActif(true)} onBlur={(x) => !x.currentTarget.contains(x.relatedTarget) && setActif(false)}>
-      {actif && !!suggestions.length && texte.trim().length >= 4 && (
-        <ul className={cx("absolute inset-x-0 z-30 overflow-hidden rounded-2xl bg-white py-1.5 text-encre shadow-2xl ring-1 ring-zinc-200", enHaut ? "top-full mt-2" : "bottom-full mb-2")}>
+      {actif && !menu && !!suggestions.length && texte.trim().length >= 4 && (
+        <ul className={cx("absolute inset-x-0 z-30 overflow-hidden rounded-2xl bg-white py-1.5 text-encre shadow-2xl ring-1 ring-zinc-200", enHaut ? "top-16 mt-2" : "bottom-full mb-2")}>
           {suggestions.map((q) => (
             <li key={q.texte}>
               <button type="button" onClick={() => choisir(q)} className="flex w-full cursor-pointer items-center gap-2 px-4 py-2 text-left text-[13px] hover:bg-marque-50 hover:text-marque-700">
@@ -329,14 +347,43 @@ function ZoneSaisie({
               envoyer();
             }
           }}
-          placeholder="Combien de départs à la retraite l’an prochain ?"
+          placeholder="Votre question à SIRA…"
           aria-label="Votre question"
           className="field-sizing-content max-h-32 min-h-11 w-full min-w-0 flex-1 resize-none bg-transparent py-2.5 text-[15px] text-encre outline-none placeholder:text-zinc-400"
         />
+        <div ref={plus} className="relative shrink-0">
+          {menu && (
+            <div role="menu" className="animate-apparition absolute right-0 bottom-full z-40 mb-3 w-60 rounded-2xl bg-white p-1.5 text-encre shadow-2xl ring-1 ring-zinc-200">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenu(false);
+                  recommencer();
+                }}
+                className="flex w-full cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[14px] font-medium transition hover:bg-marque-50 hover:text-marque-700"
+              >
+                <SquarePen className="size-4.5 text-marque-600" /> Nouvelle conversation
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded={menu}
+            aria-label="Plus d’actions"
+            title="Plus d’actions"
+            onClick={() => setMenu((v) => !v)}
+            className={cx("flex size-11 cursor-pointer items-center justify-center rounded-2xl transition", menu ? "bg-marque-50 text-marque-700" : "bg-zinc-100 text-zinc-600 hover:bg-marque-50 hover:text-marque-700")}
+          >
+            <Plus className={cx("size-5 transition-transform", menu && "rotate-45")} />
+          </button>
+        </div>
         <button type="submit" disabled={!pret} aria-label="Demander" title="Demander (Entrée)" className="flex size-11 shrink-0 cursor-pointer items-center justify-center rounded-2xl bg-marque-600 text-white transition hover:bg-marque-700 disabled:cursor-default disabled:bg-zinc-200 disabled:text-zinc-400">
           <ArrowUp className="size-5" />
         </button>
       </form>
+      <p className={cx("mt-2.5 px-3 text-center text-[11px] leading-snug", enHaut ? "text-white/65" : "text-zinc-500")}>Alimenté par le Système d’Information de Gestion des Ressources Humaines et de l’Administration Scolaire (SIGRHAS-MEPPSA)</p>
     </div>
   );
 }
@@ -433,7 +480,7 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
     if (
       !e.active &&
       !confirm(
-        "Allumer l’assistant ?\n\nLes questions seront envoyées à un service étranger (Anthropic, aux États-Unis) pour être comprises. Les noms, matricules, téléphones et dates de naissance sont retirés avant l’envoi ; aucune fiche et aucun chiffre ne partent.\n\nIl sera ouvert au DG et aux administrateurs. Ce choix est noté au journal.",
+        "Allumer SIRA ?\n\nLes questions seront envoyées à un service étranger (Anthropic, aux États-Unis) pour être comprises. Les noms, matricules, téléphones et dates de naissance sont retirés avant l’envoi ; aucune fiche et aucun chiffre ne partent.\n\nIl sera ouvert au DG et aux administrateurs. Ce choix est noté au journal.",
       )
     )
       return;
@@ -458,8 +505,8 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
             type="button"
             role="switch"
             aria-checked={e.active}
-            aria-label={e.active ? "Éteindre l’assistant" : "Allumer l’assistant"}
-            title={e.active ? "Éteindre l’assistant" : "Allumer l’assistant"}
+            aria-label={e.active ? "Éteindre SIRA" : "Allumer SIRA"}
+            title={e.active ? "Éteindre SIRA" : "Allumer SIRA"}
             disabled={encours}
             onClick={() => void basculer()}
             className={cx("relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition disabled:opacity-50", e.active ? "bg-or-400" : surFonce ? "bg-white/30" : "bg-zinc-300")}

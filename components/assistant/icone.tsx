@@ -1,6 +1,6 @@
 "use client";
 
-import { Sparkles } from "lucide-react";
+import Image from "next/image";
 import Link from "next/link";
 import { cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
@@ -17,6 +17,19 @@ export interface EtatAssistant {
   visibleEteint?: boolean;
 }
 
+/** Le nom de l'assistant, et ce qu'il veut dire (01/12/2026). */
+export const SIRA = "SIRA";
+export const SIRA_EN_ENTIER = "Système Intelligent de Ressources Administratives";
+
+/** La photo de profil de SIRA : les armoiries. */
+export function PhotoSira({ taille = 40, className }: { taille?: number; className?: string }) {
+  return (
+    <span className={cx("flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-white shadow-doux ring-1 ring-zinc-200", className)} style={{ width: taille, height: taille }}>
+      <Image src="/armoiries-transparent.png" alt="" width={taille * 2} height={taille * 2} className="size-[78%] object-contain" />
+    </span>
+  );
+}
+
 export const useEtatAssistant = () => useApi<EtatAssistant>("/assistant/ia");
 
 /** Pages dont les boutons d'enregistrement sont collés en bas : l'icône passe au-dessus. */
@@ -24,13 +37,13 @@ const PAGES_BARRE_EN_BAS = [/^\/administration\/(droits|menu)$/, /^\/personnel\/
 
 /**
  * L'icône de l'assistant, en bas à droite de toutes les pages du DG et de l'administrateur
- * (01/12/2026) : elle ouvre la page où l'on pose ses questions. Grise : éteint.
+ * (01/12/2026) : elle ouvre la page où l'on pose ses questions. Les armoiries ; en gris : éteint.
  */
 export function IconeAssistant({ chemin }: { chemin: string }) {
   const { donnees: e } = useEtatAssistant();
   // Éteint : le DG la voit (pour l'allumer), et le compte créé par le système au tout début
   if (chemin === "/assistant" || !e || (!e.active && !e.visibleEteint)) return null;
-  const titre = e.prete ? "Poser une question" : "Assistant (éteint)";
+  const titre = e.prete ? "Poser une question à SIRA" : "SIRA (éteint)";
   return (
     <Link
       href="/assistant"
@@ -39,10 +52,10 @@ export function IconeAssistant({ chemin }: { chemin: string }) {
       className={cx(
         "no-print fixed right-4 z-40 flex size-14 items-center justify-center rounded-full text-white shadow-xl transition hover:scale-105",
         PAGES_BARRE_EN_BAS.some((x) => x.test(chemin)) ? "bottom-24" : "bottom-4",
-        e.prete ? "bg-gradient-to-br from-marque-700 to-marque-500" : "bg-zinc-400 hover:bg-zinc-500",
+        e.prete ? "bg-marque-600" : "bg-zinc-400",
       )}
     >
-      <Sparkles className="size-7" />
+      <PhotoSira taille={50} className={e.prete ? undefined : "grayscale"} />
     </Link>
   );
 }
