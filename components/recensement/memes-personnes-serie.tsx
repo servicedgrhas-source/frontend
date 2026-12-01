@@ -79,6 +79,8 @@ export function MemesPersonnesEnSerie({ fait }: { fait: () => void }) {
   const [voirMemes, setVoirMemes] = useState(false);
   // Paires décidées à l'instant (elles quittent la liste) et paires dont on garde l'autre fiche
   const [faites, setFaites] = useState<Set<string>>(new Set());
+  // Fiches fusionnées dans une autre à l'instant : une fiche peut être dans plusieurs paires
+  const [disparues, setDisparues] = useState<Set<number>>(new Set());
   const [inversees, setInversees] = useState<Set<string>>(new Set());
   const [ligneEnCours, setLigneEnCours] = useState<string | null>(null);
   const cle = (p: Paire) => `${Math.min(p.garder.id, p.absorber.id)}-${Math.max(p.garder.id, p.absorber.id)}`;
@@ -112,17 +114,24 @@ export function MemesPersonnesEnSerie({ fait }: { fait: () => void }) {
       if (choix === "FUSION") await api.post(`/recensement/agents/${g.id}/fusionner`, { avec: x.id, doublonRegistre: true });
       else await api.post(`/recensement/agents/${g.id}/distinct`, { de: x.id });
       setFaites(new Set([...faites, k]));
+      if (choix === "FUSION") setDisparues(new Set([...disparues, x.id]));
+      // La liste est relue : la fiche gardée peut former d'autres paires
+      d.recharger();
       setMessage({ ton: "vert", texte: choix === "FUSION" ? `${g.nomComplet} : les deux fiches n’en font plus qu’une.` : `${g.nomComplet} et ${x.nomComplet} : deux personnes, la paire n’est plus signalée.` });
       fait();
     } catch (e) {
-      setErreur((e as Error).message);
+      const m = (e as Error).message;
+      if (/introuvable/i.test(m)) {
+        setMessage({ ton: "jaune", texte: "Une de ces deux fiches a déjà été fusionnée dans une autre paire : la liste est mise à jour." });
+        d.recharger();
+      } else setErreur(m);
     } finally {
       setLigneEnCours(null);
     }
   };
 
   const s = d.donnees;
-  const restantes = (s?.aDecider ?? []).filter((p) => !faites.has(cle(p)));
+  const restantes = (s?.aDecider ?? []).filter((p) => !faites.has(cle(p)) && !disparues.has(p.garder.id) && !disparues.has(p.absorber.id));
   return (
     <Carte titre="Traiter les doublons">
       {erreur && <Alerte>{erreur}</Alerte>}
