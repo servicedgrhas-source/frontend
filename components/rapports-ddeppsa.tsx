@@ -209,8 +209,8 @@ export function RapportsDdeppsa({ personnel = false }: { personnel?: boolean }) 
               Stabilisation de la base du personnel par les états nominatifs des DDEPPSA (DDEPPSA, inspections, écoles). Importez un état : chaque personne est cherchée dans la base (matricule,
               puis nom et année de naissance, puis nom proche). Ensuite, pour les personnes cochées : <strong>« Ajouter à la base »</strong> celles qui manquent ;{" "}
               <strong>« Mettre à jour les fiches »</strong> de celles qui y sont — l’état est plus récent, mais pas pris aveuglément : chaque rubrique dit « prendre l’état », « garder notre
-              fiche » ou « à voir », avec la raison (une année seule ne remplace pas une vraie date, un nom abrégé ne remplace pas un nom complet…) ; <strong>« Placer dans la structure du
-              fichier »</strong>. Tout passe par le <strong>contrôle des modifications</strong> : une fiche ne change, ou n’est créée, que s’il valide.
+              fiche » ou « à voir », avec la raison (une année seule ne remplace pas une vraie date, un nom abrégé ne remplace pas un nom complet…), et le lieu de service (l’école ou
+              l’administration écrite dans l’état) en fait partie. Tout passe par le <strong>contrôle des modifications</strong> : une fiche ne change, ou n’est créée, que s’il valide.
             </>
           ) : (
           <>
@@ -544,7 +544,6 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
           (l) => !!l.miseAJour?.some((x) => x.avis === "PRENDRE") && !enAttente(l),
           "Proposer au contrôle des modifications ce que l’état nominatif donne de sûr, lieu de service compris (les rubriques « à voir » se cochent sur chaque fiche) pour",
         ],
-        PLACER: ["Placer dans la structure du fichier…", (l) => !!l.agentId, ""],
         PROPOSER_AJOUT: [
           "Ajouter à la base",
           aProposerAjout,
@@ -562,7 +561,6 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
     ANNULER: ["Annuler la décision", (l) => !!l.decision && !(l.decision === "AJOUTE" && l.agentId), "Annuler la décision (la ligne revient « à traiter ») pour"],
       };
   const [prendre, setPrendre] = useState(false);
-  const [placer, setPlacer] = useState(false);
   const enLot = async (action: string, options?: Record<string, unknown>) => {
     const [, possible, question] = ACTIONS[action];
     const ids = choisies.filter(possible).map((l) => l.id);
@@ -596,7 +594,6 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
         PROPOSER_AJOUT: `${nf.format(x.faits)} ajout(s) proposé(s) au contrôle des modifications (aucune fiche n’est créée avant sa validation).`,
         METTRE_A_JOUR: `${nf.format(x.faits)} mise(s) à jour proposée(s) au contrôle des modifications : chaque fiche change quand il valide.${confirmees}`,
         PROPOSER: `${nf.format(x.faits)} proposition(s) envoyée(s) au contrôle des modifications (la fiche ne change que s’il valide).${confirmees}`,
-        PLACER: `${nf.format(x.faits)} placement(s) proposé(s) au contrôle des modifications : chaque fiche rejoint sa structure quand il valide.${confirmees}`,
         PRENDRE_RAPPORT: `${x.faits ? `${nf.format(x.faits)} personne(s) : valeurs du rapport prises dans la liste Banque mondiale.` : "Rien de nouveau à prendre dans la liste : c’était déjà fait."}${options?.proposer ? ` ${nf.format(x.proposees ?? 0)} proposition(s) envoyée(s) au contrôle des modifications.` : ""}${confirmees}`,
       };
       setSucces(`${MESSAGES[action] ?? `${nf.format(x.faits)} personne(s) traitée(s).`}${nIgn ? ` ${nf.format(nIgn)} laissée(s) de côté (raisons ci-dessous).` : ""}`);
@@ -618,7 +615,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
       // laissées de côté parce que « déjà proposées » (prendre / proposer reconnaît la fiche)
       await appliquerLocal(ids, (l) => ({
         ...(faites.includes(l.id) ? (PATCH[action]?.(l) ?? {}) : {}),
-        ...(["PRENDRE_RAPPORT", "PROPOSER", "PLACER", "METTRE_A_JOUR"].includes(action) ? confirmer(l) : {}),
+        ...(["PRENDRE_RAPPORT", "PROPOSER", "METTRE_A_JOUR"].includes(action) ? confirmer(l) : {}),
       }));
     } catch (e) {
       setErreur((e as Error).message);
@@ -711,17 +708,6 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
           lancer={(o) => {
             setPrendre(false);
             void enLot("PRENDRE_RAPPORT", o);
-          }}
-        />
-      )}
-      {placer && (
-        <ModalePlacer
-          id={id}
-          ids={choisies.filter(ACTIONS.PLACER[1]).map((l) => l.id)}
-          fermer={() => setPlacer(false)}
-          lancer={(structures) => {
-            setPlacer(false);
-            void enLot("PLACER", { structures });
           }}
         />
       )}
@@ -883,13 +869,11 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
                 variante={a === (personnel ? "METTRE_A_JOUR" : "CONFIRMER") ? "principal" : undefined}
                 disabled={!n || !!lotEnCours}
                 chargement={lotEnCours === a}
-                onClick={() => (a === "PRENDRE_RAPPORT" ? setPrendre(true) : a === "PLACER" ? setPlacer(true) : void enLot(a))}
+                onClick={() => (a === "PRENDRE_RAPPORT" ? setPrendre(true) : void enLot(a))}
                 title={
                   a === "PRENDRE_RAPPORT"
                     ? "Mettre dans la liste Banque mondiale les valeurs du rapport (plus récent que nos bases), et, si vous le cochez, les proposer à nos bases"
-                    : a === "PLACER"
-                      ? "Rattacher chaque fiche à l’école (ou au service) écrit dans le fichier : vous vérifiez d’abord la structure de chaque lieu, puis les placements partent au contrôle des modifications"
-                      : undefined
+                    : undefined
                 }
               >
                 {libelle} {n ? `(${nf.format(n)})` : ""}
@@ -1603,169 +1587,6 @@ function MiseAJourFiche({ l, enCours, attente, lancer }: { l: Ligne; enCours: bo
         </div>
       )}
     </div>
-  );
-}
-
-interface LieuPlacement {
-  lieu: string;
-  cycle: string | null;
-  lignes: number;
-  avecFiche: number;
-  fiches: (number | null)[];
-  etat: "SURE" | "PROBABLE" | "A_CHOISIR";
-  structureId: number | null;
-  candidats: { id: number; nom: string; parent: string | null; r: number }[];
-}
-interface StructurePlacement {
-  id: number;
-  nom: string;
-  type: string;
-  cycle: string | null;
-  parent: string | null;
-}
-const ETATS_LIEU: Record<LieuPlacement["etat"], [string, Ton]> = {
-  SURE: ["Sûre", "vert"],
-  PROBABLE: ["Nom proche : à vérifier", "jaune"],
-  A_CHOISIR: ["À choisir", "rouge"],
-};
-
-/**
- * Placer dans la structure du fichier (29/11/2026, états nominatifs de Pointe-Noire) : un lieu de
- * service écrit = une structure de l'organigramme, proposée par le serveur (sûre, nom proche, ou à
- * choisir) et modifiable ici. Les placements partent au contrôle des modifications ; une fiche déjà
- * dans la structure choisie n'est pas proposée.
- */
-function ModalePlacer({ id, ids, fermer, lancer }: { id: number; ids: number[]; fermer: () => void; lancer: (structures: Record<string, number>) => void }) {
-  const [donnees, setDonnees] = useState<{ departement: string | null; lieux: LieuPlacement[]; structures: StructurePlacement[] } | null>(null);
-  const [erreur, setErreur] = useState<string | null>(null);
-  const [choix, setChoix] = useState<Record<string, number>>({});
-  const [vue, setVue] = useState<"VERIFIER" | "TOUS">("VERIFIER");
-  useEffect(() => {
-    let actif = true;
-    api
-      .post<{ departement: string | null; lieux: LieuPlacement[]; structures: StructurePlacement[] }>(`${API}/${id}/placement`, { ids })
-      .then((x) => {
-        if (!actif) return;
-        setDonnees(x);
-        setChoix(Object.fromEntries(x.lieux.filter((l) => l.structureId).map((l) => [l.lieu, l.structureId!])));
-        if (!x.lieux.some((l) => l.avecFiche && l.etat !== "SURE")) setVue("TOUS");
-      })
-      .catch((e) => actif && setErreur((e as Error).message));
-    return () => {
-      actif = false;
-    };
-    // Une seule lecture à l'ouverture (les lignes cochées ne changent pas pendant la fenêtre)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const avecFiche = (donnees?.lieux ?? []).filter((l) => l.avecFiche);
-  const sansFiche = (donnees?.lieux ?? []).reduce((n, l) => n + l.lignes - l.avecFiche, 0);
-  const aPlacer = (l: LieuPlacement) => (choix[l.lieu] ? l.fiches.filter((s) => s !== choix[l.lieu]).length : 0);
-  const total = avecFiche.reduce((n, l) => n + aPlacer(l), 0);
-  const dejaLa = avecFiche.reduce((n, l) => n + (choix[l.lieu] ? l.fiches.length - aPlacer(l) : 0), 0);
-  const sansChoix = avecFiche.filter((l) => !choix[l.lieu]);
-  const montres = avecFiche.filter((l) => vue === "TOUS" || l.etat !== "SURE");
-  const TYPES: Record<string, string> = { DDEPPSA: "DDEPPSA", INSPECTION: "Inspection", ETABLISSEMENT: "École" };
-  const options = (l: LieuPlacement) => {
-    const proches = new Set(l.candidats.map((c) => c.id));
-    return [
-      // Le numéro distingue deux écoles du même nom (doublon de l'organigramme)
-      ...l.candidats.map((c) => ({ valeur: c.id, libelle: `★ ${c.nom}${c.parent ? ` — ${c.parent}` : ""} (n° ${c.id}, ressemblance ${String(c.r).replace(".", ",")})` })),
-      ...(donnees?.structures ?? [])
-        .filter((s) => !proches.has(s.id))
-        .map((s) => ({ valeur: s.id, libelle: `${s.nom} — ${TYPES[s.type] ?? s.type}${s.parent && s.type === "ETABLISSEMENT" ? `, ${s.parent}` : ""}` })),
-    ];
-  };
-  return (
-    <Modale titre={`Placer dans la structure écrite dans le fichier — ${nf.format(ids.length)} personne(s)`} ouverte fermer={fermer} large>
-      <div className="space-y-3 text-[13px]">
-        <p className="text-zinc-600">
-          Chaque lieu de service écrit dans le fichier est rapproché d’une structure de l’organigramme{donnees?.departement ? ` de ${donnees.departement}` : ""}. Vérifiez les lieux « à vérifier » et « à
-          choisir », changez la structure si besoin, puis placez : chaque placement part au <strong>contrôle des modifications</strong> ; la fiche rejoint sa structure quand il valide (lieu de service,
-          inspection et département suivent l’organigramme).
-        </p>
-        {erreur && <Alerte>{erreur}</Alerte>}
-        {!donnees && !erreur && (
-          <p className="flex items-center gap-2 text-zinc-500">
-            <Loader2 className="size-4 animate-spin" /> Recherche des structures…
-          </p>
-        )}
-        {donnees && (
-          <>
-            <div className="flex flex-wrap items-center gap-2">
-              {(
-                [
-                  ["VERIFIER", `À vérifier (${nf.format(avecFiche.filter((l) => l.etat !== "SURE").length)})`],
-                  ["TOUS", `Tous les lieux (${nf.format(avecFiche.length)})`],
-                ] as const
-              ).map(([v, libelle]) => (
-                <button key={v} type="button" onClick={() => setVue(v)} className={`rounded-full px-3 py-1 text-[12px] font-medium transition ${vue === v ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200"}`}>
-                  {libelle}
-                </button>
-              ))}
-            </div>
-            {!montres.length ? (
-              <Vide>Tous les lieux sont reconnus sans doute possible.</Vide>
-            ) : (
-              <div className="max-h-[50vh] overflow-y-auto rounded-2xl ring-1 ring-zinc-200">
-                <Tableau>
-                  <thead>
-                    <tr>
-                      <th>Lieu écrit dans le fichier</th>
-                      <th className="text-right">Fiches</th>
-                      <th>Structure de l’organigramme</th>
-                      <th className="text-right">Déjà là</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {montres.map((l) => (
-                      <tr key={l.lieu}>
-                        <td className="max-w-[16rem]">
-                          <div className="font-medium">{l.lieu || "(lieu non écrit)"}</div>
-                          <Badge ton={ETATS_LIEU[l.etat][1]}>{ETATS_LIEU[l.etat][0]}</Badge>
-                          {l.etat === "A_CHOISIR" && l.candidats.length > 1 && (
-                            <p className="mt-1 text-[11px] text-zinc-500">Plusieurs écoles aussi proches (★) : doublon de l’organigramme ou école à préciser.</p>
-                          )}
-                        </td>
-                        <td className="text-right tabular-nums">{nf.format(l.avecFiche)}</td>
-                        <td className="w-full min-w-[14rem]">
-                          <Liste
-                            value={choix[l.lieu] ?? ""}
-                            vide="— Ne pas placer —"
-                            options={options(l)}
-                            aria-label={`Structure pour ${l.lieu}`}
-                            onChange={(e) =>
-                              setChoix((c) => {
-                                const x = { ...c };
-                                if (e.target.value) x[l.lieu] = Number(e.target.value);
-                                else delete x[l.lieu];
-                                return x;
-                              })
-                            }
-                          />
-                        </td>
-                        <td className="text-right tabular-nums text-zinc-500">{choix[l.lieu] ? nf.format(l.fiches.length - aPlacer(l)) : "—"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </Tableau>
-              </div>
-            )}
-            <div className="rounded-2xl bg-zinc-50 px-3 py-2 text-[12px] text-zinc-600">
-              <strong className="text-zinc-900">{nf.format(total)}</strong> placement(s) à proposer · {nf.format(dejaLa)} fiche(s) déjà à leur place
-              {sansChoix.length > 0 && ` · ${nf.format(sansChoix.reduce((n, l) => n + l.avecFiche, 0))} fiche(s) laissée(s) de côté (${nf.format(sansChoix.length)} lieu(x) sans structure choisie)`}
-              {sansFiche > 0 && ` · ${nf.format(sansFiche)} personne(s) sans fiche : utilisez « Proposer l’ajout à la base » (la fiche créée suit le lieu de service)`}. Les fiches seulement « probables » non confirmées
-              sont laissées de côté.
-            </div>
-            <div className="flex flex-wrap justify-end gap-2">
-              <Bouton onClick={fermer}>Annuler</Bouton>
-              <Bouton variante="principal" disabled={!total} onClick={() => lancer(choix)}>
-                <Check /> Placer {nf.format(total)} personne(s)
-              </Bouton>
-            </div>
-          </>
-        )}
-      </div>
-    </Modale>
   );
 }
 
