@@ -1076,10 +1076,10 @@ function MemesPersonnes({ c, agent, recharger }: { c: ConfigRecensement; agent: 
                 <Bouton
                   variante="discret"
                   onClick={async () => {
-                    if (!(await demander(`Fusionner la fiche ${m.numeroFiche} (${m.nomComplet}) dans celle-ci ? L’autre fiche disparaît ; ses informations, ses pièces et son parcours sont repris ici.`, "Fusionner"))) return;
+                    if (!(await demander(`Fusionner la fiche ${m.numeroFiche} (${m.nomComplet}) dans celle-ci ? L’autre fiche disparaît ; ses informations, ses pièces et son parcours sont repris ici.${m.volontaireId ? " Si la personne est inscrite deux fois au registre, l’inscription en trop sort comme « Doublon »." : ""}`, "Fusionner"))) return;
                     setErreur(null);
                     try {
-                      await api.post(`/recensement/agents/${agent.id}/fusionner`, { avec: m.id });
+                      await api.post(`/recensement/agents/${agent.id}/fusionner`, { avec: m.id, doublonRegistre: true });
                       liste.recharger();
                       recharger();
                     } catch (e) {
