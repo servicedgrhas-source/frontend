@@ -8,6 +8,7 @@ import { Pagination } from "@/components/pagination";
 import { ouCorriger, type AnomalieFiche } from "@/components/recensement/anomalies";
 import { libelleStatut, peutRecenser, Taux, useConfigRecensement, type Manques } from "@/components/recensement/commun";
 import { CorrectionNouvelleDeppsa } from "@/components/recensement/nouvelle-deppsa";
+import { MemesPersonnesEnSerie } from "@/components/recensement/memes-personnes-serie";
 import { FichesAValider } from "@/components/rattachement";
 import { useSession } from "@/components/session";
 import { Alerte, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Tableau, Vide, cx } from "@/components/ui";
@@ -151,6 +152,12 @@ export function VueAgents() {
                 </button>
               ))}
             </div>
+          </div>
+        )}
+        {/* Même personne probable : les paires sûres se traitent d'un clic (DG, 01/12/2026) */}
+        {f.controle === "MEME_PERSONNE" && (profil.role === "DG" || profil.role === "ADMIN") && (
+          <div className="mt-4">
+            <MemesPersonnesEnSerie fait={() => { liste.recharger(); tableau.recharger(); }} />
           </div>
         )}
         {f.effectif && (
