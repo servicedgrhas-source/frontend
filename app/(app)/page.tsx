@@ -46,7 +46,6 @@ const CYCLES_ORDRE: [string, string, string][] = [
   ["SANS_CYCLE", "Sans cycle", "Sans cycle"],
 ];
 const TYPES_ORDRE: [string, string, string][] = [
-  ["ECOLES", "Écoles (établissements)", "Écoles"],
   ["INSPECTIONS", "Inspections", "Inspections"],
   ["DDEPPSA", "Directions départementales (DDEPPSA)", "DDEPPSA"],
   ["DIRECTIONS", "Directions centrales et générales, cabinet, organismes", "Directions"],
@@ -94,7 +93,8 @@ function TableauDeBordDgrhas() {
   const totalAgents = agents.reduce((n, x) => n + x.n, 0);
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
-  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: cle === "ECOLES" ? "/ecoles" : "/administration/organigramme" }));
+  // Les structures sans les écoles (DG, 01/12/2026 : les écoles ont leur carte, celle-ci compte les administrations)
+  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" }));
   const totalStructures = types.reduce((n, x) => n + x.n, 0);
   const part = (n: number, total: number) => `${pc.format(total ? (100 * n) / total : 0)} %`;
 
@@ -120,11 +120,11 @@ function TableauDeBordDgrhas() {
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Chiffre href="/ecoles" icone={<School />} ton="bleu" libelle="Établissements scolaires" valeur={nf.format(totalEcoles)} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />
-        <Chiffre href="/administration/organigramme" icone={<Network />} ton="bleu" libelle="Structures (organigramme)" valeur={nf.format(totalStructures)} detail={`dont ${nf.format(totalStructures - totalEcoles)} hors écoles : inspections, directions, services, bureaux`} />
+        <Chiffre href="/administration/organigramme" icone={<Network />} ton="bleu" libelle="Structures administratives (hors écoles)" valeur={nf.format(totalStructures)} detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? x.court : x.court.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")} />
       </div>
       <div className="grid gap-6 2xl:grid-cols-2">
         <Repartition titre="Les établissements, par cycle" icone={<School className="size-4" />} total={totalEcoles} unite="établissements" parts={cycles} />
-        <Repartition titre="Les structures, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
+        <Repartition titre="Les structures administratives, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
       </div>
 
       <p className="text-[12px] text-zinc-500">
