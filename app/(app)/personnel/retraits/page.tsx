@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, RotateCcw, UserCheck } from "lucide-react";
+import { Archive, RotateCcw, Trash2, UserCheck } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useSession } from "@/components/session";
@@ -64,6 +64,7 @@ export default function BaseDesRetraits() {
   const [page, setPage] = useState(1);
   const [coches, setCoches] = useState<Set<number>>(new Set());
   const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
+  const [suppression, setSuppression] = useState(false);
   const [encours, setEncours] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => {
@@ -94,11 +95,38 @@ export default function BaseDesRetraits() {
 
   const lignes = r.donnees?.lignes ?? [];
   const pages = Math.max(1, Math.ceil((r.donnees?.total ?? 0) / 100));
+  // Supprimer toute la base des retraits (DGRHAS, 02/12/2026) : définitif, en arrière-plan
+  const supprimerTout = async () => {
+    const n = r.donnees?.totalRetraits ?? 0;
+    if (!n || !confirm(`Supprimer définitivement les ${nf(n)} fiches de la base des retraits ?
+
+On ne peut pas revenir en arrière. Faites d’abord une sauvegarde de la base (Administration › Sauvegarde) si vous voulez pouvoir les retrouver.`)) return;
+    setSuppression(true);
+    setMessage(null);
+    try {
+      await api.post("/recensement/retraits/supprimer-tout", {});
+      const x = await attendreOperation<{ supprimees: number; lignesEtats: number }>();
+      setMessage({ ton: "vert", texte: `${nf(x.supprimees)} fiche(s) supprimée(s). La base des retraits est vide.${x.lignesEtats ? ` ${nf(x.lignesEtats)} ligne(s) des états nominatifs ont été rapprochées de nouveau.` : ""}` });
+      setCoches(new Set());
+      r.recharger();
+    } catch (e) {
+      setMessage({ ton: "rouge", texte: (e as Error).message });
+    } finally {
+      setSuppression(false);
+    }
+  };
   return (
     <div className="space-y-6">
       <EnTete
         titre="Base des retraits"
-        sousTitre="Volontaires et communautaires qui ne sont pas payés en bourse. Ils ne comptent plus dans les effectifs, les listes ni les statistiques. Rien n’est supprimé : chaque fiche reste ici, consultable, et peut être réintégrée."
+        sousTitre="Volontaires et communautaires qui ne sont pas payés en bourse. Ils ne comptent plus dans les effectifs, les listes ni les statistiques."
+        actions={
+          dg && !!r.donnees?.totalRetraits && (
+            <Bouton variante="danger" chargement={suppression} disabled={suppression} onClick={() => void supprimerTout()}>
+              <Trash2 /> Supprimer définitivement ({nf(r.donnees.totalRetraits)})
+            </Bouton>
+          )
+        }
       />
       {message && <Alerte ton={message.ton}>{message.texte}</Alerte>}
       {dg && <MiseEnRetrait apres={(t) => (setMessage({ ton: "vert", texte: t }), r.recharger())} erreur={(t) => setMessage({ ton: "rouge", texte: t })} />}
