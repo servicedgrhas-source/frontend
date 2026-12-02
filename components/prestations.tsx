@@ -15,6 +15,7 @@ import { GENERE_PAR, type ActeModule, type ChampPrestation, type DefinitionPrest
 export function PresentationPrestation({ def, portail, sansCircuit }: { def: DefinitionPrestation; portail?: boolean; sansCircuit?: boolean }) {
   const externes = def.circuit.filter((e) => e.phase === "EXTERNE");
   const internes = def.circuit.filter((e) => e.phase === "INTERNE");
+  const signatures = def.circuit.filter((e) => e.phase === "SIGNATURE");
   return (
     <div className={cx("space-y-3 rounded-2xl bg-marque-50/60 p-4 ring-1 ring-marque-100", portail ? "text-[14px]" : "text-[13px]")}>
       <p className="flex gap-2 text-zinc-700">
@@ -53,12 +54,15 @@ export function PresentationPrestation({ def, portail, sansCircuit }: { def: Def
             )}
           </div>
           <ol className="flex flex-wrap items-center gap-1.5">
-            {[...externes, ...internes].map((e, i) => (
+            {[...externes, ...internes, ...signatures].map((e, i) => (
               <li key={i} className="flex items-center gap-1.5">
                 {i > 0 && <ArrowRight className="size-3.5 text-zinc-300" />}
                 <span
-                  title={e.nom ?? undefined}
-                  className={cx("rounded-full px-2.5 py-0.5 text-[12px] ring-1", e.phase === "EXTERNE" ? "bg-white ring-zinc-200" : "bg-nuit text-white ring-nuit")}
+                  title={e.nom ?? (e.phase === "SIGNATURE" ? "Signe l’acte" : undefined)}
+                  className={cx(
+                    "rounded-full px-2.5 py-0.5 text-[12px] ring-1",
+                    e.phase === "EXTERNE" ? "bg-white ring-zinc-200" : e.phase === "SIGNATURE" ? "bg-or-400 font-semibold text-encre ring-or-400" : "bg-nuit text-white ring-nuit",
+                  )}
                 >
                   {e.libelle}
                   {e.nom && !portail && <span className="ml-1 text-[11px] text-white/60">· {e.nom}</span>}

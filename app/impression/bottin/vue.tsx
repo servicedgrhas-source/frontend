@@ -1,7 +1,7 @@
 "use client";
 
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { EnteteOfficielle, SignatureOfficielle, editeLe } from "@/components/impression-officielle";
 import { PagesA4, StyleImpressionA4, type Bloc, type Tableau } from "@/components/pages-a4";
 import { Alerte, Bouton, Chargement } from "@/components/ui";
@@ -10,24 +10,18 @@ import { lireSession, qs, useApi } from "@/lib/api";
 interface Bottin {
   /** « Fonctionnaires · département : Niari » */
   portee: string;
-  trop: boolean;
-  max: number;
-  lignes: {
-    numeroFiche: string;
-    nomComplet: string;
-    genre: "M" | "F" | null;
-    statut: string;
-    dateNaissance: string | null;
-    lieuNaissance: string | null;
-    matricule: string | null;
-    lieuService: string | null;
-    departement: string | null;
-  }[];
+  /**
+   * Une ligne = une liste de valeurs (et non un objet, plus léger pour 30 000 agents et plus), dans
+   * l'ordre : noms et prénoms, genre, type, date de naissance, lieu de naissance, matricule, lieu
+   * de service, département.
+   */
+  lignes: [string, "M" | "F" | null, string, string | null, string | null, string | null, string | null, string | null][];
   signature: { titre: string; nom: string | null; lieu: string };
 }
 
 const dateFr = (d: string | null) => (d ? d.split("-").reverse().join("/") : "—");
 const nf = new Intl.NumberFormat("fr-FR");
+const PIED = { gauche: "Bottin du personnel", droite: "MEPPSA · DGRHAS" };
 
 /**
  * Bottin du personnel imprimé (DG, 24/10/2026) : la liste par ordre alphabétique, avec l'en-tête
@@ -43,6 +37,9 @@ export function ImpressionBottin() {
     document.title = "Bottin du personnel";
   }, []);
   const portee = b.donnees?.portee ?? "";
+  // Toutes les pages sont-elles affichées ? (le bottin complet les met en place peu à peu)
+  const [pret, setPret] = useState(false);
+  const surPret = useCallback(() => setPret(true), []);
 
   const contenu = useMemo(() => {
     if (!b.donnees) return null;
@@ -53,12 +50,12 @@ export function ImpressionBottin() {
         colonnes: (
           <colgroup>
             <col style={{ width: "5%" }} />
-            <col style={{ width: "24%" }} />
-            <col style={{ width: "4%" }} />
-            <col style={{ width: "10%" }} />
+            <col style={{ width: "22%" }} />
+            <col style={{ width: "5.5%" }} />
+            <col style={{ width: "12.5%" }} />
             <col style={{ width: "9%" }} />
-            <col style={{ width: "12%" }} />
-            <col style={{ width: "24%" }} />
+            <col style={{ width: "11%" }} />
+            <col style={{ width: "23%" }} />
             <col style={{ width: "12%" }} />
           </colgroup>
         ),
@@ -84,23 +81,24 @@ export function ImpressionBottin() {
         contenu: <EnteteOfficielle titre="BOTTIN DU PERSONNEL" sousTitre={`${portee} — situation au ${new Date().toLocaleDateString("fr-FR")} : ${nf.format(d.lignes.length)} agent(s)`} sousNumero={editeLe()} />,
       },
       ...d.lignes.map(
-        (l, i): Bloc => ({
+        ([nomComplet, genre, statut, dateNaissance, lieuNaissance, matricule, lieuService, departement], i): Bloc => ({
           cle: `l${i}`,
           type: "ligne",
           tableau: "bottin",
-          contenu: (
+          // Fabriquée seulement quand elle s'affiche (mesure, puis sa page)
+          contenu: () => (
             <tr data-ligne={`l${i}`}>
               <td className="text-center tabular-nums">{i + 1}</td>
               <td>
-                <strong>{l.nomComplet}</strong>
-                {l.matricule && <div className="text-[6.5pt]">Mle {l.matricule}</div>}
+                <strong>{nomComplet}</strong>
+                {matricule && <div className="text-[6.5pt]">Mle {matricule}</div>}
               </td>
-              <td className="text-center">{l.genre ?? "—"}</td>
-              <td>{l.statut}</td>
-              <td className="text-center tabular-nums">{dateFr(l.dateNaissance)}</td>
-              <td>{l.lieuNaissance ?? "—"}</td>
-              <td>{l.lieuService ?? "—"}</td>
-              <td>{l.departement ?? "—"}</td>
+              <td className="text-center">{genre ?? "—"}</td>
+              <td>{statut}</td>
+              <td className="text-center tabular-nums">{dateFr(dateNaissance)}</td>
+              <td>{lieuNaissance ?? "—"}</td>
+              <td>{lieuService ?? "—"}</td>
+              <td>{departement ?? "—"}</td>
             </tr>
           ),
         }),
@@ -129,7 +127,7 @@ export function ImpressionBottin() {
         <Alerte>{b.erreur}</Alerte>
       </div>
     );
-  if (!contenu) return <Chargement texte="Préparation du bottin…" />;
+  if (!contenu) return <Chargement texte="Préparation du bottin : avec tout le personnel, comptez une à deux minutes." />;
   return (
     <div className="min-h-screen bg-zinc-200 py-6 print:bg-white print:py-0">
       <StyleImpressionA4 />
@@ -137,16 +135,11 @@ export function ImpressionBottin() {
         <span className="text-sm text-zinc-700">
           Bottin du personnel — {portee} ({nf.format(b.donnees!.lignes.length)} agent(s))
         </span>
-        <Bouton variante="principal" onClick={() => window.print()}>
-          Imprimer / Enregistrer en PDF
+        <Bouton variante="principal" disabled={!pret} onClick={() => window.print()} title={pret ? undefined : "Disponible dès que toutes les pages sont en place"}>
+          {pret ? "Imprimer / Enregistrer en PDF" : "Mise en pages en cours…"}
         </Bouton>
-        {b.donnees!.trop && (
-          <div className="w-full">
-            <Alerte ton="jaune">Seuls les {nf.format(b.donnees!.max)} premiers agents sont dans ce bottin : choisissez un département ou un type d’agent dans la base du personnel.</Alerte>
-          </div>
-        )}
       </div>
-      <PagesA4 blocs={contenu.blocs} tableaux={contenu.tableaux} pied={{ gauche: "Bottin du personnel", droite: "MEPPSA · DGRHAS" }} classeFeuille="feuille-liste" margeCote={10} />
+      <PagesA4 blocs={contenu.blocs} tableaux={contenu.tableaux} pied={PIED} classeFeuille="feuille-liste" margeCote={10} surPret={surPret} />
     </div>
   );
 }

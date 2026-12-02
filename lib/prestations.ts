@@ -30,7 +30,8 @@ export interface DefinitionPrestation {
   champs: ChampPrestation[];
   pieces: { libelle: string; obligatoire?: boolean; aide?: string }[];
   /** Le circuit en clair (catalogue) : voie hiérarchique puis étapes à la DGRHAS. */
-  circuit: { phase: "EXTERNE" | "INTERNE"; libelle: string; nom: string | null }[];
+  /** SIGNATURE : l'autorité qui signe au-delà de la DGRHAS (Ministre, Premier ministre, Préfet). */
+  circuit: { phase: "EXTERNE" | "INTERNE" | "SIGNATURE"; libelle: string; nom: string | null }[];
 }
 
 /** Familles de démarches, dans l'ordre d'affichage. */

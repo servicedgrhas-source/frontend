@@ -28,6 +28,8 @@ interface Ligne {
   departementId: number | null;
   structureNom: string | null;
   lieuService: string | null;
+  /** Fonction (directeur, enseignant…) : juste après le lieu de service (DG, 01/12/2026). */
+  fonction: string | null;
   genre: string | null;
   lieuNaissance: string | null;
   taux: number;
@@ -257,6 +259,7 @@ export function VueAgents() {
                   <th>Date de naissance</th>
                   <th>Lieu de naissance</th>
                   <th>Lieu de service</th>
+                  <th>Fonction</th>
                   <th>Département</th>
                   <th>{enAnomalies ? "Problèmes et où corriger" : "Fiche"}</th>
                 </tr>
@@ -283,6 +286,7 @@ export function VueAgents() {
                     <td className="text-[12px] whitespace-nowrap tabular-nums">{dateFr(l.dateNaissance)}</td>
                     <td className="max-w-40 truncate text-[12px]">{l.lieuNaissance ?? "—"}</td>
                     <td className="max-w-64 truncate text-[12px]">{l.structureNom ?? l.lieuService ?? "—"}</td>
+                    <td className="max-w-48 truncate text-[12px]" title={l.fonction ?? undefined}>{l.fonction ?? "—"}</td>
                     <td className="text-[12px]">{nomDep(l.departementId)}</td>
                     {enAnomalies ? (
                       <td className="min-w-72">
