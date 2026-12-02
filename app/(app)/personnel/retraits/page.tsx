@@ -234,9 +234,10 @@ async function attendreOperation<T>(): Promise<T> {
 /**
  * Les statuts alignés sur le registre (DG, 30/11/2026) : la fiche prend le statut du registre
  * (volontaire ou communautaire) ; les gardés qui ne sont pas en poste au registre deviennent fonctionnaires.
+ * DG, 02/12/2026 : tous les volontaires hors de la bourse deviennent fonctionnaires.
  */
 function AlignerStatuts({ apres, erreur }: { apres: (t: string) => void; erreur: (t: string) => void }) {
-  const [n, setN] = useState<{ versVolontaire: number; versCommunautaire: number; versFonctionnaire: number } | null>(null);
+  const [n, setN] = useState<{ versVolontaire: number; versCommunautaire: number; versFonctionnaire: number; volontairesHorsBourse?: number } | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const calculer = async () => {
     setEnvoi(true);
@@ -284,8 +285,12 @@ function AlignerStatuts({ apres, erreur }: { apres: (t: string) => void; erreur:
                 <td className="text-right font-medium tabular-nums">{nf(n.versCommunautaire)}</td>
               </tr>
               <tr>
-                <td>Deviennent fonctionnaires (pas en poste au registre, gardés pour une nomination, un matricule ou le contrôle)</td>
-                <td className="text-right font-medium tabular-nums">{nf(n.versFonctionnaire)}</td>
+                <td>Deviennent fonctionnaires : volontaires hors de la bourse (DG, 02/12)</td>
+                <td className="text-right font-medium tabular-nums">{nf(n.volontairesHorsBourse ?? 0)}</td>
+              </tr>
+              <tr>
+                <td>Deviennent fonctionnaires : communautaires hors de la bourse, gardés pour une nomination, un matricule ou le contrôle</td>
+                <td className="text-right font-medium tabular-nums">{nf(n.versFonctionnaire - (n.volontairesHorsBourse ?? 0))}</td>
               </tr>
             </tbody>
           </Tableau>

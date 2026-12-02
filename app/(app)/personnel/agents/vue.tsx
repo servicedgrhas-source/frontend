@@ -30,6 +30,8 @@ interface Ligne {
   lieuService: string | null;
   /** Fonction (directeur, enseignant…) : juste après le lieu de service (DG, 01/12/2026). */
   fonction: string | null;
+  /** Volontaires et communautaires : la bourse qui les paie, ou NON_PAYE. */
+  bourse?: string | null;
   genre: string | null;
   lieuNaissance: string | null;
   taux: number;
@@ -41,6 +43,14 @@ interface Ligne {
 }
 
 const dateFr = (d: string | null) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : "—");
+
+/** Le filtre « bourse » (tableau de bord, DG 02/12/2026). */
+const LIBELLES_BOURSE: Record<string, string> = {
+  VOLONTAIRE: "payés par la bourse des volontaires",
+  COMMUNAUTAIRE: "payés par la bourse des communautaires",
+  PAYE: "payés en bourse",
+  NON_PAYE: "non payés en bourse",
+};
 
 /** Base du personnel, par ordre alphabétique : recherche, filtres (ce qui manque, contrôles), accès aux fiches, export et bottin. */
 export function VueAgents() {
@@ -59,6 +69,7 @@ export function VueAgents() {
     anomalies: params.get("anomalies") ?? "",
     effectif: params.get("effectif") ?? "",
     rattachement: params.get("rattachement") ?? "",
+    bourse: params.get("bourse") ?? "",
     ...(Object.fromEntries(CRITERES_LISTE.map((k) => [k, params.get(k) ?? ""])) as Record<CritereListe, string>),
     // Liste ouverte depuis « Questions et chiffres » : seulement les fiches admises, celles qui sont comptées
     admis: params.get("admis") ?? "",
@@ -205,6 +216,15 @@ export function VueAgents() {
             {filtreEffectif && <span className="basis-full text-zinc-500">{filtreEffectif.explication}</span>}
           </div>
         )}
+        {f.bourse && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
+            <span className="text-zinc-500">Bourse :</span>
+            <span className="rounded-full bg-or-100 px-3 py-1 font-medium text-or-700">{LIBELLES_BOURSE[f.bourse] ?? f.bourse}</span>
+            <button type="button" className="font-medium text-marque-700 hover:underline" onClick={() => aller({ bourse: "" })}>
+              retirer
+            </button>
+          </div>
+        )}
         {f.rattachement && (
           <div className="mt-3 flex flex-wrap items-center gap-2 text-[12px]">
             <span className="text-zinc-500">Rattachement :</span>
@@ -279,6 +299,11 @@ export function VueAgents() {
                     </td>
                     <td className="text-[12px]">
                       {libelleStatut(c, l.statut)}
+                      {l.bourse === "NON_PAYE" ? (
+                        <div className="text-[11px] font-medium whitespace-nowrap text-or-700">Non payé en bourse</div>
+                      ) : l.bourse ? (
+                        <div className="text-[11px] whitespace-nowrap text-marque-700">{l.bourse === l.statut ? "Payé en bourse" : `Payé en bourse des ${l.bourse === "VOLONTAIRE" ? "volontaires" : "communautaires"}`}</div>
+                      ) : null}
                       {l.contentieux === "EN_COURS" && <div className="text-[11px] font-medium text-or-700">Ajouté au recensement : à contrôler</div>}
                       {l.contentieux === "CONTROLE" && <div className="text-[11px] font-medium text-marque-700">Ajouté au recensement : à décider par le DG</div>}
                       {l.contentieux === "REJETE" && <div className="text-[11px] font-medium text-rouge-600">Rejeté par le DG</div>}

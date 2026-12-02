@@ -37,7 +37,9 @@ export interface TableauBord {
   /** Mutations et autres prestations (congés, attestations…), hors demandes retirées. */
   demandes: { total: number; enCours: number; accordees: number; anomalies: number; autres: number; autresEnCours: number; enRetard: number };
   /** Base du personnel : seules les fiches acceptées comptent (pas celles en contrôle ou rejetées). */
-  personnel: { total: number; complets: number; incomplets: number; aControler: number; aDecider: number; sansStructure: number; doublons: number; parStatut: Record<string, number>; retraits?: number };
+  personnel: { total: number; complets: number; incomplets: number; aControler: number; aDecider: number; sansStructure: number; doublons: number; parStatut: Record<string, number>; retraits?: number;
+    /** Volontaires et communautaires payés en bourse (selon la bourse qui les paie) ou non payés (DG, 02/12/2026). */
+    bourse?: { volontaires: number; communautaires: number; volontairesNonPayes: number; communautairesNonPayes: number } };
   registre: { volontaires: number; communautaires: number; sansCategorie: number; sansDepartement: number };
   /** Structures à compléter (organigramme). */
   structures?: { sansCycle: number; ecolesSansInspection: number; sansSuperieure: number };
