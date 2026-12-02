@@ -50,7 +50,7 @@ export default function PageDirection() {
     <>
       <EnTetePage titre="La Direction" chapeau={`${CONTENU.direction} (${CONTENU.sigle}), au sein du ${CONTENU.ministere}.`} />
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-10 sm:px-6 sm:py-14 lg:grid-cols-[220px_1fr] lg:gap-14">
-        <nav aria-label="Sommaire" className="lg:sticky lg:top-36 lg:self-start">
+        <nav aria-label="Sommaire" className="lg:sticky lg:top-44 lg:self-start">
           <p className="text-[12px] font-semibold tracking-wider text-zinc-500 uppercase">Sur cette page</p>
           <ul className="mt-3 flex flex-wrap gap-2 lg:flex-col lg:gap-0 lg:border-l lg:border-zinc-200">
             {SOMMAIRE.map((s) => (

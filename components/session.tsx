@@ -138,7 +138,10 @@ export function Coquille({ children }: { children: ReactNode }) {
   useEffect(() => {
     const { jeton, profil } = lireSession();
     if (!jeton || !profil) {
-      router.replace("/connexion");
+      // Visiteur sans session sur l'adresse du site (dgrhas.com) : le site public. L'application
+      // installée sur un téléphone ou un ordinateur, elle, ouvre toujours la connexion.
+      const installee = window.matchMedia?.("(display-mode: standalone)").matches;
+      router.replace(window.location.pathname === "/" && !installee ? "/portail" : "/connexion");
       return;
     }
     Promise.all([

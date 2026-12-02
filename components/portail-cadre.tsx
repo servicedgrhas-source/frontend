@@ -1,6 +1,6 @@
 "use client";
 
-import { FilePlus2, Mail, MapPin, Menu, Phone, Search, X } from "lucide-react";
+import { FilePlus2, LockKeyhole, Mail, MapPin, Menu, Phone, Search, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -36,21 +36,48 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
   const [ouvertSur, setOuvertSur] = useState<string | null>(null);
   const ouvert = ouvertSur === chemin;
   const pageDuSite = PAGES_DU_SITE.has(chemin);
-  // En-tête fixé au défilement : il se resserre, et le menu se cache en descendant puis revient dès qu'on remonte
-  const [compact, setCompact] = useState(false);
+
+  // En-tête fixé au défilement. Il garde toujours la même place dans la page (la cale ci-dessous) :
+  // en défilant, seuls des glissements (transform) le font bouger, sans jamais déplacer la page.
+  // Avant, la page sautait, le navigateur réajustait le défilement et le menu « dansait » sans fin.
+  const enTete = useRef<HTMLElement>(null);
+  const bande = useRef<HTMLDivElement>(null);
+  const [hauteur, setHauteur] = useState<number | null>(null);
+  const [hauteurBande, setHauteurBande] = useState(0);
+  // Bande noire partie (dès qu'on a un peu défilé) ; menu caché en descendant, revenu en remontant
+  const [defile, setDefile] = useState(false);
   const [menuCache, setMenuCache] = useState(false);
-  const dernierY = useRef(0);
+  const suivi = useRef({ y: 0, cumul: 0, hauteur: 200 });
+
+  useEffect(() => {
+    const e = enTete.current;
+    if (!e) return;
+    const mesurer = () => {
+      setHauteur(e.offsetHeight);
+      setHauteurBande(bande.current?.offsetHeight ?? 0);
+      suivi.current.hauteur = e.offsetHeight;
+    };
+    const ro = new ResizeObserver(mesurer);
+    ro.observe(e);
+    return () => ro.disconnect();
+  }, []);
+
   useEffect(() => {
     let attente = 0;
+    const s = suivi.current;
+    s.y = window.scrollY;
     const suivre = () => {
       attente = 0;
-      const y = window.scrollY;
-      const ecart = y - dernierY.current;
-      setCompact(y > 60);
-      if (y < 160) setMenuCache(false);
-      else if (ecart > 6) setMenuCache(true);
-      else if (ecart < -6) setMenuCache(false);
-      if (Math.abs(ecart) > 6 || y < 160) dernierY.current = y;
+      const y = Math.max(0, window.scrollY);
+      const d = y - s.y;
+      s.y = y;
+      // Écarts cumulés dans un même sens : un petit rebond du pavé tactile ne fait rien bouger
+      if (d && Math.sign(d) !== Math.sign(s.cumul)) s.cumul = 0;
+      s.cumul += d;
+      setDefile((v) => (v ? y > 4 : y > 40));
+      if (y < s.hauteur) setMenuCache(false);
+      else if (s.cumul > 40) setMenuCache(true);
+      else if (s.cumul < -40) setMenuCache(false);
     };
     const auDefilement = () => {
       if (!attente) attente = requestAnimationFrame(suivre);
@@ -62,81 +89,103 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
+  const cache = menuCache && !ouvert;
+  const glisse = "transition-transform duration-300 ease-out motion-reduce:transition-none";
+
   return (
     <div className="flex min-h-screen flex-col bg-white text-encre">
       <a href="#contenu" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2 focus:shadow">
         Aller au contenu
       </a>
 
-      {/* Bandeau officiel : il part avec le défilement */}
-      <div className="hidden bg-nuit text-[12px] text-white/75 print:hidden lg:block">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-1.5">
-          <span>
-            {CONTENU.republique} <span className="mx-1.5 text-white/30">|</span> {CONTENU.devise}
-          </span>
-          <span>
-            {CONTENU.sigleMinistere} <span className="mx-1.5 text-white/30">·</span> {CONTENU.sigle}
-          </span>
-        </div>
-      </div>
-
-      <header className={`sticky top-0 z-40 bg-white/95 backdrop-blur transition-shadow print:hidden ${compact ? "shadow-[0_2px_12px_rgb(16_24_20/0.08)]" : ""}`}>
-        <div className="bandeau-national h-1" aria-hidden />
-
-        <div className="border-b border-zinc-200">
-          <div className={`mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 transition-[padding] duration-300 sm:px-6 ${compact ? "lg:py-2.5" : "lg:py-5"}`}>
-            <Link href="/portail" className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
-              <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={64} height={64} className={`size-11 shrink-0 object-contain transition-[width,height] duration-300 sm:size-14 ${compact ? "lg:size-12" : "lg:size-16"}`} priority />
-              <span className="min-w-0 border-l border-zinc-200 pl-3 leading-tight sm:pl-4">
-                <span className="block text-[10px] font-semibold tracking-[0.14em] text-zinc-500 uppercase sm:text-[11px]">{CONTENU.republique}</span>
-                <span className={`hidden text-[12px] text-zinc-600 sm:block ${compact ? "lg:hidden" : ""}`}>{CONTENU.ministere}</span>
-                <span className="block text-[16px] font-bold tracking-tight sm:hidden">{CONTENU.sigle}</span>
-                <span className="mt-0.5 hidden text-[15px] font-bold tracking-tight sm:block lg:text-[17px]">{CONTENU.direction}</span>
-                <span className="block truncate text-[11px] text-zinc-500 sm:hidden">{CONTENU.sigleMinistere} · Ressources humaines</span>
-              </span>
+      <header
+        ref={enTete}
+        className={`pointer-events-none fixed inset-x-0 top-0 z-40 print:hidden ${glisse}`}
+        style={{ transform: defile && hauteurBande ? `translateY(-${hauteurBande}px)` : undefined }}
+      >
+        {/* Bandeau officiel : il glisse hors de l'écran dès qu'on défile */}
+        <div ref={bande} className="pointer-events-auto hidden bg-nuit text-[12px] text-white/75 lg:block">
+          <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-1.5">
+            <span>
+              {CONTENU.republique} <span className="mx-1.5 text-white/30">|</span> {CONTENU.devise}
+            </span>
+            <Link href="/connexion" className="inline-flex items-center gap-1.5 font-semibold text-white hover:underline">
+              <LockKeyhole className="size-3.5" /> Espace agents
             </Link>
-            <div className="hidden shrink-0 items-center gap-2 lg:flex">
-              <Link href="/portail/suivi" className="inline-flex items-center gap-2 rounded-full border border-zinc-300 px-4 py-2.5 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
-                <Search className="size-4" /> Suivre ma demande
-              </Link>
-              <Link href="/portail/demarches" className="inline-flex items-center gap-2 rounded-full bg-marque-600 px-4 py-2.5 text-[14px] font-semibold text-white hover:bg-marque-700">
-                <FilePlus2 className="size-4" /> Faire une demande
-              </Link>
-            </div>
-            <button
-              type="button"
-              onClick={() => setOuvertSur(ouvert ? null : chemin)}
-              aria-expanded={ouvert}
-              aria-controls="menu-portail"
-              className="flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-300 px-3 py-2 text-[13px] font-semibold lg:hidden"
-            >
-              {ouvert ? <X className="size-5" /> : <Menu className="size-5" />}
-              Menu
-            </button>
           </div>
         </div>
 
-        {/* Menu principal : sur ordinateur, caché en descendant, de retour dès qu'on remonte */}
-        <div className={`grid transition-[grid-template-rows] duration-300 ${menuCache && !ouvert ? "lg:grid-rows-[0fr]" : "lg:grid-rows-[1fr]"}`}>
-          <nav id="menu-portail" aria-label="Menu principal" className={`overflow-hidden border-b border-zinc-200 bg-white ${ouvert ? "block" : "hidden"} lg:block`}>
-            <ul className="mx-auto flex max-w-6xl flex-col px-4 py-2 sm:px-6 lg:flex-row lg:gap-1 lg:py-0">
-              {MENU.map((m) => (
-                <li key={m.href}>
-                  <Link
-                    href={m.href}
-                    aria-current={actif === m.href ? "page" : undefined}
-                    className={`block border-l-4 px-3 py-3 text-[15px] font-semibold lg:border-b-[3px] lg:border-l-0 lg:px-4 lg:py-4 lg:text-[14px] ${
-                      actif === m.href ? "border-marque-500 text-marque-700" : "border-transparent text-zinc-700 hover:text-marque-700"
-                    }`}
-                  >
-                    {m.libelle}
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </nav>
+        {/* Identité : toujours visible, au-dessus du menu qui glisse dessous */}
+        <div className={`pointer-events-auto relative z-10 bg-white transition-shadow duration-300 ${defile && cache ? "shadow-[0_2px_12px_rgb(16_24_20/0.08)]" : ""}`}>
+          <div className="bandeau-national h-1" aria-hidden />
+          <div className="border-b border-zinc-200">
+            <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6 lg:py-4">
+              <Link href="/portail" className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
+                <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={64} height={64} className="size-11 shrink-0 object-contain sm:size-14" priority />
+                <span className="min-w-0 border-l border-zinc-200 pl-3 leading-tight sm:pl-4">
+                  <span className="block text-[10px] font-semibold tracking-[0.14em] text-zinc-500 uppercase sm:text-[11px]">{CONTENU.republique}</span>
+                  <span className="hidden text-[12px] text-zinc-600 sm:block">{CONTENU.ministere}</span>
+                  <span className="block text-[16px] font-bold tracking-tight sm:hidden">{CONTENU.sigle}</span>
+                  <span className="mt-0.5 hidden text-[15px] font-bold tracking-tight sm:block lg:text-[17px]">{CONTENU.direction}</span>
+                  <span className="block truncate text-[11px] text-zinc-500 sm:hidden">{CONTENU.sigleMinistere} · Ressources humaines</span>
+                </span>
+              </Link>
+              <div className="hidden shrink-0 items-center gap-2 lg:flex">
+                <Link href="/portail/suivi" className="inline-flex items-center gap-2 rounded-full border border-zinc-300 px-4 py-2.5 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
+                  <Search className="size-4" /> Suivre ma demande
+                </Link>
+                <Link href="/portail/demarches" className="inline-flex items-center gap-2 rounded-full bg-marque-600 px-4 py-2.5 text-[14px] font-semibold text-white hover:bg-marque-700">
+                  <FilePlus2 className="size-4" /> Faire une demande
+                </Link>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOuvertSur(ouvert ? null : chemin)}
+                aria-expanded={ouvert}
+                aria-controls="menu-portail"
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-zinc-300 px-3 py-2 text-[13px] font-semibold lg:hidden"
+              >
+                {ouvert ? <X className="size-5" /> : <Menu className="size-5" />}
+                Menu
+              </button>
+            </div>
+          </div>
         </div>
+
+        {/* Menu principal. Ordinateur : il glisse sous l'identité en descendant, revient en remontant.
+            Téléphone : il s'ouvre par-dessus la page, sans la pousser. */}
+        <nav
+          id="menu-portail"
+          aria-label="Menu principal"
+          className={`pointer-events-auto border-b border-zinc-200 bg-white max-lg:absolute max-lg:inset-x-0 max-lg:top-full max-lg:max-h-[calc(100dvh-80px)] max-lg:overflow-y-auto max-lg:shadow-[0_16px_32px_-12px_rgb(16_24_20/0.25)] ${ouvert ? "block" : "hidden"} lg:block ${glisse} ${
+            cache ? "lg:-translate-y-full" : defile ? "shadow-[0_2px_12px_rgb(16_24_20/0.08)]" : ""
+          }`}
+        >
+          <ul className="mx-auto flex max-w-6xl flex-col px-4 py-2 sm:px-6 lg:flex-row lg:gap-1 lg:py-0">
+            {MENU.map((m) => (
+              <li key={m.href}>
+                <Link
+                  href={m.href}
+                  tabIndex={cache ? -1 : undefined}
+                  aria-current={actif === m.href ? "page" : undefined}
+                  className={`block border-l-4 px-3 py-3 text-[15px] font-semibold lg:border-b-[3px] lg:border-l-0 lg:px-4 lg:py-3.5 lg:text-[14px] ${
+                    actif === m.href ? "border-marque-500 text-marque-700" : "border-transparent text-zinc-700 hover:text-marque-700"
+                  }`}
+                >
+                  {m.libelle}
+                </Link>
+              </li>
+            ))}
+            <li className="mt-1 border-t border-zinc-100 pt-1 lg:hidden">
+              <Link href="/connexion" className="flex items-center gap-2 border-l-4 border-transparent px-3 py-3 text-[15px] font-semibold text-zinc-700">
+                <LockKeyhole className="size-4" /> Espace agents
+              </Link>
+            </li>
+          </ul>
+        </nav>
       </header>
+      {/* Cale : la place de l'en-tête dans la page, toujours la même (avant la mesure : valeurs approchées) */}
+      <div aria-hidden className={`shrink-0 print:hidden ${hauteur === null ? "h-[72px] sm:h-[85px] lg:h-[168px]" : ""}`} style={hauteur === null ? undefined : { height: hauteur }} />
 
       <main id="contenu" className={`flex-1 ${pageDuSite ? "" : "bg-fond"}`}>
         {pageDuSite ? children : <div className={`mx-auto w-full px-4 py-6 sm:py-10 ${chemin === "/portail/demarches" ? "max-w-4xl" : "max-w-2xl"}`}>{children}</div>}

@@ -107,7 +107,7 @@ export default function Demarches() {
           const liste = visibles.filter((p) => p.famille === f);
           if (!liste.length) return null;
           return (
-            <section key={f} id={f} className="scroll-mt-28 space-y-2">
+            <section key={f} id={f} className="scroll-mt-28 space-y-2 lg:scroll-mt-44">
               <h2 className="text-[12px] font-semibold tracking-wide text-zinc-500 uppercase">{FAMILLES[f]}</h2>
               <div className="grid gap-2 md:grid-cols-2">
                 {liste.map((p) => carte(`/portail/prestation?type=${p.code}`, p.libelle, p.pourQui, ICONE[p.famille], "bg-or-400 text-encre"))}

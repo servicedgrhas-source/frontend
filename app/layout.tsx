@@ -38,6 +38,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body className="min-h-full flex flex-col" suppressHydrationWarning>
         {/* Menu de gauche réduit aux icônes : connu avant le premier affichage, sans menu large qui clignote */}
         <script dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem("dgrhas.menuReduit")==="1")document.documentElement.dataset.menuReduit="1"}catch(e){}` }} />
+        {/* dgrhas.com sans session : le site public tout de suite, sans passer par l'application (02/12/2026) */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try{if(location.pathname==="/"&&!localStorage.getItem("dgrhas.jeton")&&!(window.matchMedia&&matchMedia("(display-mode: standalone)").matches))location.replace("/portail"+location.hash)}catch(e){}`,
+          }}
+        />
         {/* Compte visiteur : ni impression ni téléchargement (DG, 04/11/2026) */}
         <GardeVisiteur />
         {children}

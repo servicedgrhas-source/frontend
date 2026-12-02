@@ -171,7 +171,7 @@ export default function AccueilPortail() {
       </section>
 
       {/* ——— Services en ligne ——— */}
-      <section id="services" className="mx-auto max-w-6xl scroll-mt-24 px-4 py-14 sm:px-6 sm:py-20">
+      <section id="services" className="mx-auto max-w-6xl scroll-mt-24 px-4 py-14 lg:scroll-mt-44 sm:px-6 sm:py-20">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <TitreSection
             surtitre="Services en ligne"
@@ -241,7 +241,7 @@ export default function AccueilPortail() {
 
             {/* Suivre sa demande, directement depuis l'accueil */}
             <form
-              className="rounded-3xl bg-white p-6 lg:sticky lg:top-36 shadow-[0_1px_2px_rgb(16_24_20/0.05),0_20px_40px_-20px_rgb(16_24_20/0.25)] ring-1 ring-zinc-200 sm:p-7"
+              className="rounded-3xl bg-white p-6 lg:sticky lg:top-44 shadow-[0_1px_2px_rgb(16_24_20/0.05),0_20px_40px_-20px_rgb(16_24_20/0.25)] ring-1 ring-zinc-200 sm:p-7"
               onSubmit={(e) => {
                 e.preventDefault();
                 router.push(`/portail/suivi?numero=${encodeURIComponent(numero.trim())}&code=${encodeURIComponent(code.trim())}`);
