@@ -67,7 +67,7 @@ export default function PageDirection() {
           <section>
             <TitreSection id="presentation" titre="Présentation" />
             <figure className="mt-5 border-l-4 border-marque-500 pl-5">
-              <blockquote className="text-[17px] leading-relaxed text-encre">« {CONTENU.role.texte} »</blockquote>
+              <blockquote className="text-justify text-[17px] leading-relaxed text-encre">{`«\u202f${CONTENU.role.texte}\u202f»`}</blockquote>
               <figcaption className="mt-2 text-[13px] text-zinc-500">{CONTENU.role.source}</figcaption>
             </figure>
             <p className="mt-4 text-[15px] leading-relaxed text-zinc-700">

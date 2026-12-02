@@ -53,7 +53,7 @@ export default function AccueilPortail() {
             </p>
             <h1 className="mt-3 text-[30px] leading-[1.12] font-bold tracking-tight text-encre sm:text-[44px]">{CONTENU.direction}</h1>
             <figure className="mt-6 max-w-2xl border-l-4 border-marque-500 pl-4 sm:pl-5">
-              <blockquote className="text-[16px] leading-relaxed text-zinc-700 sm:text-[18px]">« {CONTENU.role.texte} »</blockquote>
+              <blockquote className="text-justify text-[16px] leading-relaxed text-zinc-700 sm:text-[18px]">{`«\u202f${CONTENU.role.texte}\u202f»`}</blockquote>
               <figcaption className="mt-2 text-[12px] text-zinc-500">{CONTENU.role.source}</figcaption>
             </figure>
             <div className="mt-7 flex flex-wrap gap-3">

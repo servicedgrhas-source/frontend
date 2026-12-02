@@ -124,9 +124,22 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
                 <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={64} height={64} className="size-11 shrink-0 object-contain sm:size-14" priority />
                 <span className="min-w-0 border-l border-zinc-200 pl-3 leading-tight sm:pl-4">
                   <span className="block text-[10px] font-semibold tracking-[0.14em] text-zinc-500 uppercase sm:text-[11px]">{CONTENU.republique}</span>
-                  <span className="hidden text-[12px] text-zinc-600 sm:block">{CONTENU.ministere}</span>
+                  {/* Deux lignes, coupées là où la DGRHAS l'a demandé */}
+                  <span className="hidden text-[12px] text-zinc-600 sm:block">
+                    {CONTENU.ministereLignes.map((l) => (
+                      <span key={l} className="block">
+                        {l}
+                      </span>
+                    ))}
+                  </span>
                   <span className="block text-[16px] font-bold tracking-tight sm:hidden">{CONTENU.sigle}</span>
-                  <span className="mt-0.5 hidden text-[15px] font-bold tracking-tight sm:block lg:text-[17px]">{CONTENU.direction}</span>
+                  <span className="mt-0.5 hidden text-[15px] font-bold tracking-tight sm:block lg:text-[17px]">
+                    {CONTENU.directionLignes.map((l) => (
+                      <span key={l} className="block">
+                        {l}
+                      </span>
+                    ))}
+                  </span>
                   <span className="block truncate text-[11px] text-zinc-500 sm:hidden">{CONTENU.sigleMinistere} · Ressources humaines</span>
                 </span>
               </Link>

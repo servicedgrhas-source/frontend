@@ -32,6 +32,9 @@ export const CONTENU = {
   sigleMinistere: "MEPPSA",
   direction: "Direction générale des ressources humaines et de l’administration scolaire",
   sigle: "DGRHAS",
+  /** Coupures voulues dans l'en-tête (DG, 02/12/2026) : « … secondaire / et de l'alphabétisation », « … humaines / et de l'administration scolaire ». */
+  ministereLignes: ["Ministère de l’Enseignement préscolaire, primaire, secondaire", "et de l’alphabétisation"],
+  directionLignes: ["Direction générale des ressources humaines", "et de l’administration scolaire"],
 
   /** Rôle de la DGRHAS, tel que l'écrit le texte (citation exacte). */
   role: {
