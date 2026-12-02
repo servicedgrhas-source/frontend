@@ -78,7 +78,7 @@ export function TitreSection({ surtitre, titre, intro, id }: { surtitre?: string
   return (
     <div className="max-w-3xl">
       {surtitre && <p className="text-[13px] font-semibold tracking-wider text-marque-700 uppercase">{surtitre}</p>}
-      <h2 id={id} className="mt-1 scroll-mt-24 text-[24px] leading-tight font-bold tracking-tight text-encre sm:text-[30px]">
+      <h2 id={id} className="mt-1 scroll-mt-36 text-[24px] leading-tight font-bold tracking-tight text-encre sm:text-[30px]">
         {titre}
       </h2>
       {intro && <p className="mt-2 text-[15px] leading-relaxed text-zinc-600 sm:text-[16px]">{intro}</p>}

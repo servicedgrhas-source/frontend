@@ -50,7 +50,7 @@ export default function PageDirection() {
     <>
       <EnTetePage titre="La Direction" chapeau={`${CONTENU.direction} (${CONTENU.sigle}), au sein du ${CONTENU.ministere}.`} />
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-10 sm:px-6 sm:py-14 lg:grid-cols-[220px_1fr] lg:gap-14">
-        <nav aria-label="Sommaire" className="lg:sticky lg:top-6 lg:self-start">
+        <nav aria-label="Sommaire" className="lg:sticky lg:top-36 lg:self-start">
           <p className="text-[12px] font-semibold tracking-wider text-zinc-500 uppercase">Sur cette page</p>
           <ul className="mt-3 flex flex-wrap gap-2 lg:flex-col lg:gap-0 lg:border-l lg:border-zinc-200">
             {SOMMAIRE.map((s) => (
@@ -66,11 +66,19 @@ export default function PageDirection() {
         <div className="min-w-0 space-y-16">
           <section>
             <TitreSection id="presentation" titre="Présentation" />
+            <figure className="mt-5 border-l-4 border-marque-500 pl-5">
+              <blockquote className="text-[17px] leading-relaxed text-encre">« {CONTENU.role.texte} »</blockquote>
+              <figcaption className="mt-2 text-[13px] text-zinc-500">{CONTENU.role.source}</figcaption>
+            </figure>
+            <p className="mt-4 text-[15px] leading-relaxed text-zinc-700">
+              Elle est dirigée et animée par un directeur général et comprend, outre le secrétariat de direction, quatre directions centrales et les directions
+              départementales (décret n° 2017-517, articles 2 et 3).
+            </p>
             <div className="mt-4 space-y-4 text-[16px] leading-relaxed text-zinc-700">
               {CONTENU.presentation.length ? (
                 CONTENU.presentation.map((p) => <p key={p}>{p}</p>)
               ) : (
-                <BlocACompleter titre="Présentation de la direction" attendu="Son rôle, son public (agents, établissements, directions départementales), son siège." />
+                <BlocACompleter titre="Présentation de la direction par elle-même" attendu="Son action auprès des agents et des établissements, son siège, ses priorités." />
               )}
             </div>
           </section>
@@ -96,7 +104,7 @@ export default function PageDirection() {
           </section>
 
           <section>
-            <TitreSection id="missions" titre="Missions" intro="Fixées par le décret n° 2017-517." />
+            <TitreSection id="missions" titre="Missions" intro={`${CONTENU.sourceMissions}. La DGRHAS est chargée, notamment, de :`} />
             {CONTENU.missions.length ? (
               <ul className="mt-5 grid gap-3 sm:grid-cols-2">
                 {CONTENU.missions.map((m) => (
@@ -144,6 +152,21 @@ export default function PageDirection() {
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {CONTENU.attributions[d.sigle] && (
+                        <details className="group mt-3 border-t border-zinc-100 pt-3">
+                          <summary className="cursor-pointer text-[13px] font-semibold text-marque-700 select-none">
+                            Ses attributions <span className="font-normal text-zinc-400">(décret n° 2017-517, {CONTENU.attributions[d.sigle].article})</span>
+                          </summary>
+                          <ul className="mt-2 space-y-1.5">
+                            {CONTENU.attributions[d.sigle].liste.map((a) => (
+                              <li key={a} className="flex gap-2 text-[13px] leading-snug text-zinc-700">
+                                <span className="mt-1.5 size-1 shrink-0 rounded-full bg-marque-500" />
+                                {a}
+                              </li>
+                            ))}
+                          </ul>
+                        </details>
                       )}
                     </li>
                   ))}
