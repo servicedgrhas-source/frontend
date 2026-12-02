@@ -54,7 +54,7 @@ export function VueEspace() {
         </div>
       )}
 
-      {espace.cle === "enrolement" && peut.traiter(profil.role) && <GuideEnrolement />}
+      {espace.cle === "enrolement" && peut.traiter(profil.role) && !profil.compteVide && <GuideEnrolement />}
 
       {/* Les chiffres de la rubrique, venus du tableau de bord (DG, 01/12/2026) */}
       <BlocsRubrique domaine={espace.cle} />

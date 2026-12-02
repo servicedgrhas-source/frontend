@@ -56,7 +56,8 @@ const PAQUETS_LISTE = 6;
 export function BlocsRubrique({ domaine }: { domaine: string }) {
   const { profil } = useSession();
   const avecBlocs = ["recrutement", "affectations", "enrolement", "mutations", "notes", "controle"].includes(domaine);
-  const { donnees: t } = useApi<TableauBord>(avecBlocs && peut.traiter(profil.role) ? "/tableau-de-bord" : null);
+  // Compte vide (ex. « Pointage du bottin ») : le tableau de bord ne lui est pas ouvert, pas d'appel refusé
+  const { donnees: t } = useApi<TableauBord>(avecBlocs && peut.traiter(profil.role) && !profil.compteVide ? "/tableau-de-bord" : null);
   if (!t) return null;
   const aff = (s: string) => t.affectations.find((x) => x.statut === s)?.n ?? 0;
   const totalTextes = t.lots.reduce((s, l) => s + l.agents, 0);

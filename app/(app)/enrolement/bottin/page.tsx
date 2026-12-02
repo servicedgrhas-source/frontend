@@ -1,6 +1,6 @@
 "use client";
 
-import { BadgeCheck, Download, FileSearch, GraduationCap, Trash2, Users } from "lucide-react";
+import { BadgeCheck, Download, FileSearch, GraduationCap, Loader2, Trash2, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { fcfa, moisFr, nf, peutGerer } from "@/components/enrolement/volontaires";
@@ -59,6 +59,8 @@ const COLONNES: Record<string, string> = {
   brut: "Salaire brut",
   banque: "Banque",
 };
+/** Chiffre pas encore connu (chargement) : une barre qui bat, jamais un « 0 » trompeur. */
+const EnCalcul = () => <span className="inline-block h-7 w-20 animate-pulse rounded-lg bg-zinc-200 align-middle" aria-label="Chargement" />;
 const dateFr = (d: string | null) => (d ? d.split("-").reverse().join("/") : "—");
 const moisPrecedent = () => {
   const d = new Date();
@@ -91,8 +93,23 @@ export default function PointageBottin() {
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [confirmation, demander] = useConfirmation();
+  // Recalcul après un import ou une décision : les chiffres affichés ne sont plus à jour
+  const [recalcul, setRecalcul] = useState(false);
+  // Enregistrement en cours (passage en fonctionnaire, « pas la même personne ») : bouton bloqué, pas de double clic
+  const [occupe, setOccupe] = useState<string | null>(null);
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS.</Alerte>;
   const gerer = peutGerer(profil.role);
+
+  async function recalculer() {
+    setRecalcul(true);
+    try {
+      pointage.setDonnees(await api.get<NonNullable<typeof pointage.donnees>>("/enrolement/bottin/pointage"));
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setRecalcul(false);
+    }
+  }
 
   async function importer(f: File, essai: boolean, m = moisImport) {
     setErreur(null);
@@ -111,7 +128,7 @@ export default function PointageBottin() {
         if (!t("VOLONTAIRE") && t("COMMUNAUTAIRE")) setPopulation("COMMUNAUTAIRE");
         setRapport(null);
         mois.recharger();
-        pointage.recharger();
+        void recalculer();
       }
     } catch (e) {
       setErreur((e as Error).message);
@@ -127,6 +144,8 @@ export default function PointageBottin() {
   const probables = resultats.filter((r) => r.certitude === "PROBABLE").length;
   const liste = LISTES.find((l) => l.valeur === population)!;
   const enPoste = (p: Population) => pointage.donnees?.enPosteParPopulation?.[p] ?? 0;
+  // Premier chargement ou recalcul après un import ou une décision : jamais de « 0 » trompeur
+  const enCours = recalcul || (!pointage.donnees && !pointage.erreur);
 
   return (
     <div className="space-y-6">
@@ -153,12 +172,25 @@ export default function PointageBottin() {
       </ol>
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
+      {pointage.erreur && !pointage.donnees && (
+        <Alerte>
+          Le pointage n’a pas pu être chargé : {pointage.erreur}{" "}
+          <button type="button" className="font-semibold underline" onClick={() => pointage.recharger()}>
+            Réessayer
+          </button>
+        </Alerte>
+      )}
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Chiffre icone={<GraduationCap />} libelle="Volontaires encore payés par la bourse" valeur={nf.format(enPoste("VOLONTAIRE"))} detail={`${nf.format(parListe("VOLONTAIRE").length)} retrouvé(s) dans le bottin`} />
-        <Chiffre icone={<Users />} ton="jaune" libelle="Communautaires encore payés par la bourse" valeur={nf.format(enPoste("COMMUNAUTAIRE"))} detail={`${nf.format(parListe("COMMUNAUTAIRE").length)} retrouvé(s) dans le bottin`} />
-        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Personnes dans les bottins importés" valeur={nf.format(pointage.donnees?.lignes ?? 0)} detail={mois.donnees?.length ? `${mois.donnees.length} mois importé(s)` : "Aucun bottin importé"} />
+        <Chiffre icone={<GraduationCap />} libelle="Volontaires encore payés par la bourse" valeur={enCours ? <EnCalcul /> : nf.format(enPoste("VOLONTAIRE"))} detail={enCours ? "Recherche dans le bottin…" : `${nf.format(parListe("VOLONTAIRE").length)} retrouvé(s) dans le bottin`} />
+        <Chiffre icone={<Users />} ton="jaune" libelle="Communautaires encore payés par la bourse" valeur={enCours ? <EnCalcul /> : nf.format(enPoste("COMMUNAUTAIRE"))} detail={enCours ? "Recherche dans le bottin…" : `${nf.format(parListe("COMMUNAUTAIRE").length)} retrouvé(s) dans le bottin`} />
+        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Personnes dans les bottins importés" valeur={enCours ? <EnCalcul /> : nf.format(pointage.donnees?.lignes ?? 0)} detail={!mois.donnees ? "Chargement…" : mois.donnees.length ? `${mois.donnees.length} mois importé(s)` : "Aucun bottin importé"} />
       </div>
+      {enCours && (
+        <div className="flex items-center gap-2 rounded-2xl bg-marque-50 px-4 py-3 text-[13px] text-marque-800" role="status">
+          <Loader2 className="size-4 animate-spin" /> Comparaison du bottin avec les volontaires et les communautaires en cours… Les chiffres s’affichent dans quelques secondes.
+        </div>
+      )}
 
       <Carte titre="1. Déposer le fichier de la Solde">
         <p className="-mt-2 mb-4 text-[12px] text-zinc-500">
@@ -279,10 +311,12 @@ export default function PointageBottin() {
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-semibold text-encre">{l.pluriel}</span>
                   <span className="block text-[12px] text-zinc-500">
-                    {nf.format(n.length)} retrouvé(s) · {nf.format(n.filter((r) => r.certitude === "PROBABLE").length)} probable(s)
+                    {enCours ? "Recherche en cours…" : `${nf.format(n.length)} retrouvé(s) · ${nf.format(n.filter((r) => r.certitude === "PROBABLE").length)} probable(s)`}
                   </span>
                 </span>
-                <span className={cx("rounded-full px-3 py-1 text-lg font-semibold tabular-nums", actif ? "bg-marque-600 text-white" : "bg-zinc-100 text-zinc-600")}>{nf.format(n.length)}</span>
+                <span className={cx("rounded-full px-3 py-1 text-lg font-semibold tabular-nums", actif ? "bg-marque-600 text-white" : "bg-zinc-100 text-zinc-600")}>
+                  {enCours ? <Loader2 className="my-1 size-5 animate-spin" /> : nf.format(n.length)}
+                </span>
               </button>
             );
           })}
@@ -304,8 +338,8 @@ export default function PointageBottin() {
             <Badge ton="vert">probable</Badge> même nom + même date ou même département · <Badge ton="jaune">à regarder</Badge> nom proche seulement
           </span>
         </div>
-        {pointage.chargement && !pointage.donnees ? (
-          <Chargement />
+        {enCours ? (
+          <Chargement texte="Recherche des volontaires et des communautaires dans le bottin…" />
         ) : !visibles.length ? (
           <Vide>
             {!mois.donnees?.length
@@ -404,7 +438,7 @@ export default function PointageBottin() {
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <Bouton
                   variante="principal"
-                  disabled={!coches.size}
+                  disabled={!coches.size || !!occupe}
                   onClick={async () => {
                     const choix = visibles
                       .filter((r) => coches.has(r.volontaire.id))
@@ -413,30 +447,35 @@ export default function PointageBottin() {
                     if (
                       !(await demander(
                         `${choix.length} ${liste.seul}(s) : ${choix.length - contractuels} deviennent fonctionnaires et ${contractuels} contractuels, avec leur matricule. Ils sortent du registre et leur bourse s’arrête au mois précédant leur premier salaire. Confirmer ?`,
-                        "Passer en fonctionnaire",
+                        "Valider",
                       ))
                     )
                       return;
                     setErreur(null);
+                    setOccupe(`Enregistrement de ${choix.length} ${liste.seul}(s)…`);
                     try {
                       const res = await api.post<{ sortis: number; erreurs: string[] }>("/enrolement/bottin/sortie", { choix });
                       setMessage(`${res.sortis} ${liste.seul}(s) passé(s) en fonctionnaire ou contractuel et sorti(s) du registre.${res.erreurs.length ? ` Problèmes : ${res.erreurs.join(" · ")}` : ""}`);
                       setCoches(new Set());
-                      pointage.recharger();
+                      void recalculer();
                     } catch (e) {
                       setErreur((e as Error).message);
+                    } finally {
+                      setOccupe(null);
                     }
                   }}
                 >
-                  <BadgeCheck /> Passer en fonctionnaire ({coches.size})
+                  {occupe ? <Loader2 className="animate-spin" /> : <BadgeCheck />} {occupe ?? `Passer en fonctionnaire ou contractuel (${coches.size})`}
                 </Bouton>
-                <span className="text-[12px] text-zinc-500">
-                  Ensuite, préparez la bourse du mois (
-                  <Link href="/enrolement/bourse" className="font-medium text-marque-700 hover:underline">
-                    Bourse mensuelle
-                  </Link>
-                  ).
-                </span>
+                {!profil.compteVide && (
+                  <span className="text-[12px] text-zinc-500">
+                    Ensuite, préparez la bourse du mois (
+                    <Link href="/enrolement/bourse" className="font-medium text-marque-700 hover:underline">
+                      Bourse mensuelle
+                    </Link>
+                    ).
+                  </span>
+                )}
               </div>
             ) : (
               <p className="mt-4 text-[12px] text-zinc-500">Le passage en fonctionnaire est fait par le chef de service, le directeur, le DG ou le profil « Pointage du bottin ».</p>
@@ -479,7 +518,7 @@ export default function PointageBottin() {
               }
               setRetrait(null);
               mois.recharger();
-              pointage.recharger();
+              void recalculer();
             }}
           >
             <Trash2 /> Retirer ce bottin
@@ -495,20 +534,30 @@ export default function PointageBottin() {
           <Bouton onClick={() => setEcart(null)}>Annuler</Bouton>
           <Bouton
             variante="principal"
+            disabled={!!occupe || note.trim().length < 5}
             onClick={async () => {
               setErreur(null);
+              setOccupe("Enregistrement…");
               try {
                 await api.post(`/enrolement/bottin/ecart/${ecart!.volontaire.id}`, { note });
                 setEcart(null);
                 setNote("");
-                pointage.recharger();
+                void recalculer();
               } catch (e) {
                 setErreur((e as Error).message);
                 setEcart(null);
+              } finally {
+                setOccupe(null);
               }
             }}
           >
-            Confirmer
+            {occupe ? (
+              <>
+                <Loader2 className="animate-spin" /> {occupe}
+              </>
+            ) : (
+              "Confirmer"
+            )}
           </Bouton>
         </div>
       </Modale>
