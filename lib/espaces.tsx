@@ -320,7 +320,7 @@ export const ESPACES: Espace[] = [
         libelle: "Pointage du bottin",
         icone: CopyCheck,
         visible: traiter,
-        explication: "Le bottin de la solde du mois comparé aux volontaires encore payés : ceux qui ont reçu leur premier salaire sortent du registre (la bourse s’arrête au premier salaire, pas au texte de la FP).",
+        explication: "Le fichier de la Solde comparé aux volontaires et aux communautaires encore payés par la bourse : ceux qui ont reçu leur matricule passent fonctionnaires (ou contractuels) et sortent du registre (la bourse s’arrête au premier salaire, pas au texte de la FP).",
       },
       {
         groupe: "Chaque mois : payer",

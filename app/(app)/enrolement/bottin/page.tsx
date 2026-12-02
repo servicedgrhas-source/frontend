@@ -1,11 +1,11 @@
 "use client";
 
-import { Download, LogOut, Trash2 } from "lucide-react";
+import { BadgeCheck, Download, FileSearch, GraduationCap, Trash2, Users } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { fcfa, moisFr, nf, peutGerer } from "@/components/enrolement/volontaires";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, Chiffre, ChoixMois, EnTete, Modale, Segments, Tableau, Vide, Zone, ZoneFichier, useConfirmation } from "@/components/ui";
+import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, Chiffre, ChoixMois, EnTete, Modale, Segments, Tableau, Vide, Zone, ZoneFichier, cx, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
@@ -29,7 +29,14 @@ interface Rapport {
   ignorees: string[];
   /** PDF de la Solde : date d'édition imprimée en tête (AAAA-MM-JJ). */
   editeLe?: string | null;
+  /** Personnes encore payées par la bourse retrouvées dans ce fichier, par liste. */
+  retrouves?: Record<string, { probables: number; aRegarder: number }>;
 }
+type Population = "VOLONTAIRE" | "COMMUNAUTAIRE";
+const LISTES: { valeur: Population; seul: string; pluriel: string; icone: typeof Users }[] = [
+  { valeur: "VOLONTAIRE", seul: "volontaire", pluriel: "Volontaires", icone: GraduationCap },
+  { valeur: "COMMUNAUTAIRE", seul: "communautaire", pluriel: "Communautaires", icone: Users },
+];
 interface Resultat {
   volontaire: { id: string; nomComplet: string; dateNaissance: string | null; departement: string | null; etablissement: string | null; categorie: string | null; vague: string | null; population: string };
   ligne: { id: number; mois: string; matricule: string | null; nomComplet: string; dateNaissance: string | null; departement: string | null; grade: string | null; indice: number | null; brut: number | null };
@@ -67,7 +74,8 @@ const moisPrecedent = () => {
 export default function PointageBottin() {
   const { profil } = useSession();
   const mois = useApi<MoisBottin[]>("/enrolement/bottin");
-  const pointage = useApi<{ resultats: Resultat[]; enPoste: number; lignes: number }>("/enrolement/bottin/pointage");
+  const pointage = useApi<{ resultats: Resultat[]; enPoste: number; enPosteParPopulation?: Record<string, number>; lignes: number }>("/enrolement/bottin/pointage");
+  const [population, setPopulation] = useState<Population>("VOLONTAIRE");
   const [moisImport, setMoisImport] = useState(moisPrecedent());
   const [rapport, setRapport] = useState<Rapport | null>(null);
   const [fichier, setFichier] = useState<File | null>(null);
@@ -96,7 +104,11 @@ export default function PointageBottin() {
       setRapport(r);
       setFichier(essai ? f : null);
       if (!essai) {
-        setMessage(`Bottin de ${moisFr(r.mois)} enregistré : ${nf.format(r.nouvelles)} nouvelle(s) ligne(s), ${nf.format(r.remplacees)} remplacée(s). Le pointage est recalculé.`);
+        const t = (p: Population) => (r.retrouves?.[p]?.probables ?? 0) + (r.retrouves?.[p]?.aRegarder ?? 0);
+        setMessage(
+          `Bottin de ${moisFr(r.mois)} enregistré (${nf.format(r.nouvelles)} nouvelle(s) ligne(s)${r.remplacees ? `, ${nf.format(r.remplacees)} remplacée(s)` : ""}). Retrouvés dans ce fichier : ${nf.format(t("VOLONTAIRE"))} volontaire(s) et ${nf.format(t("COMMUNAUTAIRE"))} communautaire(s). Traitez-les ci-dessous, onglet par onglet.`,
+        );
+        if (!t("VOLONTAIRE") && t("COMMUNAUTAIRE")) setPopulation("COMMUNAUTAIRE");
         setRapport(null);
         mois.recharger();
         pointage.recharger();
@@ -108,29 +120,49 @@ export default function PointageBottin() {
     }
   }
 
-  const resultats = pointage.donnees?.resultats ?? [];
+  const tous = pointage.donnees?.resultats ?? [];
+  const parListe = (p: Population) => tous.filter((r) => (r.volontaire.population === "COMMUNAUTAIRE" ? "COMMUNAUTAIRE" : "VOLONTAIRE") === p);
+  const resultats = parListe(population);
   const visibles = resultats.filter((r) => filtre === "TOUS" || r.certitude === filtre);
   const probables = resultats.filter((r) => r.certitude === "PROBABLE").length;
+  const liste = LISTES.find((l) => l.valeur === population)!;
+  const enPoste = (p: Population) => pointage.donnees?.enPosteParPopulation?.[p] ?? 0;
 
   return (
     <div className="space-y-6">
       <EnTete
         titre="Pointage du bottin de la solde"
-        sousTitre="La bourse d’un volontaire continue jusqu’à son premier salaire, même après son texte de la Fonction Publique. Chaque mois, importez le bottin : le système retrouve les volontaires encore payés qui y figurent déjà, et vous les sortez du registre à la date de leur premier salaire."
+        sousTitre="La Solde envoie un seul fichier pour tout le monde. Le système y cherche nos volontaires et nos communautaires encore payés par la bourse : ceux qui ont reçu un matricule passent fonctionnaires (ou contractuels) et leur bourse s’arrête au mois précédant leur premier salaire."
       />
+      <ol className="grid gap-3 sm:grid-cols-3">
+        {[
+          { n: 1, icone: <FileSearch />, titre: "Déposer le fichier de la Solde", texte: "PDF « Liste des agents pris en charge » ou Excel." },
+          { n: 2, icone: <Users />, titre: "Vérifier les personnes retrouvées", texte: "Un onglet pour les volontaires, un pour les communautaires." },
+          { n: 3, icone: <BadgeCheck />, titre: "Passer en fonctionnaire", texte: "Cocher puis valider : matricule, statut et fin de la bourse." },
+        ].map((e) => (
+          <li key={e.n} className="flex items-start gap-3 rounded-2xl bg-white p-4 shadow-doux">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-marque-50 text-marque-700 [&_svg]:size-4">{e.icone}</span>
+            <div>
+              <div className="text-[13px] font-semibold text-encre">
+                {e.n}. {e.titre}
+              </div>
+              <div className="text-[12px] text-zinc-500">{e.texte}</div>
+            </div>
+          </li>
+        ))}
+      </ol>
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <Chiffre libelle="Volontaires en poste" valeur={nf.format(pointage.donnees?.enPoste ?? 0)} />
-        <Chiffre libelle="Personnes dans les bottins importés" valeur={nf.format(pointage.donnees?.lignes ?? 0)} />
-        <Chiffre libelle="Retrouvés dans le bottin (probables)" valeur={nf.format(probables)} />
+        <Chiffre icone={<GraduationCap />} libelle="Volontaires encore payés par la bourse" valeur={nf.format(enPoste("VOLONTAIRE"))} detail={`${nf.format(parListe("VOLONTAIRE").length)} retrouvé(s) dans le bottin`} />
+        <Chiffre icone={<Users />} ton="jaune" libelle="Communautaires encore payés par la bourse" valeur={nf.format(enPoste("COMMUNAUTAIRE"))} detail={`${nf.format(parListe("COMMUNAUTAIRE").length)} retrouvé(s) dans le bottin`} />
+        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Personnes dans les bottins importés" valeur={nf.format(pointage.donnees?.lignes ?? 0)} detail={mois.donnees?.length ? `${mois.donnees.length} mois importé(s)` : "Aucun bottin importé"} />
       </div>
 
-      <Carte titre="1. Importer le bottin du mois">
+      <Carte titre="1. Déposer le fichier de la Solde">
         <p className="-mt-2 mb-4 text-[12px] text-zinc-500">
-          Le PDF de la Solde <strong>« Liste des agents pris en charge »</strong> (les agents payés pour la première fois) se dépose tel quel : le système lit nom, prénom, matricule, date de naissance,
-          texte, indice et net à payer. Un fichier Excel convient aussi, avec au moins le nom (ou « Noms et prénoms ») et le matricule ou la date de naissance. Plusieurs fichiers peuvent compléter le même mois.
+          Le PDF <strong>« Liste des agents pris en charge »</strong> se dépose tel quel. Un Excel convient aussi (nom, et matricule ou date de naissance). Plusieurs fichiers peuvent compléter le même mois.
         </p>
         <div className="mb-4 max-w-xs">
           <Champ libelle="Mois du premier salaire (mois payé par ce bottin)" aide="La bourse s’arrête à la fin du mois précédent. Pour le PDF de la Solde, le système lit sa date d’édition et vous prévient si elle ne correspond pas.">
@@ -172,6 +204,27 @@ export default function PointageBottin() {
                 </div>
               </Alerte>
             )}
+            {rapport.retrouves && (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {LISTES.map((l) => {
+                  const r = rapport.retrouves?.[l.valeur] ?? { probables: 0, aRegarder: 0 };
+                  const Icone = l.icone;
+                  return (
+                    <div key={l.valeur} className="flex items-center gap-3 rounded-xl bg-white p-3 shadow-doux">
+                      <Icone className={cx("size-5 shrink-0", l.valeur === "COMMUNAUTAIRE" ? "text-or-700" : "text-marque-700")} />
+                      <div>
+                        <div className="text-[13px]">
+                          <strong className="text-base tabular-nums">{nf.format(r.probables + r.aRegarder)}</strong> {l.pluriel.toLowerCase()} encore payé(s) par la bourse
+                        </div>
+                        <div className="text-[11px] text-zinc-500">
+                          {nf.format(r.probables)} probable(s) · {nf.format(r.aRegarder)} à regarder
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
             {!!rapport.ignorees.length && <div className="text-[12px] text-zinc-500">Lignes ignorées (titres, totaux) : {rapport.ignorees.join(" · ")}</div>}
             <Bouton variante="principal" disabled={!fichier || envoi} onClick={() => fichier && importer(fichier, false)}>
               <Download /> Enregistrer ce bottin
@@ -199,9 +252,42 @@ export default function PointageBottin() {
         )}
       </Carte>
 
-      <Carte
-        titre="2. Volontaires encore payés retrouvés dans le bottin"
-        actions={
+      <Carte titre="2. Personnes retrouvées dans le bottin">
+        <div className="-mt-1 mb-4 grid gap-3 sm:grid-cols-2" role="tablist">
+          {LISTES.map((l) => {
+            const n = parListe(l.valeur);
+            const actif = population === l.valeur;
+            const Icone = l.icone;
+            return (
+              <button
+                key={l.valeur}
+                type="button"
+                role="tab"
+                aria-selected={actif}
+                onClick={() => {
+                  setPopulation(l.valeur);
+                  setCoches(new Set());
+                }}
+                className={cx(
+                  "flex items-center gap-3 rounded-2xl border-2 p-4 text-left transition-all",
+                  actif ? "border-marque-500 bg-marque-50/60 shadow-doux" : "border-zinc-100 bg-white hover:border-marque-200",
+                )}
+              >
+                <span className={cx("flex size-11 shrink-0 items-center justify-center rounded-full [&_svg]:size-5", l.valeur === "COMMUNAUTAIRE" ? "bg-or-50 text-or-700" : "bg-marque-100 text-marque-700")}>
+                  <Icone />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-semibold text-encre">{l.pluriel}</span>
+                  <span className="block text-[12px] text-zinc-500">
+                    {nf.format(n.length)} retrouvé(s) · {nf.format(n.filter((r) => r.certitude === "PROBABLE").length)} probable(s)
+                  </span>
+                </span>
+                <span className={cx("rounded-full px-3 py-1 text-lg font-semibold tabular-nums", actif ? "bg-marque-600 text-white" : "bg-zinc-100 text-zinc-600")}>{nf.format(n.length)}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <Segments
             valeur={filtre}
             changer={(v) => {
@@ -211,19 +297,23 @@ export default function PointageBottin() {
             options={[
               { valeur: "PROBABLE", libelle: `Probables (${probables})` },
               { valeur: "POSSIBLE", libelle: `À regarder (${resultats.length - probables})` },
-              { valeur: "TOUS", libelle: "Tous" },
+              { valeur: "TOUS", libelle: `Tous (${resultats.length})` },
             ]}
           />
-        }
-      >
-        <p className="-mt-2 mb-4 text-[12px] text-zinc-500">
-          « Probable » : même nom, et même date de naissance ou même département. « À regarder » : nom proche seulement (homonyme possible). Le mois indiqué est le premier où la personne apparaît dans un bottin : c’est son
-          premier salaire, sa bourse s’arrête au mois précédent. Cochez puis « Sortir du registre » : motif « Recruté à la Fonction Publique », et sa fiche du personnel reçoit son matricule et devient fonctionnaire ou contractuel, comme choisi dans la colonne « Devient » (proposé d’après l’âge et les limites des Paramètres).
-        </p>
+          <span className="text-[12px] text-zinc-500">
+            <Badge ton="vert">probable</Badge> même nom + même date ou même département · <Badge ton="jaune">à regarder</Badge> nom proche seulement
+          </span>
+        </div>
         {pointage.chargement && !pointage.donnees ? (
           <Chargement />
         ) : !visibles.length ? (
-          <Vide>{mois.donnees?.length ? "Aucun volontaire en poste n’est retrouvé dans les bottins importés." : "Importez d’abord un bottin."}</Vide>
+          <Vide>
+            {!mois.donnees?.length
+              ? "Déposez d’abord un fichier de la Solde (étape 1)."
+              : resultats.length
+                ? "Aucune personne dans ce filtre : regardez « À regarder » ou « Tous »."
+                : `Aucun ${liste.seul} encore payé par la bourse n’est retrouvé dans les bottins importés.`}
+          </Vide>
         ) : (
           <>
             <Tableau>
@@ -237,8 +327,8 @@ export default function PointageBottin() {
                       onChange={(e) => setCoches(new Set(e.target.checked ? visibles.map((r) => r.volontaire.id) : []))}
                     />
                   </th>
-                  <th>Volontaire (registre)</th>
-                  <th>Dans le bottin</th>
+                  <th>{liste.pluriel.slice(0, -1)} (notre registre)</th>
+                  <th>Dans le fichier de la Solde</th>
                   <th>Premier salaire</th>
                   <th>Devient</th>
                   <th />
@@ -261,10 +351,7 @@ export default function PointageBottin() {
                       />
                     </td>
                     <td>
-                      <div className="font-medium">
-                        {r.volontaire.nomComplet}
-                        {r.volontaire.population === "COMMUNAUTAIRE" && <span className="ml-1.5 text-[11px] font-normal text-or-700">communautaire</span>}
-                      </div>
+                      <div className="font-medium">{r.volontaire.nomComplet}</div>
                       <div className="text-[11px] text-zinc-500">
                         {dateFr(r.volontaire.dateNaissance)} · {r.volontaire.departement ?? "—"}
                         {r.volontaire.etablissement && ` · ${r.volontaire.etablissement}`}
@@ -285,7 +372,10 @@ export default function PointageBottin() {
                         {r.autres > 0 && ` · ${r.autres} autre(s) homonyme(s) dans le bottin`}
                       </div>
                     </td>
-                    <td className="whitespace-nowrap">{moisFr(r.ligne.mois)}</td>
+                    <td className="whitespace-nowrap">
+                      {moisFr(r.ligne.mois)}
+                      <div className="text-[11px] text-zinc-500">bourse jusqu’au mois d’avant</div>
+                    </td>
                     <td className="min-w-48">
                       <select
                         aria-label="Statut dans la base du personnel"
@@ -322,15 +412,15 @@ export default function PointageBottin() {
                     const contractuels = choix.filter((c) => c.statut === "CONTRACTUEL").length;
                     if (
                       !(await demander(
-                        `Sortir ${choix.length} volontaire(s) du registre, à la date de leur premier salaire ? Leur bourse s’arrête là. Dans la base du personnel, ${choix.length - contractuels} deviendront fonctionnaires et ${contractuels} contractuels.`,
-                        "Sortir du registre",
+                        `${choix.length} ${liste.seul}(s) : ${choix.length - contractuels} deviennent fonctionnaires et ${contractuels} contractuels, avec leur matricule. Ils sortent du registre et leur bourse s’arrête au mois précédant leur premier salaire. Confirmer ?`,
+                        "Passer en fonctionnaire",
                       ))
                     )
                       return;
                     setErreur(null);
                     try {
                       const res = await api.post<{ sortis: number; erreurs: string[] }>("/enrolement/bottin/sortie", { choix });
-                      setMessage(`${res.sortis} volontaire(s) sorti(s) du registre.${res.erreurs.length ? ` Problèmes : ${res.erreurs.join(" · ")}` : ""}`);
+                      setMessage(`${res.sortis} ${liste.seul}(s) passé(s) en fonctionnaire ou contractuel et sorti(s) du registre.${res.erreurs.length ? ` Problèmes : ${res.erreurs.join(" · ")}` : ""}`);
                       setCoches(new Set());
                       pointage.recharger();
                     } catch (e) {
@@ -338,7 +428,7 @@ export default function PointageBottin() {
                     }
                   }}
                 >
-                  <LogOut /> Sortir du registre ({coches.size})
+                  <BadgeCheck /> Passer en fonctionnaire ({coches.size})
                 </Bouton>
                 <span className="text-[12px] text-zinc-500">
                   Ensuite, préparez la bourse du mois (
@@ -349,7 +439,7 @@ export default function PointageBottin() {
                 </span>
               </div>
             ) : (
-              <p className="mt-4 text-[12px] text-zinc-500">La sortie du registre est faite par le chef de service, le directeur ou le DG.</p>
+              <p className="mt-4 text-[12px] text-zinc-500">Le passage en fonctionnaire est fait par le chef de service, le directeur, le DG ou le profil « Pointage du bottin ».</p>
             )}
           </>
         )}
@@ -366,7 +456,7 @@ export default function PointageBottin() {
               <li>
                 les <strong>{nf.format(retrait.n)} personne(s)</strong> lues dans le bottin de {moisFr(retrait.mois)} ({retrait.sources.join(", ")}) ;
               </li>
-              <li>elles ne seront plus proposées dans « Volontaires encore payés retrouvés dans le bottin ».</li>
+              <li>elles ne seront plus proposées dans « Personnes retrouvées dans le bottin ».</li>
             </ul>
             <p>Ce qui ne change pas :</p>
             <ul className="list-disc space-y-1 pl-5">
