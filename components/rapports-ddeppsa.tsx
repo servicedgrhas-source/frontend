@@ -425,8 +425,26 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
     donneesRef.current = d.donnees;
   }, [d.donnees]);
   const relecture = useRef(0);
-  /** Relit le rapport sur le serveur et l'affiche (seule la dernière relecture lancée compte). */
-  const rafraichir = async () => {
+  /**
+   * Relit le rapport sur le serveur et l'affiche (seule la dernière relecture complète lancée compte).
+   * Avec des lignes (une action sur quelques personnes) : seulement elles, remises à leur place ;
+   * relire tout le rapport (2 000 personnes) après chaque clic faisait attendre la carte (02/12/2026).
+   */
+  const rafraichir = async (ids?: number[]) => {
+    if (ids?.length && ids.length <= 300) {
+      try {
+        const x = await api.get<{ rapport: Rapport; lignes: Ligne[] }>(`${API}/${id}?lignes=${ids.join(",")}`);
+        const courant = donneesRef.current;
+        if (!courant) return;
+        const nouvelles = new Map(x.lignes.map((l) => [l.id, l]));
+        const y = { rapport: x.rapport, lignes: courant.lignes.map((l) => nouvelles.get(l.id) ?? l) };
+        donneesRef.current = y;
+        d.setDonnees(y);
+      } catch {
+        d.recharger();
+      }
+      return;
+    }
     const n = ++relecture.current;
     try {
       const x = await api.get<{ rapport: Rapport; lignes: Ligne[] }>(`${API}/${id}`);
@@ -450,7 +468,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
       donneesRef.current = x;
       d.setDonnees(x);
     }
-    await rafraichir();
+    await rafraichir(ids);
   };
   /** Après une fenêtre (corriger, garder, proposer l'ajout) : la carte suit, marquée « Traitement… » le temps de relire. */
   const suivre = (ligneId: number, patch: (l: Ligne) => Partial<Ligne>) => {

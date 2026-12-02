@@ -55,44 +55,64 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
   const [progres, setProgres] = useState<{ fait: number; total: number; decision: "VALIDER" | "REJETER" } | null>(null);
   /** Décidées pendant cette visite : elles quittent la liste tout de suite, sans attendre la relecture. */
   const [faites, setFaites] = useState<Set<number>>(new Set());
+  /** Rubriques retirées avant de valider (par modification) : le reste est enregistré sans elles. */
+  const [retires, setRetires] = useState<Record<number, string[]>>({});
+  /** Validations refusées : le message et la rubrique en cause (ex. matricule déjà sur une autre fiche). */
+  const [bloquees, setBloquees] = useState<Record<number, { message: string; champs: string[] }>>({});
   const controleur = peutControlerAjout(profil.role) || profil.role === "DG";
   const lignes = (r.donnees?.lignes ?? []).filter((l) => !faites.has(l.id));
   // Celles faites mais encore dans les données lues (la relecture ne les ramène plus : total déjà juste)
   const restantes = Math.max(0, (r.donnees?.total ?? 0) - ((r.donnees?.lignes.length ?? 0) - lignes.length));
 
-  const decider = async (ids: number[], decision: "VALIDER" | "REJETER", note?: string) => {
+  const decider = async (ids: number[], decision: "VALIDER" | "REJETER", note?: string, sansEnPlus?: Record<number, string[]>) => {
     if (envoi) return;
     setErreur(null);
     setMessage(null);
     setRejet(null);
     setEnvoi(true);
     setProgres({ fait: 0, total: ids.length, decision });
-    const s = { controlees: 0, restaurees: 0, gardees: 0, appliquees: 0 };
+    const s = { controlees: 0, restaurees: 0, gardees: 0, appliquees: 0, retirees: 0 };
     const erreurs: string[] = [];
+    const nouvellesBloquees: Record<number, { message: string; champs: string[] }> = {};
     // Par paquets de 25 : la progression se voit, et les fiches faites quittent la liste au fur et à mesure
     for (let i = 0; i < ids.length; i += 25) {
       const lot = ids.slice(i, i + 25);
+      // Rubriques retirées des lignes de ce paquet (seulement à la validation)
+      const retirer =
+        decision === "VALIDER"
+          ? Object.fromEntries(lot.map((id) => [id, [...new Set([...(retires[id] ?? []), ...(sansEnPlus?.[id] ?? [])])]]).filter(([, c]) => (c as string[]).length))
+          : undefined;
       try {
-        const x = await api.post<{ controlees: number; restaurees: number; gardees: number; appliquees: number; erreurs: { id: number; message: string }[] }>("/recensement/modifications/controle", {
-          ids: lot,
-          decision,
-          note,
-        });
+        const x = await api.post<{ controlees: number; restaurees: number; gardees: number; appliquees: number; retirees?: number; erreurs: { id: number; message: string; champs?: string[] }[] }>(
+          "/recensement/modifications/controle",
+          { ids: lot, decision, note, ...(retirer && Object.keys(retirer).length ? { retirer } : {}) },
+        );
         s.controlees += x.controlees;
         s.restaurees += x.restaurees;
         s.gardees += x.gardees;
         s.appliquees += x.appliquees;
+        s.retirees += x.retirees ?? 0;
         const refusees = new Set((x.erreurs ?? []).map((e) => e.id));
-        erreurs.push(...(x.erreurs ?? []).map((e) => e.message));
+        for (const e of x.erreurs ?? []) {
+          if (e.champs?.length) nouvellesBloquees[e.id] = { message: e.message, champs: e.champs };
+          else erreurs.push(e.message);
+        }
         setFaites((f) => new Set([...f, ...lot.filter((id) => !refusees.has(id))]));
       } catch (e) {
         erreurs.push((e as Error).message);
       }
       setProgres({ fait: Math.min(i + 25, ids.length), total: ids.length, decision });
     }
+    // Les lignes décidées quittent les blocages ; celles refusées pour une rubrique précise y entrent
+    setBloquees((b) => {
+      const n = { ...b };
+      for (const id of ids) delete n[id];
+      return { ...n, ...nouvellesBloquees };
+    });
+    const nBloquees = Object.keys(nouvellesBloquees).length;
     setMessage(
       decision === "VALIDER"
-        ? `${s.controlees} modification(s) validée(s)${s.appliquees ? ` ; ${s.appliquees} rubrique(s) proposée(s) appliquée(s) aux fiches` : ""}${s.gardees ? ` ; ${s.gardees} laissée(s) car la fiche a changé depuis la proposition` : ""}.`
+        ? `${s.controlees} modification(s) validée(s)${s.appliquees ? ` ; ${s.appliquees} rubrique(s) proposée(s) appliquée(s) aux fiches` : ""}${s.retirees ? ` ; ${s.retirees} rubrique(s) retirée(s), non enregistrée(s)` : ""}${s.gardees ? ` ; ${s.gardees} laissée(s) car la fiche a changé depuis la proposition` : ""}.${nBloquees ? ` ${nBloquees} bloquée(s) par une seule rubrique : voir en rouge dans la liste, « Valider sans… » enregistre le reste.` : ""}`
         : `${s.controlees} modification(s) rejetée(s) : ${s.restaurees} rubrique(s) remise(s) à leur ancienne valeur${s.gardees ? `, ${s.gardees} laissée(s) car modifiée(s) de nouveau depuis` : ""}.`,
     );
     if (erreurs.length) setErreur(`${erreurs.length} non ${decision === "VALIDER" ? "validée(s)" : "rejetée(s)"}, à revoir (elles restent dans la liste) : ${erreurs.join(" ; ")}`);
@@ -115,7 +135,8 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
     <Carte titre={`Fiches modifiées au recensement : contrôle${r.donnees ? ` (${restantes})` : ""}`}>
       <p className="-mt-2 mb-4 text-[13px] leading-relaxed text-zinc-600">
         Une fiche complétée ou corrigée depuis cette page passe au contrôle, comme un agent ajouté. Pour chaque rubrique changée : l’ancienne valeur (barrée) et la nouvelle. Les{" "}
-        <strong>propositions</strong> (venues des rapports de fin d’année des DDEPPSA) ne sont pas encore dans la fiche : « Valider » les applique, « Rejeter » ne change rien.{" "}
+        <strong>propositions</strong> (venues des rapports de fin d’année des DDEPPSA) ne sont pas encore dans la fiche : « Valider » les applique, « Rejeter » ne change rien. Une rubrique fausse ?{" "}
+        « Retirer » la laisse de côté et « Valider » enregistre le reste.{" "}
         {controleur
           ? "Validez ce qui est juste ; rejetez le reste (la fiche reprend alors ses anciennes valeurs). Cochez plusieurs lignes pour décider d’un coup."
           : "Le bureau du contrôle les valide ou les rejette."}
@@ -190,27 +211,79 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
                       {m.source ? ` — ${m.source}` : ""}. Valider l’applique ; rejeter ne change rien.
                     </div>
                   )}
+                  {bloquees[m.id] && controleur && (
+                    <div className="mt-2 rounded-xl bg-rouge-50 px-3 py-2 text-[12px] text-rouge-700 ring-1 ring-rouge-100">
+                      <p>
+                        <strong>Pas validée :</strong> {bloquees[m.id].message.replace(`${m.nomComplet} : `, "")}
+                      </p>
+                      <p className="mt-1 text-rouge-700">
+                        En cause : <strong>{bloquees[m.id].champs.map((c) => m.champs.find((x) => x.code === c)?.libelle ?? c).join(", ")}</strong>. Le reste de la proposition peut être enregistré sans {bloquees[m.id].champs.length > 1 ? "ces rubriques" : "cette rubrique"}.
+                      </p>
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Bouton
+                          variante="principal"
+                          disabled={envoi}
+                          onClick={() => {
+                            setRetires((r) => ({ ...r, [m.id]: [...new Set([...(r[m.id] ?? []), ...bloquees[m.id].champs])] }));
+                            void decider([m.id], "VALIDER", undefined, { [m.id]: bloquees[m.id].champs });
+                          }}
+                        >
+                          <Check /> Valider sans {bloquees[m.id].champs.map((c) => (m.champs.find((x) => x.code === c)?.libelle ?? c).toLowerCase()).join(" ni ")}
+                        </Bouton>
+                        <Link href={`/personnel/agents/${m.agentId}`} className="self-center text-[12px] font-medium text-rouge-700 hover:underline">
+                          Ouvrir la fiche
+                        </Link>
+                      </div>
+                    </div>
+                  )}
                   <table className="mt-1.5 w-full text-[12px]">
                     <tbody>
-                      {m.champs.map((x) => (
-                        <tr key={x.code} className="align-top">
-                          <td className="w-56 py-0.5 pr-3 text-zinc-500">
-                            {x.libelle} <span className={`ml-1 rounded px-1 text-[10px] font-medium ${nature(x) === "ajouté" ? "bg-marque-100 text-marque-800" : nature(x) === "effacé" ? "bg-rouge-100 text-rouge-700" : "bg-or-100 text-or-800"}`}>{nature(x)}</span>
-                          </td>
-                          <td className="py-0.5 pr-2 text-rouge-600 line-through decoration-rouge-300">{x.avant || <span className="text-zinc-400 no-underline">(vide)</span>}</td>
-                          <td className="w-5 py-0.5 text-zinc-300">
-                            <ArrowRight className="size-3.5" />
-                          </td>
-                          <td className="py-0.5 font-medium text-marque-700">{x.apres || <span className="text-zinc-400">(effacé)</span>}</td>
-                        </tr>
-                      ))}
+                      {m.champs.map((x) => {
+                        const retire = (retires[m.id] ?? []).includes(x.code);
+                        const enCause = bloquees[m.id]?.champs.includes(x.code);
+                        return (
+                          <tr key={x.code} className={`align-top ${retire ? "opacity-50" : ""} ${enCause && !retire ? "bg-rouge-50" : ""}`}>
+                            <td className="w-56 py-0.5 pr-3 text-zinc-500">
+                              {x.libelle} <span className={`ml-1 rounded px-1 text-[10px] font-medium ${nature(x) === "ajouté" ? "bg-marque-100 text-marque-800" : nature(x) === "effacé" ? "bg-rouge-100 text-rouge-700" : "bg-or-100 text-or-800"}`}>{nature(x)}</span>
+                            </td>
+                            <td className="py-0.5 pr-2 text-rouge-600 line-through decoration-rouge-300">{x.avant || <span className="text-zinc-400 no-underline">(vide)</span>}</td>
+                            <td className="w-5 py-0.5 text-zinc-300">
+                              <ArrowRight className="size-3.5" />
+                            </td>
+                            <td className={`py-0.5 font-medium ${retire ? "text-zinc-500 line-through" : "text-marque-700"}`}>
+                              {x.apres || <span className="text-zinc-400">(effacé)</span>}
+                              {retire && <span className="ml-2 text-[11px] font-normal text-zinc-500 no-underline">retiré : ne sera pas enregistré</span>}
+                            </td>
+                            {controleur && m.champs.length > 1 && (
+                              <td className="w-24 py-0.5 text-right">
+                                <button
+                                  type="button"
+                                  disabled={envoi}
+                                  title={retire ? "Remettre cette rubrique dans la validation" : "Valider le reste sans cette rubrique"}
+                                  className={`rounded-lg px-2 py-0.5 text-[11px] font-medium ${retire ? "text-marque-700 hover:bg-marque-50" : "text-zinc-500 hover:bg-zinc-100 hover:text-rouge-700"}`}
+                                  onClick={() =>
+                                    setRetires((r) => {
+                                      const c = new Set(r[m.id] ?? []);
+                                      if (retire) c.delete(x.code);
+                                      else c.add(x.code);
+                                      return { ...r, [m.id]: [...c] };
+                                    })
+                                  }
+                                >
+                                  {retire ? "Remettre" : "Retirer"}
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
                 {controleur && (
                   <div className="flex shrink-0 gap-1.5">
-                    <Bouton disabled={envoi} onClick={() => void decider([m.id], "VALIDER")}>
-                      <Check /> Valider
+                    <Bouton disabled={envoi || (retires[m.id]?.length ?? 0) >= m.champs.length} onClick={() => void decider([m.id], "VALIDER")}>
+                      <Check /> {retires[m.id]?.length ? `Valider le reste (${m.champs.length - retires[m.id].length})` : "Valider"}
                     </Bouton>
                     <Bouton variante="danger" disabled={envoi} onClick={() => setRejet([m.id])}>
                       <X /> Rejeter
