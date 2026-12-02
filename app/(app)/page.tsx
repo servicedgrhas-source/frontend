@@ -46,9 +46,12 @@ const CYCLES_ORDRE: [string, string, string][] = [
   ["SANS_CYCLE", "Sans cycle", "Sans cycle"],
 ];
 const TYPES_ORDRE: [string, string, string][] = [
-  ["INSPECTIONS", "Inspections", "Inspections"],
+  ["INSPECTIONS", "Inspections", "Inspect."],
   ["DDEPPSA", "Directions départementales (DDEPPSA)", "DDEPPSA"],
-  ["DIRECTIONS", "Directions centrales et générales, cabinet, organismes", "Directions"],
+  ["CABINET", "Cabinet", "Cabinet"],
+  ["DIRECTIONS_GENERALES", "Directions générales", "Dir. gén."],
+  ["DIRECTIONS_CENTRALES", "Directions centrales", "Dir. centr."],
+  ["AUTRES", "Ministère, inspection générale, organismes sous tutelle", "Autres"],
   ["SERVICES", "Services", "Services"],
   ["BUREAUX", "Bureaux", "Bureaux"],
 ];
@@ -113,7 +116,7 @@ function TableauDeBordDgrhas() {
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
   // Les structures sans les écoles (DG, 01/12/2026 : les écoles ont leur carte, celle-ci compte les administrations)
-  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" }));
+  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" })).filter((x) => x.n || x.cle !== "AUTRES");
   const totalStructures = types.reduce((n, x) => n + x.n, 0);
   const part = (n: number, total: number) => `${pc.format(total ? (100 * n) / total : 0)} %`;
 
@@ -179,7 +182,7 @@ function TableauDeBordDgrhas() {
         icone={<Network className="size-7" />}
         libelle="Structures administratives (hors écoles)"
         nombre={totalStructures}
-        detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? x.court : x.court.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")}
+        detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? x.court : x.cle === "AUTRES" ? "autres" : x.libelle.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")}
       />
       <Repartition titre="Les structures administratives, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
 
