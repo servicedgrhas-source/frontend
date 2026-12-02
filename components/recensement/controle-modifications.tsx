@@ -44,7 +44,7 @@ const quand = (d: string) => new Date(d).toLocaleString("fr-FR", { day: "2-digit
 export function ControleModifications({ campagne }: { campagne?: number } = {}) {
   const { profil } = useSession();
   // Un seul recensement (page « Contrôle des données » de ce recensement), sinon tous
-  const r = useApi<{ total: number; lignes: Modification[] }>(`/recensement/modifications${campagne ? `?campagne=${campagne}` : ""}`);
+  const r = useApi<{ total: number; enRetrait?: number; lignes: Modification[] }>(`/recensement/modifications${campagne ? `?campagne=${campagne}` : ""}`);
   const [choisies, setChoisies] = useState<Set<number>>(new Set());
   const [rejet, setRejet] = useState<number[] | null>(null);
   const [motif, setMotif] = useState("");
@@ -221,6 +221,15 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
             ))}
           </ul>
         </>
+      )}
+      {!!r.donnees?.enRetrait && (
+        <p className="mt-3 text-[12px] text-zinc-500">
+          {r.donnees.enRetrait} autre(s) proposition(s) portent sur des fiches de la{" "}
+          <Link href="/personnel/retraits" className="font-medium text-marque-700 hover:underline">
+            base des retraits
+          </Link>{" "}
+          : elles viennent ici quand le DG réintègre la fiche.
+        </p>
       )}
       {rejet && (
         <Modale titre={`Rejeter ${rejet.length} modification(s)`} ouverte fermer={() => setRejet(null)}>

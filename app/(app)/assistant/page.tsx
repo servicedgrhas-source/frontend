@@ -4,13 +4,13 @@ import { ArrowLeftRight, ArrowRight, ArrowUp, CalendarClock, ClipboardCheck, Han
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { VueReponse, type Calcul, type Catalogue, type Reponse } from "@/components/assistant/reponse";
-import { PhotoSira, SIRA, SIRA_EN_ENTIER, useEtatAssistant, type EtatAssistant } from "@/components/assistant/icone";
+import { PhotoSirhas, SIRHAS, SIRHAS_EN_ENTIER, useEtatAssistant, type EtatAssistant } from "@/components/assistant/icone";
 import { useSession } from "@/components/session";
 import { Alerte, Chargement, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 
 /*
- * SIRA, l'assistant (01/12/2026) : la page où l'on pose ses questions avec ses mots, ouverte par l'icône en
+ * SIRHAS, l'assistant (01/12/2026) : la page où l'on pose ses questions avec ses mots, ouverte par l'icône en
  * bas à droite. L'IA traduit la question en un calcul du catalogue, le système calcule. Les noms sont
  * retirés avant l'envoi ; ce qui part est montré. Même éteint, les questions toutes prêtes répondent
  * dans la conversation, sans l'IA. Rien n'est gardé sur l'appareil.
@@ -87,7 +87,7 @@ let prochain = 1;
 
 export default function Page() {
   const { profil } = useSession();
-  if (profil.role !== "DG" && profil.role !== "ADMIN") return <Alerte>SIRA est ouvert au DG pendant l’essai.</Alerte>;
+  if (profil.role !== "DG" && profil.role !== "ADMIN") return <Alerte>SIRHAS est ouvert au DG pendant l’essai.</Alerte>;
   return <Assistant compte={profil.id} prenom={profil.nom.split(" ")[0]} />;
 }
 
@@ -138,7 +138,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         r: {
           statut: "PAS_COMPRISE",
           envoye: null,
-          message: proches.length ? "SIRA est éteint : je réponds seulement aux questions toutes prêtes. Peut-être l’une de celles-ci ?" : "SIRA est éteint : je réponds seulement aux questions toutes prêtes.",
+          message: proches.length ? "SIRHAS est éteint : je réponds seulement aux questions toutes prêtes. Peut-être l’une de celles-ci ?" : "SIRHAS est éteint : je réponds seulement aux questions toutes prêtes.",
           proches: proches.map((q) => ({ texte: q.texte, calcul: q.calcul, valeurs: q.valeurs ?? {} })),
           lien: proches.length ? undefined : { href: QUESTIONS, libelle: "Voir toutes les questions" },
         },
@@ -194,10 +194,10 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
           <section className="relative rounded-[28px] bg-gradient-to-br from-nuit via-marque-700 to-marque-500 p-6 text-white shadow-doux sm:p-9">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="flex items-center gap-3.5">
-                <PhotoSira taille={60} />
+                <PhotoSirhas taille={60} />
                 <div>
-                  <div className="text-[20px] leading-tight font-bold tracking-wide">{SIRA}</div>
-                  <div className="text-[12px] text-white/75">{SIRA_EN_ENTIER}</div>
+                  <div className="text-[20px] leading-tight font-bold tracking-wide">{SIRHAS}</div>
+                  <div className="text-[12px] text-white/75">{SIRHAS_EN_ENTIER}</div>
                 </div>
               </div>
               <Interrupteur e={e} change={etat.setDonnees} surFonce />
@@ -241,10 +241,10 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         <>
           <header className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <PhotoSira taille={44} />
+              <PhotoSirhas taille={44} />
               <div>
-                <h1 className="text-[18px] leading-tight font-semibold" title={SIRA_EN_ENTIER}>
-                  {SIRA}
+                <h1 className="text-[18px] leading-tight font-semibold" title={SIRHAS_EN_ENTIER}>
+                  {SIRHAS}
                 </h1>
                 <div className="text-[12px] text-zinc-500">{e.prete ? `${e.envoyees} question(s) sur ${e.limite} envoyée(s) aujourd’hui` : "Questions toutes prêtes"}</div>
               </div>
@@ -259,7 +259,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
                 </div>
                 <div className="flex gap-3">
                   <div className="hidden sm:block">
-                    <PhotoSira taille={44} />
+                    <PhotoSirhas taille={44} />
                   </div>
                   <div className="min-w-0 flex-1 rounded-3xl bg-white p-5 shadow-doux sm:rounded-tl-md">
                     {x.erreur ? <Alerte>{x.erreur}</Alerte> : !x.r ? <Reflechit texte="Je lis votre question" /> : <UneReponse r={x.r} sujet={x.sujet} cat={cat.donnees!} choisir={choisir} repondre={repondre} />}
@@ -347,7 +347,7 @@ function ZoneSaisie({
               envoyer();
             }
           }}
-          placeholder="Votre question à SIRA…"
+          placeholder="Votre question…"
           aria-label="Votre question"
           className="field-sizing-content max-h-32 min-h-11 w-full min-w-0 flex-1 resize-none bg-transparent py-2.5 text-[15px] text-encre outline-none placeholder:text-zinc-400"
         />
@@ -480,7 +480,7 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
     if (
       !e.active &&
       !confirm(
-        "Allumer SIRA ?\n\nLes questions seront envoyées à un service étranger (Anthropic, aux États-Unis) pour être comprises. Les noms, matricules, téléphones et dates de naissance sont retirés avant l’envoi ; aucune fiche et aucun chiffre ne partent.\n\nIl sera ouvert au DG et aux administrateurs. Ce choix est noté au journal.",
+        "Allumer SIRHAS ?\n\nLes questions seront envoyées à un service étranger (Anthropic, aux États-Unis) pour être comprises. Les noms, matricules, téléphones et dates de naissance sont retirés avant l’envoi ; aucune fiche et aucun chiffre ne partent.\n\nIl sera ouvert au DG et aux administrateurs. Ce choix est noté au journal.",
       )
     )
       return;
@@ -505,8 +505,8 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
             type="button"
             role="switch"
             aria-checked={e.active}
-            aria-label={e.active ? "Éteindre SIRA" : "Allumer SIRA"}
-            title={e.active ? "Éteindre SIRA" : "Allumer SIRA"}
+            aria-label={e.active ? "Éteindre SIRHAS" : "Allumer SIRHAS"}
+            title={e.active ? "Éteindre SIRHAS" : "Allumer SIRHAS"}
             disabled={encours}
             onClick={() => void basculer()}
             className={cx("relative h-6 w-11 shrink-0 cursor-pointer rounded-full transition disabled:opacity-50", e.active ? "bg-or-400" : surFonce ? "bg-white/30" : "bg-zinc-300")}

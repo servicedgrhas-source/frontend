@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowLeft, Check, Download, FileSpreadsheet, Loader2, PenLine, RefreshCw, Search, Send, Trash2, Upload, UserPlus, UserX } from "lucide-react";
+import { ArrowLeft, Check, Download, FileSpreadsheet, Loader2, PenLine, RefreshCw, RotateCcw, Search, Send, Trash2, Upload, UserPlus, UserX } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { FicheVolontaire } from "@/components/enrolement/volontaires";
 import { SqueletteCartesRapprochement } from "@/components/squelette";
+import { MOTIFS_RETRAIT } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Champ, EnTete, Liste, Modale, Saisie, Tableau, useConfirmation, Vide, ZoneFichier } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
@@ -49,6 +50,8 @@ interface FicheBase {
   departement: string | null;
   statut: string;
   etat: string | null;
+  /** Dans la base des retraits : hors des effectifs (réintégrable par le DG). */
+  retrait?: { motif: string; le: string } | null;
   /** Les autres informations de la fiche (genre, téléphone…), lisibles. */
   infos?: Record<string, string>;
 }
@@ -157,6 +160,7 @@ const aProposer = (l: Ligne) =>
   l.base?.type === "PERSONNEL" &&
   !!l.agentId &&
   !probableNonConfirmee(l) &&
+  !l.base.retrait &&
   l.proposition?.etat !== "A_CONTROLER" &&
   (l.infosNouvelles.length > 0 || (proposables(l).length > 0 && l.proposition?.etat !== "VALIDEE"));
 
@@ -364,9 +368,13 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
   // Base du personnel : les onglets suivent la situation de la personne, pas la décision prise
   // (une personne confirmée ou déclarée absente reste visible là où on continue de la traiter)
   const [onglet, setOnglet] = useState<"" | "TROUVEES" | "A_CONFIRMER" | "ABSENTES">("");
+  const { profil } = useSession();
+  const dg = profil.role === "DG" || profil.role === "ADMIN";
   // Dans « Trouvées » : où en est la mise à jour de chaque fiche (filtres, rien n'est modifié)
-  const [avancement, setAvancement] = useState<"" | "A_FAIRE" | "ENVOYEES" | "A_JOUR">("");
-  const etapeDe = (l: Ligne): "A_FAIRE" | "ENVOYEES" | "A_JOUR" => {
+  const [avancement, setAvancement] = useState<"" | "A_FAIRE" | "ENVOYEES" | "A_JOUR" | "RETRAIT">("");
+  const etapeDe = (l: Ligne): "A_FAIRE" | "ENVOYEES" | "A_JOUR" | "RETRAIT" => {
+    // Dans la base des retraits (01/12/2026) : rien ne part au contrôle tant qu'elle n'est pas réintégrée
+    if (l.base?.retrait) return "RETRAIT";
     if (l.proposition?.etat === "A_CONTROLER" || l.placementEnAttente) return "ENVOYEES";
     const reste = l.miseAJour ?? [];
     // Il reste quelque chose de sûr à prendre (ou une proposition rejetée) ; ou des « à voir » jamais regardés
@@ -541,7 +549,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
         CONFIRMER: ["C’est bien la personne", (l) => !!l.base && !l.decision, "Confirmer la fiche trouvée pour"],
         METTRE_A_JOUR: [
           "Mettre à jour les fiches",
-          (l) => !!l.miseAJour?.some((x) => x.avis === "PRENDRE") && !enAttente(l),
+          (l) => !!l.miseAJour?.some((x) => x.avis === "PRENDRE") && !enAttente(l) && !l.base?.retrait,
           "Proposer au contrôle des modifications ce que l’état nominatif donne de sûr, lieu de service compris (les rubriques « à voir » se cochent sur chaque fiche) pour",
         ],
         PROPOSER_AJOUT: [
@@ -561,6 +569,33 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
     ANNULER: ["Annuler la décision", (l) => !!l.decision && !(l.decision === "AJOUTE" && l.agentId), "Annuler la décision (la ligne revient « à traiter ») pour"],
       };
   const [prendre, setPrendre] = useState(false);
+  // Présentes sur l'état alors que leur fiche est en retrait : le DG peut les réintégrer d'ici
+  const enRetrait = choisies.filter((l) => l.base?.retrait && l.agentId && !probableNonConfirmee(l));
+  const reintegrer = async () => {
+    if (
+      !(await demander(
+        `Réintégrer ${nf.format(enRetrait.length)} fiche(s) dans la base du personnel ? Elles comptent de nouveau dans les effectifs, et leurs propositions en attente arrivent au contrôle.`,
+        "Oui, réintégrer",
+      ))
+    )
+      return;
+    const ids = enRetrait.map((l) => l.id);
+    setErreur(null);
+    setSucces(null);
+    setLotEnCours("REINTEGRER");
+    traiter(ids, true);
+    setCochees(new Set());
+    try {
+      const x = await api.post<{ reintegres: number }>("/recensement/retraits/reintegrer", { ids: [...new Set(enRetrait.map((l) => l.agentId))] });
+      setSucces(`${nf.format(x.reintegres)} fiche(s) réintégrée(s) dans la base du personnel.`);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      await rafraichir();
+      traiter(ids, false);
+      setLotEnCours(null);
+    }
+  };
   const enLot = async (action: string, options?: Record<string, unknown>) => {
     const [, possible, question] = ACTIONS[action];
     const ids = choisies.filter(possible).map((l) => l.id);
@@ -804,6 +839,7 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
                 ["A_FAIRE", "À mettre à jour"],
                 ["ENVOYEES", "Envoyées au contrôle"],
                 ["A_JOUR", "À jour"],
+                ["RETRAIT", "En base des retraits"],
               ] as [typeof avancement, string][]
             ).map(([v, libelle]) => (
               <button
@@ -880,6 +916,11 @@ function DetailRapport({ id, personnel, retour }: { id: number; personnel: boole
               </Bouton>
             );
           })}
+          {personnel && dg && avancement === "RETRAIT" && (
+            <Bouton disabled={!enRetrait.length || !!lotEnCours} chargement={lotEnCours === "REINTEGRER"} onClick={() => void reintegrer()} title="Remettre ces fiches dans la base du personnel : elles comptent de nouveau dans les effectifs">
+              <RotateCcw /> Réintégrer {enRetrait.length ? `(${nf.format(enRetrait.length)})` : ""}
+            </Bouton>
+          )}
         </div>
       )}
 
@@ -1015,6 +1056,7 @@ function CarteLigne({
 }) {
   const [libelle, ton] = RESULTATS[l.resultat];
   const f = l.base;
+  const enAttenteRetrait = !!f?.retrait && (l.proposition?.etat === "A_CONTROLER" || !!l.placementEnAttente);
   const partie = [SECTEURS[l.secteur ?? ""], RUBRIQUES[l.rubrique ?? ""], CYCLES[l.cycle ?? ""]].filter(Boolean).join(" · ");
   const champs = (x: { nom: string; lieu: string | null; naissance: string; matricule: string | null; priseService: string | null; departement: string | null; statut: string | null }) => (
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[12px]">
@@ -1048,6 +1090,7 @@ function CarteLigne({
         {partie && <span>{partie}</span>}
         <Badge ton={ton}>{libelle}</Badge>
         {l.methode && <span>{METHODES[l.methode] ?? l.methode}</span>}
+        {f?.retrait && <Badge ton="rouge">En base des retraits</Badge>}
         {l.decision && (
           <Badge ton="vert">
             <Check className="size-3" /> {DECISIONS[l.decision]}
@@ -1122,12 +1165,18 @@ function CarteLigne({
           ))}
         </ul>
       )}
-      {personnel && l.placementEnAttente && (
+      {f?.retrait && (
+        <div className="mt-3 rounded-2xl bg-rouge-50 px-4 py-2.5 text-[12px] text-rouge-800 ring-1 ring-rouge-100">
+          Fiche dans la base des retraits depuis le {dateFr(f.retrait.le)} ({MOTIFS_RETRAIT[f.retrait.motif] ?? "motif non précisé"}) : elle ne compte pas dans les effectifs. Pour la mettre à jour, le DG doit
+          d’abord la réintégrer{enAttenteRetrait ? " ; la proposition déjà faite arrivera alors au contrôle" : ""}.
+        </div>
+      )}
+      {personnel && l.placementEnAttente && !f?.retrait && (
         <div className="mt-3 rounded-2xl bg-marque-50 px-4 py-2.5 text-[12px] text-marque-800 ring-1 ring-marque-200">
           Placement dans la structure proposé : en attente du contrôle des modifications.
         </div>
       )}
-      {personnel && f?.type === "PERSONNEL" && !!l.miseAJour?.length && (
+      {personnel && f?.type === "PERSONNEL" && !f.retrait && !!l.miseAJour?.length && (
         <MiseAJourFiche l={l} enCours={enCours} attente={l.proposition?.etat === "A_CONTROLER"} lancer={mettreAJour} />
       )}
       {!personnel && l.applique && (
@@ -1141,7 +1190,9 @@ function CarteLigne({
           {l.proposition && (
             <div className="mt-1">
               {l.proposition.etat === "A_CONTROLER"
-                ? "Proposée à la base du personnel : en attente du contrôle des modifications."
+                ? enAttenteRetrait
+                  ? "Proposée à la base du personnel : attend que la fiche soit réintégrée."
+                  : "Proposée à la base du personnel : en attente du contrôle des modifications."
                 : l.proposition.etat === "VALIDEE"
                   ? `Proposée à la base du personnel : validée${l.proposition.controlePar ? ` par ${l.proposition.controlePar}` : ""}, la fiche est à jour.`
                   : `Proposée à la base du personnel : rejetée${l.proposition.controlePar ? ` par ${l.proposition.controlePar}` : ""}${l.proposition.note ? ` (« ${l.proposition.note} »)` : ""}.`}
@@ -1155,7 +1206,7 @@ function CarteLigne({
           {probableNonConfirmee(l) ? " Confirmez d’abord que c’est la bonne personne, puis « Proposer à la base »." : " « Proposer à la base » les envoie au contrôle des modifications."}
         </div>
       )}
-      {l.proposition && (personnel || !l.applique) && (
+      {l.proposition && (personnel || !l.applique) && !enAttenteRetrait && (
         <div className={`mt-3 rounded-2xl px-4 py-2.5 text-[12px] ring-1 ${l.proposition.etat === "REJETEE" ? "bg-rouge-50 text-rouge-800 ring-rouge-100" : "bg-marque-50 text-marque-800 ring-marque-200"}`}>
           {l.proposition.etat === "A_CONTROLER"
             ? "Proposée à la base du personnel : en attente du contrôle des modifications."

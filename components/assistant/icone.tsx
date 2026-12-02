@@ -18,11 +18,11 @@ export interface EtatAssistant {
 }
 
 /** Le nom de l'assistant, et ce qu'il veut dire (01/12/2026). */
-export const SIRA = "SIRA";
-export const SIRA_EN_ENTIER = "Système Intelligent de Ressources Administratives";
+export const SIRHAS = "SIRHAS";
+export const SIRHAS_EN_ENTIER = "Système Intelligent des Ressources Humaines et de l’Administration Scolaire";
 
-/** La photo de profil de SIRA : les armoiries. */
-export function PhotoSira({ taille = 40, className }: { taille?: number; className?: string }) {
+/** La photo de profil de SIRHAS : les armoiries. */
+export function PhotoSirhas({ taille = 40, className }: { taille?: number; className?: string }) {
   return (
     <span className={cx("flex shrink-0 items-center justify-center overflow-hidden rounded-full bg-white shadow-doux ring-1 ring-zinc-200", className)} style={{ width: taille, height: taille }}>
       <Image src="/armoiries-transparent.png" alt="" width={taille * 2} height={taille * 2} className="size-[78%] object-contain" />
@@ -43,7 +43,7 @@ export function IconeAssistant({ chemin }: { chemin: string }) {
   const { donnees: e } = useEtatAssistant();
   // Éteint : le DG la voit (pour l'allumer), et le compte créé par le système au tout début
   if (chemin === "/assistant" || !e || (!e.active && !e.visibleEteint)) return null;
-  const titre = e.prete ? "Poser une question à SIRA" : "SIRA (éteint)";
+  const titre = e.prete ? "Poser une question à SIRHAS" : "SIRHAS (éteint)";
   return (
     <Link
       href="/assistant"
@@ -55,7 +55,7 @@ export function IconeAssistant({ chemin }: { chemin: string }) {
         e.prete ? "bg-marque-600" : "bg-zinc-400",
       )}
     >
-      <PhotoSira taille={50} className={e.prete ? undefined : "grayscale"} />
+      <PhotoSirhas taille={50} className={e.prete ? undefined : "grayscale"} />
     </Link>
   );
 }
