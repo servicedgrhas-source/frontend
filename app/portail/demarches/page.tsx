@@ -1,27 +1,11 @@
 "use client";
 
-import { ArrowRight, ArrowRightLeft, BadgeCheck, CalendarClock, CalendarDays, Coins, FilePen, FileText, HeartHandshake, History, LogOut, MapPinned, ScrollText, Search, Shuffle, Stamp, TrendingUp, Wallet, X } from "lucide-react";
+import { ArrowRight, FileText, Search, Shuffle, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { ICONE_FAMILLE as ICONE } from "@/components/portail";
 import { FAMILLES, type DefinitionPrestation } from "@/lib/prestations";
 import { appelPublic, type ReferencesPortail } from "@/lib/portail";
-
-const ICONE = {
-  AFFECTATION: MapPinned,
-  NOMINATION: BadgeCheck,
-  CERTIFICAT: Stamp,
-  ATTESTATION: ScrollText,
-  AUTORISATION: CalendarClock,
-  CONGE: CalendarDays,
-  CESSATION: LogOut,
-  POSITION: ArrowRightLeft,
-  CARRIERE: TrendingUp,
-  SOLDE: Wallet,
-  PRIME: Coins,
-  RAPPEL: History,
-  SOCIAL: HeartHandshake,
-  RECTIFICATIF: FilePen,
-};
 
 /** Sans accents ni majuscules : « Congé » se trouve en tapant « conge ». */
 const simple = (t: string) =>
@@ -40,8 +24,17 @@ export default function Demarches() {
   const [erreur, setErreur] = useState<string | null>(null);
   const [q, setQ] = useState("");
   useEffect(() => {
+    // Recherche lancée depuis l'accueil du site (?q=congé)
+    const depart = new URLSearchParams(window.location.search).get("q");
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (depart) setQ(depart);
     appelPublic<DefinitionPrestation[]>("/prestations/catalogue")
-      .then(setCatalogue)
+      .then((c) => {
+        setCatalogue(c);
+        // Famille choisie sur l'accueil (#CONGE) : on y descend une fois la liste affichée
+        const ancre = window.location.hash.slice(1);
+        if (ancre) requestAnimationFrame(() => document.getElementById(ancre)?.scrollIntoView());
+      })
       .catch((e: Error) => setErreur(e.message));
     // Démarches de l'ancien circuit encore ouvertes par le DG (congés…), s'il y en a
     appelPublic<ReferencesPortail>("/references")
@@ -50,7 +43,7 @@ export default function Demarches() {
   }, []);
 
   const carte = (href: string, titre: string, texte: string, Icone: typeof FileText, fond: string) => (
-    <Link key={href} href={href} className="flex items-center gap-4 rounded-3xl bg-white p-4 shadow-doux active:scale-[0.99]">
+    <Link key={href} href={href} className="flex items-center gap-4 rounded-3xl bg-white p-4 shadow-doux ring-1 ring-transparent hover:ring-marque-300 active:scale-[0.99]">
       <span className={`flex size-11 shrink-0 items-center justify-center rounded-2xl ${fond}`}>
         <Icone className="size-5" />
       </span>
@@ -74,7 +67,7 @@ export default function Demarches() {
         <Link href="/portail" className="text-[13px] text-marque-700">
           ← Accueil
         </Link>
-        <h1 className="mt-2 text-[20px] font-semibold">Faire une demande</h1>
+        <h1 className="mt-2 text-[26px] font-bold tracking-tight sm:text-[32px]">Démarches en ligne</h1>
         <p className="mt-1 text-[14px] text-zinc-600">Choisissez votre démarche. Vous devez être enregistré(e) dans la base du personnel du ministère.</p>
       </div>
       {erreur && <div className="rounded-2xl bg-rouge-100 px-4 py-3 text-[14px] text-rouge-600">{erreur}</div>}
@@ -114,9 +107,11 @@ export default function Demarches() {
           const liste = visibles.filter((p) => p.famille === f);
           if (!liste.length) return null;
           return (
-            <section key={f} className="space-y-2">
+            <section key={f} id={f} className="scroll-mt-28 space-y-2">
               <h2 className="text-[12px] font-semibold tracking-wide text-zinc-500 uppercase">{FAMILLES[f]}</h2>
-              {liste.map((p) => carte(`/portail/prestation?type=${p.code}`, p.libelle, p.pourQui, ICONE[p.famille], "bg-or-400 text-encre"))}
+              <div className="grid gap-2 md:grid-cols-2">
+                {liste.map((p) => carte(`/portail/prestation?type=${p.code}`, p.libelle, p.pourQui, ICONE[p.famille], "bg-or-400 text-encre"))}
+              </div>
             </section>
           );
         })}

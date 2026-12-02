@@ -1,51 +1,317 @@
-import { ArrowRight, FilePlus2, Search, Smartphone } from "lucide-react";
+"use client";
+
+import { ArrowRight, Building2, FileCheck2, FilePlus2, Hash, KeyRound, Mail, MapPin, Megaphone, Phone, Printer, Search, Shuffle, Clock } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
+import { ACompleter, BlocACompleter, ICONE_FAMILLE, TitreSection, dateLongue } from "@/components/portail";
+import { CONTENU } from "@/lib/portail-contenu";
+import { FAMILLES, type DefinitionPrestation } from "@/lib/prestations";
+import { appelPublic } from "@/lib/portail";
 
-/** Accueil du portail : faire une demande (mutation, affectation, nomination…) ou suivre la sienne. */
+const CHAMP = "w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-[16px] text-encre outline-none placeholder:text-zinc-400 focus:border-marque-500 focus:ring-4 focus:ring-marque-100";
+
+const ETAPES = [
+  { Icone: FilePlus2, titre: "Écrire la demande", texte: "Écrivez et signez votre demande manuscrite, puis faites-la enregistrer dans le registre de votre établissement." },
+  { Icone: FileCheck2, titre: "La déposer en ligne", texte: "Choisissez votre démarche, remplissez le formulaire et joignez la photo ou le scan de la demande et des pièces." },
+  { Icone: KeyRound, titre: "Garder numéro et code", texte: "Notez le numéro et le code affichés à la fin : ils servent à suivre votre dossier." },
+  { Icone: Printer, titre: "Suivre et imprimer l’acte", texte: "La demande suit la voie hiérarchique jusqu’à la DGRHAS. Accordée, son acte s’imprime depuis « Suivre ma demande »." },
+];
+
+/** Accueil du site public de la DGRHAS. */
 export default function AccueilPortail() {
+  const router = useRouter();
+  const [catalogue, setCatalogue] = useState<DefinitionPrestation[] | null>(null);
+  const [q, setQ] = useState("");
+  const [numero, setNumero] = useState("");
+  const [code, setCode] = useState("");
+
+  useEffect(() => {
+    appelPublic<DefinitionPrestation[]>("/prestations/catalogue")
+      .then(setCatalogue)
+      .catch(() => setCatalogue([]));
+  }, []);
+
+  // Familles du catalogue, dans l'ordre officiel, avec le nombre de démarches de chacune
+  const familles = (Object.keys(FAMILLES) as (keyof typeof FAMILLES)[])
+    .map((f) => ({ f, liste: (catalogue ?? []).filter((p) => p.famille === f) }))
+    .filter((x) => x.liste.length);
+  // La mutation a son propre formulaire, en plus du catalogue
+  const nbDemarches = catalogue ? catalogue.length + 1 : null;
+  const c = CONTENU.contact;
+
   return (
-    <div className="space-y-5">
-      <div>
-        <h1 className="text-[22px] font-semibold tracking-tight text-encre">Mes démarches en ligne</h1>
-        <p className="mt-1 text-[14px] leading-relaxed text-zinc-600">
-          Faites votre demande depuis votre établissement, sur votre téléphone. Elle suit ensuite toute seule la voie hiérarchique : votre chef d’établissement,
-          l’inspection, la direction départementale, puis la DGRHAS.
-        </p>
-      </div>
+    <>
+      {/* ——— Bandeau d'accueil ——— */}
+      <section className="relative overflow-hidden border-b border-zinc-200 bg-linear-to-b from-marque-50/70 to-white">
+        <div className="mx-auto grid max-w-6xl gap-10 px-4 py-10 sm:px-6 sm:py-16 lg:grid-cols-[1.35fr_1fr] lg:items-center lg:gap-14">
+          <div>
+            <p className="text-[13px] font-semibold tracking-wider text-marque-700 uppercase">Services en ligne de la {CONTENU.sigle}</p>
+            <h1 className="mt-3 text-[32px] leading-[1.1] font-bold tracking-tight text-encre sm:text-[46px]">Vos démarches administratives, depuis votre établissement</h1>
+            <p className="mt-4 max-w-xl text-[16px] leading-relaxed text-zinc-600 sm:text-[17px]">
+              Mutation, affectation, nomination, congé, attestation… Faites votre demande en ligne, sur ordinateur ou sur téléphone. Elle suit ensuite la voie hiérarchique : chef
+              d’établissement, inspection, direction départementale, puis la {CONTENU.sigle}.
+            </p>
+            <form
+              role="search"
+              className="mt-7 flex max-w-xl flex-col gap-2 sm:flex-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                router.push(q.trim() ? `/portail/demarches?q=${encodeURIComponent(q.trim())}` : "/portail/demarches");
+              }}
+            >
+              <label className="relative flex-1">
+                <span className="sr-only">Quelle démarche cherchez-vous ?</span>
+                <Search className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-zinc-400" />
+                <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Congé, attestation, prime, mutation…" className={`${CHAMP} pl-12`} />
+              </label>
+              <button type="submit" className="rounded-xl bg-marque-600 px-6 py-3 text-[15px] font-semibold text-white hover:bg-marque-700">
+                Chercher
+              </button>
+            </form>
+            <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-[14px]">
+              <Link href="/portail/demarches" className="inline-flex items-center gap-1.5 font-semibold text-marque-700 hover:underline">
+                Voir toutes les démarches <ArrowRight className="size-4" />
+              </Link>
+              <Link href="/portail/mutation" className="inline-flex items-center gap-1.5 font-semibold text-marque-700 hover:underline">
+                Demande de mutation <ArrowRight className="size-4" />
+              </Link>
+            </div>
+          </div>
 
-      <Link href="/portail/demarches" className="flex items-center gap-4 rounded-3xl bg-white p-5 shadow-doux active:scale-[0.99]">
-        <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-marque-500 text-white">
-          <FilePlus2 className="size-6" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">Faire une demande</span>
-          <span className="block text-[13px] text-zinc-500">Mutation, affectation, nomination… : choisissez votre démarche</span>
-        </span>
-        <ArrowRight className="size-5 text-zinc-300" />
-      </Link>
-
-      <Link href="/portail/suivi" className="flex items-center gap-4 rounded-3xl bg-white p-5 shadow-doux active:scale-[0.99]">
-        <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-nuit text-white">
-          <Search className="size-6" />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[16px] font-semibold">Suivre ma demande</span>
-          <span className="block text-[13px] text-zinc-500">Avec le numéro et le code reçus à l’envoi ; l’acte s’y imprime une fois la demande accordée</span>
-        </span>
-        <ArrowRight className="size-5 text-zinc-300" />
-      </Link>
-
-      <section className="rounded-3xl bg-white/60 p-5 text-[13px] leading-relaxed text-zinc-600 ring-1 ring-zinc-200">
-        <div className="mb-2 flex items-center gap-2 font-semibold text-encre">
-          <Smartphone className="size-4" /> Comment ça marche ?
+          {/* Suivre sa demande, directement depuis l'accueil */}
+          <form
+            className="rounded-3xl bg-white p-6 shadow-[0_1px_2px_rgb(16_24_20/0.05),0_20px_40px_-20px_rgb(16_24_20/0.25)] ring-1 ring-zinc-200 sm:p-7"
+            onSubmit={(e) => {
+              e.preventDefault();
+              router.push(`/portail/suivi?numero=${encodeURIComponent(numero.trim())}&code=${encodeURIComponent(code.trim())}`);
+            }}
+          >
+            <div className="flex items-center gap-3">
+              <span className="flex size-11 items-center justify-center rounded-2xl bg-nuit text-white">
+                <Search className="size-5" />
+              </span>
+              <div>
+                <h2 className="text-[18px] font-bold">Suivre ma demande</h2>
+                <p className="text-[13px] text-zinc-500">Avec le numéro et le code reçus à l’envoi</p>
+              </div>
+            </div>
+            <div className="mt-5 space-y-3">
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold text-zinc-700">
+                  <Hash className="size-3.5" /> Numéro de la demande
+                </span>
+                <input required value={numero} onChange={(e) => setNumero(e.target.value)} placeholder="Ex. 125 ou P-12" className={CHAMP} />
+              </label>
+              <label className="block">
+                <span className="mb-1 flex items-center gap-1.5 text-[13px] font-semibold text-zinc-700">
+                  <KeyRound className="size-3.5" /> Code de suivi
+                </span>
+                <input required value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" className={CHAMP} />
+              </label>
+            </div>
+            <button type="submit" className="mt-5 w-full rounded-xl bg-nuit px-5 py-3.5 text-[15px] font-semibold text-white hover:bg-black">
+              Voir où en est ma demande
+            </button>
+            <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">Une demande accordée : son acte s’affiche et s’imprime sur la même page.</p>
+          </form>
         </div>
-        <ol className="list-decimal space-y-1.5 pl-5">
-          <li>Écrivez et signez votre demande manuscrite, faites-la enregistrer dans le registre de votre établissement.</li>
-          <li>Choisissez votre démarche, remplissez le formulaire en ligne et joignez la photo ou le scan de la demande et des pièces demandées.</li>
-          <li>Gardez précieusement le numéro et le code affichés à la fin : ils permettent de suivre votre dossier.</li>
-        </ol>
-        <p className="mt-3 text-[12px] text-zinc-500">Une demande accordée : l’acte s’affiche et s’imprime depuis « Suivre ma demande ».</p>
       </section>
-    </div>
+
+      {/* ——— Démarches en ligne ——— */}
+      <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <TitreSection
+            surtitre="Services en ligne"
+            titre="Démarches en ligne"
+            intro={`${nbDemarches ? `${nbDemarches} démarches ouvertes` : "Les démarches ouvertes"}, rangées par famille. Il faut être enregistré(e) dans la base du personnel du ministère.`}
+          />
+          <Link href="/portail/demarches" className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
+            Toutes les démarches <ArrowRight className="size-4" />
+          </Link>
+        </div>
+        <ul className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <li>
+            <Link href="/portail/mutation" className="group flex h-full gap-4 rounded-2xl border border-zinc-200 bg-white p-5 transition hover:border-marque-400 hover:shadow-doux">
+              <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-marque-600 text-white">
+                <Shuffle className="size-5" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[16px] font-bold group-hover:text-marque-700">Mutations</span>
+                <span className="mt-0.5 block text-[13px] leading-snug text-zinc-500">Santé, raisons sociales, rapprochement de conjoints, ancienneté, permutation</span>
+              </span>
+            </Link>
+          </li>
+          {familles.map(({ f, liste }) => {
+            const Icone = ICONE_FAMILLE[f];
+            return (
+              <li key={f}>
+                <Link href={`/portail/demarches#${f}`} className="group flex h-full gap-4 rounded-2xl border border-zinc-200 bg-white p-5 transition hover:border-marque-400 hover:shadow-doux">
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-marque-50 text-marque-700">
+                    <Icone className="size-5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-[16px] font-bold group-hover:text-marque-700">{FAMILLES[f]}</span>
+                    <span className="mt-0.5 block text-[13px] leading-snug text-zinc-500">
+                      {liste.length} démarche{liste.length > 1 ? "s" : ""} · {liste[0].libelle}
+                      {liste.length > 1 ? "…" : ""}
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+          {!catalogue &&
+            Array.from({ length: 5 }, (_, i) => (
+              <li key={i} className="h-[92px] animate-pulse rounded-2xl bg-zinc-100" aria-hidden />
+            ))}
+        </ul>
+      </section>
+
+      {/* ——— Comment faire ——— */}
+      <section className="border-y border-zinc-200 bg-fond/60">
+        <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
+          <TitreSection id="comment-faire" surtitre="Mode d’emploi" titre="Comment faire une demande" intro="Quatre étapes, de votre établissement jusqu’à l’acte." />
+          <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {ETAPES.map((e, i) => (
+              <li key={e.titre} className="rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
+                <div className="flex items-center justify-between">
+                  <span className="flex size-10 items-center justify-center rounded-full bg-marque-600 text-[16px] font-bold text-white">{i + 1}</span>
+                  <e.Icone className="size-5 text-zinc-300" aria-hidden />
+                </div>
+                <h3 className="mt-4 text-[16px] font-bold">{e.titre}</h3>
+                <p className="mt-1 text-[14px] leading-relaxed text-zinc-600">{e.texte}</p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </section>
+
+      {/* ——— La DGRHAS ——— */}
+      <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
+        <div className="grid gap-10 lg:grid-cols-2 lg:gap-14">
+          <div>
+            <TitreSection surtitre="La Direction" titre={`La ${CONTENU.sigle}`} />
+            <p className="mt-2 text-[15px] leading-relaxed text-zinc-600">
+              La {CONTENU.direction} relève du {CONTENU.ministere} ({CONTENU.sigleMinistere}).
+            </p>
+            <div className="mt-5 space-y-4 text-[15px] leading-relaxed text-zinc-700">
+              {CONTENU.presentation.length ? (
+                CONTENU.presentation.map((p) => <p key={p}>{p}</p>)
+              ) : (
+                <BlocACompleter titre="Présentation de la direction" attendu="Quelques lignes sur le rôle de la DGRHAS auprès des agents et des établissements." />
+              )}
+            </div>
+            <Link href="/portail/direction" className="mt-6 inline-flex items-center gap-1.5 text-[15px] font-semibold text-marque-700 hover:underline">
+              Découvrir la Direction <ArrowRight className="size-4" />
+            </Link>
+          </div>
+          <div className="rounded-3xl bg-nuit p-6 text-white sm:p-8">
+            <h3 className="text-[13px] font-semibold tracking-wider text-or-300 uppercase">Ses missions</h3>
+            {CONTENU.missions.length ? (
+              <ul className="mt-4 space-y-3">
+                {CONTENU.missions.slice(0, 5).map((m) => (
+                  <li key={m} className="flex gap-3 text-[15px] leading-relaxed text-white/85">
+                    <span className="mt-2 size-1.5 shrink-0 rounded-full bg-or-400" />
+                    {m}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className="mt-4 space-y-3">
+                <p className="text-[15px] leading-relaxed text-white/75">Les missions de la direction, telles que fixées par le décret n° 2017-517.</p>
+                <ACompleter quoi="liste des missions" sombre />
+              </div>
+            )}
+            <Link href="/portail/direction#missions" className="mt-6 inline-flex items-center gap-1.5 text-[14px] font-semibold text-white hover:underline">
+              Toutes les missions <ArrowRight className="size-4" />
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* ——— Chiffres clés ——— */}
+      <section className="bg-marque-800 text-white">
+        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-14">
+          <h2 className="text-[13px] font-semibold tracking-wider text-white/60 uppercase">Chiffres clés</h2>
+          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
+            <div>
+              <dt className="text-[14px] text-white/70">Démarches en ligne</dt>
+              <dd className="mt-1 text-[36px] leading-none font-bold sm:text-[44px]">{nbDemarches ?? "…"}</dd>
+            </div>
+            {CONTENU.chiffres.map((ch) => (
+              <div key={ch.libelle}>
+                <dt className="text-[14px] text-white/70">{ch.libelle}</dt>
+                <dd className="mt-2">{ch.valeur ? <span className="text-[36px] leading-none font-bold sm:text-[44px]">{ch.valeur}</span> : <ACompleter sombre />}</dd>
+                {ch.precision && <dd className="mt-1 text-[12px] text-white/55">{ch.precision}</dd>}
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+
+      {/* ——— Actualités ——— */}
+      <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <TitreSection surtitre="Actualités" titre="Actualités et communiqués" />
+          <Link href="/portail/actualites" className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
+            Toutes les actualités <ArrowRight className="size-4" />
+          </Link>
+        </div>
+        <ul className="mt-8 grid gap-4 md:grid-cols-3">
+          {CONTENU.actualites.length
+            ? CONTENU.actualites.slice(0, 3).map((a) => (
+                <li key={a.titre + a.date} className="flex flex-col rounded-2xl border border-zinc-200 p-5">
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <span className="rounded-full bg-marque-50 px-2.5 py-0.5 font-semibold text-marque-700">{a.type}</span>
+                    <span className="text-zinc-500">{dateLongue(a.date)}</span>
+                  </div>
+                  <h3 className="mt-3 text-[17px] leading-snug font-bold">{a.titre}</h3>
+                  <p className="mt-2 text-[14px] leading-relaxed text-zinc-600">{a.resume}</p>
+                </li>
+              ))
+            : (["Communiqué", "Note de service", "Actualité"] as const).map((t) => (
+                <li key={t} className="flex flex-col rounded-2xl border border-dashed border-zinc-300 p-5">
+                  <div className="flex items-center gap-2 text-[12px]">
+                    <span className="rounded-full bg-zinc-100 px-2.5 py-0.5 font-semibold text-zinc-600">{t}</span>
+                    <span className="text-zinc-400">Date</span>
+                  </div>
+                  <Megaphone className="mt-4 size-6 text-zinc-300" aria-hidden />
+                  <p className="mt-2 text-[14px] leading-relaxed text-zinc-500">Titre et résumé du texte publié par la direction.</p>
+                  <div className="mt-3">
+                    <ACompleter />
+                  </div>
+                </li>
+              ))}
+        </ul>
+      </section>
+
+      {/* ——— Contacts ——— */}
+      <section className="border-t border-zinc-200 bg-fond/60">
+        <div className="mx-auto grid max-w-6xl gap-8 px-4 py-14 sm:px-6 sm:py-20 lg:grid-cols-[1fr_1.3fr] lg:items-start">
+          <TitreSection surtitre="Contact" titre="Nous trouver, nous joindre" intro="Pour une demande déjà envoyée, son numéro et son code suffisent : suivez-la en ligne avant de vous déplacer." />
+          <div className="grid gap-3 sm:grid-cols-2">
+            {[
+              { Icone: MapPin, titre: "Adresse", valeur: c.adresse, quoi: "adresse du siège" },
+              { Icone: Phone, titre: "Téléphone", valeur: c.telephone, quoi: "numéro" },
+              { Icone: Mail, titre: "Courriel", valeur: c.courriel, quoi: "adresse électronique" },
+              { Icone: Clock, titre: "Horaires d’accueil", valeur: c.horaires, quoi: "jours et heures" },
+            ].map((x) => (
+              <div key={x.titre} className="rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
+                <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-500">
+                  <x.Icone className="size-4 text-marque-600" /> {x.titre}
+                </div>
+                <div className="mt-2 text-[15px] font-semibold break-words">{x.valeur ?? <ACompleter quoi={x.quoi} />}</div>
+              </div>
+            ))}
+            <Link href="/portail/contact" className="flex items-center gap-3 rounded-2xl bg-white p-5 ring-1 ring-zinc-200 hover:ring-marque-400 sm:col-span-2">
+              <Building2 className="size-5 text-marque-600" />
+              <span className="flex-1 text-[15px] font-semibold">Les directions départementales (DDEPPSA)</span>
+              <ArrowRight className="size-4 text-zinc-400" />
+            </Link>
+          </div>
+        </div>
+      </section>
+    </>
   );
 }

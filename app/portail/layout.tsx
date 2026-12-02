@@ -1,38 +1,30 @@
 import type { Metadata, Viewport } from "next";
-import Image from "next/image";
-import Link from "next/link";
+import localFont from "next/font/local";
+import { CadrePortail } from "@/components/portail-cadre";
+
+// Montserrat, la police de texte du site free.fr (sa police de titres, « Iliad », appartient à Free et n'est pas libre).
+// Hébergée avec l'application, comme Poppins : aucun appel à Google au chargement.
+const montserrat = localFont({
+  src: "../polices/montserrat-variable.woff2",
+  weight: "300 800",
+  style: "normal",
+  display: "swap",
+  variable: "--font-portail",
+});
 
 export const metadata: Metadata = {
-  title: "Portail DGRHAS – Mes démarches",
-  description: "Portail de la DGRHAS (MEPPSA) : faire sa demande de mutation en ligne et suivre son dossier.",
+  title: { default: "DGRHAS – MEPPSA · République du Congo", template: "%s · DGRHAS – MEPPSA" },
+  description:
+    "Site de la Direction générale des ressources humaines et de l’administration scolaire (DGRHAS) du MEPPSA : démarches en ligne des agents, suivi des demandes, présentation de la direction, actualités et contacts.",
 };
 
 export const viewport: Viewport = { width: "device-width", initialScale: 1, themeColor: "#0e1813" };
 
-/** Portail public de la DGRHAS : pensé pour le téléphone, sans compte. */
+/** Site public de la DGRHAS : accueil institutionnel et services en ligne, sans compte. */
 export default function LayoutPortail({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex min-h-screen flex-col bg-fond">
-      <header className="bg-nuit text-white">
-        <div className="mx-auto flex max-w-2xl items-center gap-3 px-4 py-4">
-          <Link href="/portail" className="flex min-w-0 items-center gap-3">
-            <span className="flex size-12 shrink-0 items-center justify-center rounded-2xl bg-white p-1">
-              <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={44} height={44} className="h-full w-full object-contain" priority />
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className="block text-[15px] font-semibold">Portail DGRHAS</span>
-              <span className="block truncate text-[11px] text-white/55">Ministère de l’Enseignement préscolaire, primaire, secondaire et de l’alphabétisation</span>
-            </span>
-          </Link>
-        </div>
-        <div className="bandeau-national h-1" aria-hidden />
-      </header>
-      <main className="mx-auto w-full max-w-2xl flex-1 px-4 py-6">{children}</main>
-      <footer className="mx-auto w-full max-w-2xl px-4 pb-8 text-center text-[11px] text-zinc-400">
-        République du Congo · Unité – Travail – Progrès
-        <br />
-        Direction générale des ressources humaines et de l’administration scolaire
-      </footer>
+    <div className={`${montserrat.variable} ${montserrat.className}`}>
+      <CadrePortail>{children}</CadrePortail>
     </div>
   );
 }
