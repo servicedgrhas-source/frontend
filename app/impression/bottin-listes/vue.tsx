@@ -4,58 +4,8 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { PagesA4, StyleImpressionA4, type Bloc, type Tableau } from "@/components/pages-a4";
 import { Alerte, Bouton, Chargement } from "@/components/ui";
-import { lireSession, useApi } from "@/lib/api";
-
-/** Le classeur au modèle de la bourse, tel que le serveur le donne pour l'Excel. */
-interface LigneListe {
-  nom: string;
-  cycle: string;
-  departement: string;
-  etablissement: string;
-  vague: string;
-  montant: number;
-  telephone: string;
-  obs: string;
-}
-interface FeuilleListe {
-  type: "LISTE";
-  nom: string;
-  entete: "CABINET" | "DGRHAS";
-  titre: string;
-  periode: string;
-  sousTitre: string | null;
-  blocs: { titre: string | null; lignes: LigneListe[] }[];
-  signature: boolean;
-}
-interface LigneRetrait {
-  nom: string;
-  cycle: string;
-  departement: string;
-  montant: number;
-  mois: number;
-  obs: string;
-  date: string;
-}
-interface FeuilleRetraits {
-  type: "RETRAITS";
-  nom: string;
-  titre: string;
-  sousTitre: string | null;
-  lignes: LigneRetrait[];
-}
-interface FeuilleRecap {
-  type: "RECAP";
-  nom: string;
-  titre: string;
-  periode: string;
-  departements: { nom: string; cycles: { libelle: string; effectif: number; montant: number }[] }[];
-  arrete: string;
-}
-interface Classeur {
-  nomFichier: string;
-  feuilles: (FeuilleListe | FeuilleRetraits | FeuilleRecap)[];
-  signature: { titre: string; nom: string };
-}
+import { PARAMS_FILTRE, type Classeur, type FeuilleRecap } from "@/components/enrolement/classeur-bourse";
+import { lireSession, qs, useApi } from "@/lib/api";
 
 const fcfa = (n: number) => (n ? n.toLocaleString("fr-FR") : "-");
 const SEP = <div>-----------</div>;
@@ -100,7 +50,9 @@ export function ImpressionListeBottin() {
   const base = params.get("population") === "COMMUNAUTAIRE" ? "/enrolement/bottin/communautaires" : "/enrolement/bottin";
   const mois = /^\d{4}-\d{2}$/.test(params.get("mois") ?? "") ? params.get("mois") : null;
   const liste = ["ajoutes", "sortis", "payes"].includes(params.get("liste") ?? "") ? params.get("liste") : "sortis";
-  const r = useApi<Classeur>(mois ? `${base}/mois/${mois}?format=modele` : `${base}/listes/${liste}?format=modele`);
+  // Les filtres choisis à l'écran (département, cycle, motif, état, nom) : le PDF montre ce qui est filtré
+  const filtres = Object.fromEntries(PARAMS_FILTRE.map((k) => [k, params.get(k)]));
+  const r = useApi<Classeur>(mois ? `${base}/mois/${mois}${qs({ format: "modele", ...filtres })}` : `${base}/listes/${liste}${qs({ format: "modele", ...filtres })}`);
   const titre = r.donnees?.nomFichier ?? "Pointage du bottin";
   useEffect(() => {
     if (!lireSession().jeton) window.location.href = "/connexion";

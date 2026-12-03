@@ -1,8 +1,9 @@
 "use client";
 
-import { BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, Send, Trash2, Upload, UserPlus, Users, XCircle } from "lucide-react";
+import { BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, Send, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { PARAMS_FILTRE, type Classeur, type FeuilleListe, type FeuilleRecap, type FeuilleRetraits } from "@/components/enrolement/classeur-bourse";
 import { categoriesDe, fcfa, moisFr, nf, peutGerer, useConfigEnrolement } from "@/components/enrolement/volontaires";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
@@ -60,7 +61,7 @@ interface Pointage {
 }
 interface Demande {
   id: number;
-  type: "AJOUT" | "SORTIE";
+  type: "AJOUT" | "SORTIE" | "RETRAIT";
   etat: "A_CONTROLER" | "VALIDEE" | "REJETEE";
   nomComplet: string;
   statut: string | null;
@@ -75,13 +76,8 @@ interface Demande {
 }
 interface ReponseDemandes {
   peutValider: boolean;
-  aValider: { SORTIE: number; AJOUT: number };
+  aValider: { SORTIE: number; AJOUT: number; RETRAIT?: number };
   demandes: Demande[];
-}
-interface ListeImprimable {
-  titre: string;
-  colonnes: { titre: string; largeur: number }[];
-  lignes: string[][];
 }
 
 const VOLETS: Record<Population, { seul: string; pluriel: string; base: string; href: string; icone: typeof Users }> = {
@@ -106,7 +102,7 @@ const ETATS: Record<Demande["etat"], { libelle: string; ton: "jaune" | "vert" | 
 };
 const LISTES_IMPRIMABLES: { valeur: "ajoutes" | "sortis" | "payes"; libelle: string }[] = [
   { valeur: "ajoutes", libelle: "Volontaires ajoutés" },
-  { valeur: "sortis", libelle: "Sortis par le bottin" },
+  { valeur: "sortis", libelle: "Retraits" },
   { valeur: "payes", libelle: "Payés aujourd’hui" },
 ];
 /** Chiffre pas encore connu (chargement) : une barre qui bat, jamais un « 0 » trompeur. */
@@ -142,6 +138,8 @@ export function PointageBottin({ population }: { population: Population }) {
   // Recalcul après un import ou une décision : les chiffres affichés ne sont plus à jour
   const [recalcul, setRecalcul] = useState(false);
   const [ajout, setAjout] = useState(false);
+  // « Demander un retrait » (déserteur, décès, non partant…) : une demande validée par le contrôle
+  const [demandeRetrait, setDemandeRetrait] = useState(false);
   // Le bottin ouvert est dans l'adresse (?mois=…) : « Retour » du navigateur ramène à la liste
   useEffect(() => {
     const lire = () => setOuvert(new URLSearchParams(window.location.search).get("mois"));
@@ -179,7 +177,7 @@ export function PointageBottin({ population }: { population: Population }) {
 
   const resultats = pointage.donnees?.resultats ?? [];
   const enPoste = pointage.donnees?.enPosteParPopulation?.[population] ?? pointage.donnees?.enPoste ?? 0;
-  const aValider = (demandes.donnees?.aValider.SORTIE ?? 0) + (demandes.donnees?.aValider.AJOUT ?? 0);
+  const aValider = (demandes.donnees?.aValider.SORTIE ?? 0) + (demandes.donnees?.aValider.AJOUT ?? 0) + (demandes.donnees?.aValider.RETRAIT ?? 0);
   // Premier chargement ou recalcul après un import ou une décision : jamais de « 0 » trompeur
   const enCours = recalcul || (!pointage.donnees && !pointage.erreur);
   const aTraiter = (m: string) => resultats.filter((r) => r.ligne.mois === m);
@@ -244,7 +242,7 @@ export function PointageBottin({ population }: { population: Population }) {
           ton="jaune"
           libelle="Demandes à valider"
           valeur={!demandes.donnees ? <EnCalcul /> : nf.format(aValider)}
-          detail={demandes.donnees ? `${nf.format(demandes.donnees.aValider.SORTIE)} sortie(s)${population === "VOLONTAIRE" ? ` · ${nf.format(demandes.donnees.aValider.AJOUT)} ajout(s)` : ""}` : "Chargement…"}
+          detail={demandes.donnees ? `${nf.format(demandes.donnees.aValider.SORTIE)} sortie(s) · ${nf.format(demandes.donnees.aValider.RETRAIT ?? 0)} retrait(s)${population === "VOLONTAIRE" ? ` · ${nf.format(demandes.donnees.aValider.AJOUT)} ajout(s)` : ""}` : "Chargement…"}
         />
         <Chiffre icone={<FileSearch />} ton="bleu" libelle="Bottins importés dans ce volet" valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)} detail={`${nf.format(pointage.donnees?.lignes ?? 0)} personne(s) lue(s) en tout`} />
       </div>
@@ -306,7 +304,7 @@ export function PointageBottin({ population }: { population: Population }) {
         )}
       </Carte>
 
-      <Demandes population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} ajouter={population === "VOLONTAIRE" && gerer ? () => setAjout(true) : undefined} />
+      <Demandes population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} ajouter={population === "VOLONTAIRE" && gerer ? () => setAjout(true) : undefined} retirer={gerer ? () => setDemandeRetrait(true) : undefined} />
 
       <Listes population={population} />
 
@@ -318,6 +316,17 @@ export function PointageBottin({ population }: { population: Population }) {
             setImporter(false);
             void recalculer();
             ouvrir(m);
+          }}
+        />
+      )}
+      {demandeRetrait && (
+        <RetraitVolontaire
+          population={population}
+          fermer={() => setDemandeRetrait(false)}
+          apres={(nom) => {
+            setDemandeRetrait(false);
+            setMessage(`Retrait de ${nom} envoyé au contrôle. La personne reste payée jusqu’à la validation.`);
+            demandes.recharger();
           }}
         />
       )}
@@ -957,6 +966,7 @@ function Demandes({
   apres,
   message,
   ajouter,
+  retirer,
 }: {
   population: Population;
   lectureSeule: boolean;
@@ -965,6 +975,7 @@ function Demandes({
   apres: () => void;
   message: (m: string) => void;
   ajouter?: () => void;
+  retirer?: () => void;
 }) {
   const V = VOLETS[population];
   const [etat, setEtat] = useState<Demande["etat"]>("A_CONTROLER");
@@ -1000,10 +1011,19 @@ function Demandes({
     <Carte
       titre="Demandes à valider et suites données"
       actions={
-        ajouter ? (
-          <Bouton variante="principal" onClick={ajouter}>
-            <UserPlus /> Ajouter un volontaire
-          </Bouton>
+        ajouter || retirer ? (
+          <div className="flex flex-wrap gap-2">
+            {retirer && (
+              <Bouton onClick={retirer}>
+                <UserMinus /> Demander un retrait
+              </Bouton>
+            )}
+            {ajouter && (
+              <Bouton variante="principal" onClick={ajouter}>
+                <UserPlus /> Ajouter un volontaire
+              </Bouton>
+            )}
+          </div>
         ) : undefined
       }
     >
@@ -1080,7 +1100,7 @@ function Demandes({
                       </td>
                     )}
                     <td className="whitespace-nowrap">
-                      <Badge ton={d.type === "AJOUT" ? "bleu" : "gris"}>{d.type === "AJOUT" ? "Ajout" : "Sortie"}</Badge>
+                      <Badge ton={d.type === "AJOUT" ? "bleu" : d.type === "RETRAIT" ? "rouge" : "gris"}>{d.type === "AJOUT" ? "Ajout" : d.type === "RETRAIT" ? "Retrait" : "Sortie"}</Badge>
                       <div className="mt-1 text-[11px] text-zinc-500">n° {d.id}</div>
                     </td>
                     <td>
@@ -1092,7 +1112,19 @@ function Demandes({
                       </div>
                     </td>
                     <td className="text-[12px]">
-                      {d.type === "SORTIE" ? (
+                      {d.type === "RETRAIT" ? (
+                        <>
+                          Motif : <strong>{String(x.motifLibelle ?? x.motif ?? "")}</strong> · à compter du {dateFr(x.date)}
+                          {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
+                          {d.photos.presence && (
+                            <div className="mt-1">
+                              <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/piece`).catch((e: Error) => setProbleme(e.message))}>
+                                <Camera /> Pièce jointe
+                              </Bouton>
+                            </div>
+                          )}
+                        </>
+                      ) : d.type === "SORTIE" ? (
                         <>
                           Au bottin : <strong>{String(x.nomBottin ?? "")}</strong>
                           {x.matricule ? `, matricule ${x.matricule}` : ", sans matricule"}
@@ -1165,7 +1197,7 @@ function Demandes({
               <Bouton disabled={!coches.size || occupe} onClick={() => setRefus(true)}>
                 <XCircle /> Refuser ({coches.size})
               </Bouton>
-              <span className="text-[12px] text-zinc-500">Valider une sortie : la personne sort du registre et devient fonctionnaire ou contractuelle. Valider un ajout : le volontaire entre dans le registre.</span>
+              <span className="text-[12px] text-zinc-500">Valider une sortie : la personne sort du registre et devient fonctionnaire ou contractuelle. Valider un retrait : la personne sort du registre pour le motif donné. Valider un ajout : le volontaire entre dans le registre.</span>
             </div>
           )}
         </>
@@ -1184,30 +1216,122 @@ function Demandes({
   );
 }
 
-/** Ajoutés, sortis par le bottin, payés aujourd'hui : à l'écran, en Excel et en PDF. */
+/**
+ * Ajoutés, retraits, payés aujourd'hui : à l'écran (avec le RECAP), en Excel et en PDF au modèle de
+ * la bourse. Filtres : département, cycle, motif, état, nom ; l'Excel et le PDF sortent ce qui est filtré.
+ */
 function Listes({ population }: { population: Population }) {
   const V = VOLETS[population];
+  const { refs } = useSession();
+  const config = useConfigEnrolement();
   const choix = LISTES_IMPRIMABLES.filter((l) => population === "VOLONTAIRE" || l.valeur !== "ajoutes");
   const [liste, setListe] = useState<(typeof LISTES_IMPRIMABLES)[number]["valeur"] | null>(null);
-  const r = useApi<ListeImprimable>(liste ? `${V.base}/listes/${liste}` : null);
+  const vide: Record<(typeof PARAMS_FILTRE)[number], string> = { departement: "", cycle: "", motif: "", etat: "", q: "" };
+  const [filtre, setFiltre] = useState(vide);
+  // Le nom tapé part au serveur après une courte pause
+  const [nom, setNom] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setFiltre((f) => (f.q === nom.trim() ? f : { ...f, q: nom.trim() })), 400);
+    return () => clearTimeout(t);
+  }, [nom]);
+  // Le motif ne sert qu'aux retraits, l'état qu'aux demandes (retraits, ajoutés)
+  const params = {
+    departement: filtre.departement,
+    cycle: filtre.cycle,
+    motif: liste === "sortis" ? filtre.motif : "",
+    etat: liste === "payes" ? "" : filtre.etat,
+    q: filtre.q,
+  };
+  const r = useApi<Classeur>(liste ? `${V.base}/listes/${liste}${qs({ format: "modele", apercu: 1, ...params })}` : null);
   const [erreur, setErreur] = useState<string | null>(null);
-  const AFFICHEES = 100;
+  const [telechargement, setTelechargement] = useState(false);
+  const filtres = Object.values(params).filter(Boolean).length;
+  const changer = (k: keyof typeof vide, v: string) => setFiltre({ ...filtre, [k]: v });
+  const motifs = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif);
+  const personnes = (r.donnees?.feuilles ?? []).reduce((s, f) => s + (f.type === "RETRAITS" ? f.lignes.length : f.type === "LISTE" ? f.blocs.reduce((t, b) => t + b.lignes.length, 0) : 0), 0);
+
+  async function excel() {
+    setErreur(null);
+    setTelechargement(true);
+    try {
+      await api.telecharger(`${V.base}/listes/${liste}${qs({ format: "xlsx", ...params })}`, `${r.donnees?.nomFichier ?? "Liste"}.xlsx`);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setTelechargement(false);
+    }
+  }
+
   return (
     <Carte titre="Listes à imprimer">
-      <p className="-mt-2 mb-4 text-[12px] text-zinc-500">Choisissez une liste : elle s’affiche ici et s’enregistre en Excel ou en PDF.</p>
+      <p className="-mt-2 mb-4 text-[12px] text-zinc-500">Choisissez une liste, filtrez-la : l’écran, l’Excel et le PDF montrent la même chose.</p>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segments valeur={liste ?? ("" as never)} changer={(v) => setListe(v)} options={choix.map((l) => ({ valeur: l.valeur, libelle: l.valeur === "payes" ? `${V.pluriel} payés aujourd’hui` : l.valeur === "sortis" ? `${V.pluriel} sortis par le bottin` : l.libelle }))} />
+        <Segments
+          valeur={liste ?? ("" as never)}
+          changer={(v) => setListe(v)}
+          options={choix.map((l) => ({ valeur: l.valeur, libelle: l.valeur === "payes" ? `${V.pluriel} payés aujourd’hui` : l.valeur === "sortis" ? `Retraits des ${V.pluriel.toLowerCase()}` : l.libelle }))}
+        />
         {liste && r.donnees && (
           <div className="flex flex-wrap gap-2">
-            <Bouton disabled={!r.donnees.lignes.length} onClick={() => api.telecharger(`${V.base}/listes/${liste}?format=xlsx`, `${r.donnees!.titre} - ${new Date().toLocaleDateString("fr-FR").replace(/\//g, "-")}.xlsx`).catch((e: Error) => setErreur(e.message))}>
-              <Download /> Excel
+            <Bouton disabled={!personnes || telechargement} onClick={excel}>
+              {telechargement ? <Loader2 className="animate-spin" /> : <Download />} Excel
             </Bouton>
-            <Bouton variante="principal" disabled={!r.donnees.lignes.length} onClick={() => window.open(`/impression/bottin-listes${qs({ liste, population })}`, "_blank")}>
+            <Bouton variante="principal" disabled={!personnes} onClick={() => window.open(`/impression/bottin-listes${qs({ liste, population, ...params })}`, "_blank")}>
               <Printer /> PDF / Imprimer
             </Bouton>
           </div>
         )}
       </div>
+      {liste && (
+        <div className="mb-4 grid gap-3 rounded-xl bg-zinc-50 p-3 ring-1 ring-zinc-200 sm:grid-cols-2 lg:grid-cols-5">
+          <Champ libelle="Département">
+            <Liste value={filtre.departement} onChange={(e) => changer("departement", e.target.value)} vide="Tous" options={refs.departements.map((d) => ({ valeur: String(d.id), libelle: d.nom }))} />
+          </Champ>
+          <Champ libelle="Cycle">
+            <Liste
+              value={filtre.cycle}
+              onChange={(e) => changer("cycle", e.target.value)}
+              vide="Tous"
+              options={categoriesDe(config.donnees?.configuration, population).map((c) => ({ valeur: c.code, libelle: c.libelle }))}
+            />
+          </Champ>
+          {liste === "sortis" && (
+            <Champ libelle="Motif">
+              <Liste value={filtre.motif} onChange={(e) => changer("motif", e.target.value)} vide="Tous" options={motifs.map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
+            </Champ>
+          )}
+          {liste !== "payes" && (
+            <Champ libelle="État">
+              <Liste
+                value={filtre.etat}
+                onChange={(e) => changer("etat", e.target.value)}
+                vide="Tous"
+                options={[
+                  { valeur: "VALIDEE", libelle: "Validés" },
+                  { valeur: "A_CONTROLER", libelle: "À valider" },
+                  { valeur: "REJETEE", libelle: "Refusés" },
+                ]}
+              />
+            </Champ>
+          )}
+          <Champ libelle="Nom">
+            <Saisie value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Nom ou prénom" />
+          </Champ>
+          {filtres > 0 && (
+            <div className="flex items-end sm:col-span-2 lg:col-span-5">
+              <Bouton
+                variante="discret"
+                onClick={() => {
+                  setFiltre(vide);
+                  setNom("");
+                }}
+              >
+                <XCircle /> Retirer les filtres ({filtres})
+              </Bouton>
+            </div>
+          )}
+        </div>
+      )}
       {erreur && (
         <div className="mb-3">
           <Alerte>{erreur}</Alerte>
@@ -1217,39 +1341,364 @@ function Listes({ population }: { population: Population }) {
         <Alerte>{r.erreur}</Alerte>
       ) : !r.donnees ? (
         <Chargement texte="Préparation de la liste…" />
-      ) : !r.donnees.lignes.length ? (
-        <Vide>Personne dans cette liste pour le moment.</Vide>
+      ) : (
+        <ApercuClasseur classeur={r.donnees} />
+      )}
+    </Carte>
+  );
+}
+
+/** Le classeur à l'écran : RECAP d'abord (sans ouvrir l'Excel), puis les listes (100 premières lignes). */
+function ApercuClasseur({ classeur }: { classeur: Classeur }) {
+  const recap = classeur.feuilles.find((f): f is FeuilleRecap => f.type === "RECAP");
+  const autres = classeur.feuilles.filter((f): f is FeuilleListe | FeuilleRetraits => f.type !== "RECAP");
+  // Sans cycle au registre : dans la liste, mais pas dans le RECAP (pas de montant)
+  const sansCycle = recap ? autres.flatMap((f) => (f.type === "LISTE" ? f.blocs.flatMap((b) => b.lignes) : [])).filter((l) => !l.cycle) : [];
+  return (
+    <div className="space-y-6">
+      {sansCycle.length > 0 && (
+        <Alerte ton="jaune">
+          {nf.format(sansCycle.length)} personne(s) sans cycle au registre ({sansCycle.slice(0, 3).map((l) => l.nom).join(", ")}
+          {sansCycle.length > 3 ? "…" : ""}) : dans la liste, mais hors du RECAP (pas de montant). Indiquez leur cycle dans le registre des volontaires.
+        </Alerte>
+      )}
+      {recap && <RecapEcran recap={recap} />}
+      {autres.map((f) => (f.type === "RETRAITS" ? <RetraitsEcran key={f.nom} feuille={f} /> : <ListeEcran key={f.nom} feuille={f} />))}
+    </div>
+  );
+}
+
+const AFFICHEES = 100;
+const Plus = ({ n }: { n: number }) => (n > AFFICHEES ? <span className="text-zinc-500"> · les {AFFICHEES} premières ici, toutes dans l’Excel et le PDF</span> : null);
+
+function RecapEcran({ recap }: { recap: FeuilleRecap }) {
+  const tous = recap.departements.flatMap((d) => d.cycles);
+  const total = tous.reduce((s, c) => s + c.effectif * c.montant, 0);
+  return (
+    <section>
+      <h3 className="mb-2 text-[13px] font-semibold">
+        RECAP · {recap.periode.trim()} : {nf.format(tous.reduce((s, c) => s + c.effectif, 0))} personne(s), {fcfa(total)}
+      </h3>
+      <Tableau>
+        <thead>
+          <tr>
+            <th>Département</th>
+            <th>Cycle</th>
+            <th className="text-right">Effectif</th>
+            <th className="text-right">Montant / mois</th>
+            <th className="text-right">Total du cycle</th>
+            <th className="text-right">Total du département</th>
+          </tr>
+        </thead>
+        <tbody>
+          {recap.departements.map((d) =>
+            d.cycles.map((c, k) => (
+              <tr key={`${d.nom}-${k}`} className={k ? "" : "border-t-2 border-zinc-200"}>
+                {k === 0 && (
+                  <td rowSpan={d.cycles.length} className="align-top font-medium">
+                    {d.nom}
+                  </td>
+                )}
+                <td className="text-[12px]">{c.libelle}</td>
+                <td className="text-right tabular-nums">{c.effectif ? nf.format(c.effectif) : "—"}</td>
+                <td className="text-right tabular-nums text-zinc-500">{fcfa(c.montant)}</td>
+                <td className="text-right tabular-nums">{c.effectif ? fcfa(c.effectif * c.montant) : "—"}</td>
+                {k === 0 && (
+                  <td rowSpan={d.cycles.length} className="text-right align-top font-semibold tabular-nums">
+                    {fcfa(d.cycles.reduce((s, x) => s + x.effectif * x.montant, 0))}
+                  </td>
+                )}
+              </tr>
+            )),
+          )}
+          <tr className="border-t-2 border-zinc-300 font-semibold">
+            <td colSpan={2}>TOTAL GÉNÉRAL</td>
+            <td className="text-right tabular-nums">{nf.format(tous.reduce((s, c) => s + c.effectif, 0))}</td>
+            <td />
+            <td />
+            <td className="text-right tabular-nums">{fcfa(total)}</td>
+          </tr>
+        </tbody>
+      </Tableau>
+      <p className="mt-2 text-[12px] text-zinc-600">{recap.arrete}</p>
+    </section>
+  );
+}
+
+function ListeEcran({ feuille }: { feuille: FeuilleListe }) {
+  const n = feuille.blocs.reduce((s, b) => s + b.lignes.length, 0);
+  return (
+    <section>
+      <h3 className="mb-2 text-[13px] font-semibold">
+        {feuille.nom} : {nf.format(n)} personne(s)
+      </h3>
+      {!n ? (
+        <Vide>Personne dans cette liste.</Vide>
+      ) : (
+        feuille.blocs.map((b, bi) => (
+          <div key={bi} className="mb-4">
+            {b.titre && <div className="mb-1 text-[12px] font-semibold text-zinc-600">{b.titre}</div>}
+            <div className="mb-1 text-[12px]">
+              <Plus n={b.lignes.length} />
+            </div>
+            <Tableau>
+              <thead>
+                <tr>
+                  <th>N°</th>
+                  <th>Nom et prénoms</th>
+                  <th>Cycle</th>
+                  <th>Département</th>
+                  <th>Établissement</th>
+                  <th>Vague</th>
+                  <th className="text-right">Montant</th>
+                  <th>Téléphone</th>
+                  <th>Obs.</th>
+                </tr>
+              </thead>
+              <tbody>
+                {b.lignes.slice(0, AFFICHEES).map((l, i) => (
+                  <tr key={i}>
+                    <td className="tabular-nums text-zinc-500">{i + 1}</td>
+                    <td className="font-medium">{l.nom}</td>
+                    <td className="text-[12px]">{l.cycle || "—"}</td>
+                    <td className="text-[12px]">{l.departement || "—"}</td>
+                    <td className="text-[12px]">{l.etablissement || "—"}</td>
+                    <td className="text-[12px]">{l.vague || "—"}</td>
+                    <td className="text-right tabular-nums">{fcfa(l.montant)}</td>
+                    <td className="text-[12px]">{l.telephone || "—"}</td>
+                    <td className="text-[12px]">{l.obs || ""}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </Tableau>
+          </div>
+        ))
+      )}
+    </section>
+  );
+}
+
+function RetraitsEcran({ feuille }: { feuille: FeuilleRetraits }) {
+  const total = feuille.lignes.reduce((s, l) => s + l.montant * l.mois, 0);
+  return (
+    <section>
+      <h3 className="mb-2 text-[13px] font-semibold">
+        {feuille.nom === "RETRAITS" ? "Retraits validés" : feuille.nom === "A VALIDER" ? "Retraits à valider" : "Retraits refusés"} : {nf.format(feuille.lignes.length)} personne(s)
+        {total > 0 && <span className="font-normal text-zinc-500"> · {fcfa(total)} payés après la date d’effet</span>}
+        {feuille.sousTitre && <span className="font-normal text-zinc-500"> · {feuille.sousTitre}</span>}
+      </h3>
+      {!feuille.lignes.length ? (
+        <Vide>Personne dans cette liste.</Vide>
       ) : (
         <>
-          <div className="mb-2 text-[13px]">
-            <strong>{r.donnees.titre}</strong> : {nf.format(r.donnees.lignes.length)} personne(s)
-            {r.donnees.lignes.length > AFFICHEES && <span className="text-zinc-500"> · les {AFFICHEES} premières ici, toutes dans l’Excel et le PDF</span>}
+          <div className="mb-1 text-[12px]">
+            <Plus n={feuille.lignes.length} />
           </div>
           <Tableau>
             <thead>
               <tr>
                 <th>N°</th>
-                {r.donnees.colonnes.map((c) => (
-                  <th key={c.titre}>{c.titre}</th>
-                ))}
+                <th>Nom et prénoms</th>
+                <th>Cycle</th>
+                <th>Département</th>
+                <th className="text-right">Montant / mois</th>
+                <th className="text-right">Nombre de mois</th>
+                <th className="text-right">Total</th>
+                <th>Obs.</th>
+                <th>Date</th>
               </tr>
             </thead>
             <tbody>
-              {r.donnees.lignes.slice(0, AFFICHEES).map((l, i) => (
+              {feuille.lignes.slice(0, AFFICHEES).map((l, i) => (
                 <tr key={i}>
                   <td className="tabular-nums text-zinc-500">{i + 1}</td>
-                  {l.map((v, j) => (
-                    <td key={j} className={j === 0 ? "font-medium" : "text-[12px]"}>
-                      {v || "—"}
-                    </td>
-                  ))}
+                  <td className="font-medium">{l.nom}</td>
+                  <td className="text-[12px]">{l.cycle || "—"}</td>
+                  <td className="text-[12px]">{l.departement || "—"}</td>
+                  <td className="text-right tabular-nums">{fcfa(l.montant)}</td>
+                  <td className="text-right tabular-nums">{l.mois}</td>
+                  <td className="text-right tabular-nums">{l.mois ? fcfa(l.montant * l.mois) : "—"}</td>
+                  <td className="text-[12px]">{l.obs}</td>
+                  <td className="text-[12px] whitespace-nowrap">{l.date}</td>
                 </tr>
               ))}
             </tbody>
           </Tableau>
         </>
       )}
-    </Carte>
+    </section>
+  );
+}
+
+/** Un volontaire en poste retrouvé par son nom (pour un retrait). */
+interface Trouve {
+  id: string;
+  nomComplet: string;
+  dateNaissance: string | null;
+  departement: string | null;
+  etablissement: string | null;
+  cycle: string | null;
+  vague: string | null;
+  enAttente: boolean;
+}
+
+/**
+ * Retrait pour un autre motif que le bottin (déserteur, décès, non partant…) : une demande que le
+ * contrôle valide. « Retiré par la DDEPPSA » exige une explication (DGRHAS, 03/12/2026).
+ */
+function RetraitVolontaire({ population, fermer, apres }: { population: Population; fermer: () => void; apres: (nom: string) => void }) {
+  const V = VOLETS[population];
+  const config = useConfigEnrolement();
+  const [q, setQ] = useState("");
+  const [trouves, setTrouves] = useState<Trouve[] | null>(null);
+  const [choisi, setChoisi] = useState<Trouve | null>(null);
+  const [motif, setMotif] = useState("");
+  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [explication, setExplication] = useState("");
+  const [piece, setPiece] = useState<File | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  useEffect(() => {
+    let actif = true;
+    const t = setTimeout(() => {
+      if (q.trim().length < 3) return setTrouves(null);
+      api
+        .get<Trouve[]>(`${V.base}/recherche${qs({ q })}`)
+        .then((d) => actif && setTrouves(d))
+        .catch((e: Error) => actif && setErreur(e.message));
+    }, 400);
+    return () => {
+      actif = false;
+      clearTimeout(t);
+    };
+  }, [q, V.base]);
+  // Le passage en fonctionnaire se fait par le bottin de la Solde, pas ici
+  const motifs = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif && m.code !== "RECRUTE_FP");
+  const ddeppsa = motif === "RETIRE_DDEPPSA";
+  const manque = !choisi
+    ? "Choisissez la personne."
+    : !motif
+    ? "Choisissez le motif."
+    : !date
+    ? "Indiquez la date."
+    : ddeppsa && explication.trim().length < 10
+    ? "Expliquez pourquoi la DDEPPSA le retire (10 caractères au moins)."
+    : null;
+
+  async function envoyer() {
+    if (!choisi) return;
+    setErreur(null);
+    setEnvoi(true);
+    try {
+      const fd = new FormData();
+      fd.append("volontaireId", choisi.id);
+      fd.append("motif", motif);
+      fd.append("date", date);
+      if (explication.trim()) fd.append("explication", explication.trim());
+      if (piece) fd.append("piece", piece);
+      await api.post(`${V.base}/retrait`, fd);
+      apres(choisi.nomComplet);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  }
+
+  return (
+    <Modale titre={`Demander le retrait d’un ${V.seul}`} ouverte fermer={fermer} large>
+      <p className="mb-4 text-[13px] text-zinc-600">Déserteur, décès, non partant… La demande part au contrôle : la personne ne sort du registre qu’après sa validation. Le passage en fonctionnaire se fait par le bottin de la Solde.</p>
+      {!choisi ? (
+        <>
+          <Champ libelle={`${V.seul[0].toUpperCase()}${V.seul.slice(1)} en poste à retirer`}>
+            <Saisie autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tapez au moins 3 lettres du nom" />
+          </Champ>
+          {trouves && !trouves.length && <p className="mt-2 text-[13px] text-zinc-500">Personne en poste sous ce nom.</p>}
+          {trouves && trouves.length > 0 && (
+            <ul className="mt-2 max-h-72 space-y-1 overflow-y-auto">
+              {trouves.map((t) => (
+                <li key={t.id}>
+                  <button
+                    type="button"
+                    disabled={t.enAttente}
+                    onClick={() => setChoisi(t)}
+                    className="w-full rounded-lg px-3 py-2 text-left text-[13px] ring-1 ring-zinc-200 hover:bg-marque-50 hover:ring-marque-300 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
+                  >
+                    <span className="font-medium">{t.nomComplet}</span>
+                    <span className="block text-[11.5px] text-zinc-500">
+                      né(e) le {dateFr(t.dateNaissance)} · {t.departement ?? "département non indiqué"}
+                      {t.etablissement && ` · ${t.etablissement}`}
+                      {t.cycle && ` · ${t.cycle}`}
+                      {t.enAttente && <strong className="text-or-700"> · une sortie ou un retrait attend déjà le contrôle</strong>}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="flex items-start justify-between gap-3 rounded-xl bg-zinc-50 px-3 py-2 text-[13px] ring-1 ring-zinc-200 sm:col-span-2">
+            <div>
+              <div className="font-medium">{choisi.nomComplet}</div>
+              <div className="text-[11.5px] text-zinc-500">
+                né(e) le {dateFr(choisi.dateNaissance)} · {choisi.departement ?? "département non indiqué"}
+                {choisi.etablissement && ` · ${choisi.etablissement}`}
+                {choisi.cycle && ` · ${choisi.cycle}`}
+              </div>
+            </div>
+            <Bouton variante="discret" onClick={() => setChoisi(null)}>
+              Changer
+            </Bouton>
+          </div>
+          <Champ libelle="Motif">
+            <Liste value={motif} onChange={(e) => setMotif(e.target.value)} vide="— À choisir —" options={motifs.map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
+          </Champ>
+          <Champ libelle="À compter du" aide="Date d’effet : le décès, la désertion constatée, la décision…">
+            <Saisie type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+          </Champ>
+          <div className="sm:col-span-2">
+            <Champ libelle={ddeppsa ? "Explication (obligatoire)" : "Explication (facultative)"} aide={ddeppsa ? "« Retiré par la DDEPPSA » ne suffit pas : dites pourquoi la DDEPPSA le retire." : undefined}>
+              <Zone value={explication} onChange={(e) => setExplication(e.target.value)} placeholder={ddeppsa ? "Ex. absent de son poste depuis mars, rapport de la DDEPPSA n°…" : "Ex. acte de décès du …, rapport du chef d’établissement…"} />
+            </Champ>
+          </div>
+          <div className="sm:col-span-2">
+            <Champ libelle="Pièce jointe" aide="Facultative. Photo ou PDF (rapport, acte de décès…), 10 Mo au plus.">
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-3 py-2 text-[13px] text-zinc-600 hover:border-marque-400">
+                <Camera className="size-4 shrink-0 text-marque-700" />
+                <span className="min-w-0 flex-1 truncate">{piece ? piece.name : "Choisir un fichier"}</span>
+                {piece && (
+                  <button
+                    type="button"
+                    className="text-[12px] font-medium text-zinc-500 hover:text-red-600"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      setPiece(null);
+                    }}
+                  >
+                    Retirer
+                  </button>
+                )}
+                <input type="file" accept="image/*,.pdf" className="sr-only" onChange={(e) => setPiece(e.target.files?.[0] ?? null)} />
+              </label>
+            </Champ>
+          </div>
+        </div>
+      )}
+      {erreur && (
+        <div className="mt-4">
+          <Alerte>{erreur}</Alerte>
+        </div>
+      )}
+      <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+        {choisi && manque && <span className="mr-auto text-[12px] text-zinc-500">{manque}</span>}
+        <Bouton onClick={fermer}>Annuler</Bouton>
+        <Bouton variante="principal" disabled={envoi || !!manque} onClick={envoyer}>
+          {envoi ? <Loader2 className="animate-spin" /> : <Send />} Envoyer au contrôle
+        </Bouton>
+      </div>
+    </Modale>
   );
 }
 
