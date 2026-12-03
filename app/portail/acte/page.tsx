@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { type ActePrestation, ActeImprime } from "@/components/acte-prestation";
-import { API_URL } from "@/lib/api";
+import { API_URL, typeAffichable } from "@/lib/api";
 import { appelPublic } from "@/lib/portail";
 
 /** L'agent voit et imprime l'acte de sa demande accordée (numéro et code de suivi). */
@@ -36,6 +36,8 @@ function Acte() {
         .then(async (r) => {
           if (!r.ok) throw new Error(((await r.json().catch(() => null)) as { message?: string } | null)?.message ?? "Acte indisponible pour le moment.");
           const b = await r.blob();
+          // Seuls un PDF ou une photo s'affichent dans la page (audit du 03/12/2026)
+          if (!typeAffichable(b.type)) throw new Error("Acte illisible : demandez à la DGRHAS de déposer à nouveau l’acte signé, en PDF.");
           setM({ url: URL.createObjectURL(b), image: b.type.startsWith("image/") });
         })
         .catch((e: Error) => setErreur(e.message === "Failed to fetch" ? "Connexion impossible. Vérifiez votre accès à Internet et réessayez." : e.message));

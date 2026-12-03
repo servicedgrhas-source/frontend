@@ -235,8 +235,10 @@ async function garderAnnuaire(dep: number | null) {
     ecrire("annuaire:national", await api.get<Annuaire>("/recensement/terrain/annuaire-national"));
     indexAnnuaire = null;
     return;
-  } catch {
-    /* compte d'école : l'annuaire de son département */
+  } catch (e) {
+    // Compte d'école ou DDEPPSA (03/12/2026) : l'annuaire de son département. Une ancienne liste
+    // nationale gardée sur l'appareil est retirée (elle serait sinon lue à la place)
+    if (e instanceof ErreurApi && e.statut === 403) ecrire("annuaire:national", null);
   }
   if (!dep || frais(lire<Annuaire>(`annuaire:${dep}`)?.le)) return;
   try {

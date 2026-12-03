@@ -369,6 +369,15 @@ export function nomDeFichier(nom: string) {
     .trim();
 }
 
+/**
+ * Un fichier reçu peut-il s'afficher dans un onglet ou dans la page ? Seulement un PDF ou une photo
+ * (audit du 03/12/2026) : une page web déguisée en « demande.pdf », ouverte depuis le site, agissait
+ * dans la session de l'agent. Tout le reste est enregistré, jamais affiché.
+ */
+export function typeAffichable(type: string) {
+  return /^(application\/pdf|image\/(jpeg|png|webp))$/.test(type.split(";")[0].trim().toLowerCase());
+}
+
 function enregistrerSous(blob: Blob, nom: string) {
   const url = URL.createObjectURL(blob);
   const lien = document.createElement("a");
@@ -477,7 +486,10 @@ export const api = {
   delete: <T>(c: string) => requete<T>(c, { method: "DELETE" }),
   /** Téléchargement authentifié d'un fichier (ouvert dans un nouvel onglet). */
   async ouvrirFichier(c: string) {
-    const url = URL.createObjectURL(await suivre("reception", fichier(c)));
+    const b = await suivre("reception", fichier(c));
+    // Ni PDF ni photo : enregistré, jamais ouvert dans un onglet du site
+    if (!typeAffichable(b.type)) return enregistrerSous(b, "fichier");
+    const url = URL.createObjectURL(b);
     window.open(url, "_blank", "noopener");
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
   },
