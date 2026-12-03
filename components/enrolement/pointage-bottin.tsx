@@ -1,14 +1,15 @@
 "use client";
 
-import { BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, Send, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
+import { ArrowRightLeft, BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, RotateCcw, Send, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { PARAMS_FILTRE, type Classeur, type FeuilleListe, type FeuilleRecap, type FeuilleRetraits } from "@/components/enrolement/classeur-bourse";
 import { categoriesDe, fcfa, moisFr, nf, peutGerer, useConfigEnrolement } from "@/components/enrolement/volontaires";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, Chiffre, ChoixMois, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, Zone, ZoneFichier, cx, useConfirmation } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
+import { noter, preparer } from "@/lib/recherche-souple";
 import { accesDonne, niveauPage } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 
@@ -61,7 +62,7 @@ interface Pointage {
 }
 interface Demande {
   id: number;
-  type: "AJOUT" | "SORTIE" | "RETRAIT";
+  type: "AJOUT" | "SORTIE" | "RETRAIT" | "TRANSFERT" | "REINTEGRATION";
   etat: "A_CONTROLER" | "VALIDEE" | "REJETEE";
   nomComplet: string;
   statut: string | null;
@@ -76,7 +77,7 @@ interface Demande {
 }
 interface ReponseDemandes {
   peutValider: boolean;
-  aValider: { SORTIE: number; AJOUT: number; RETRAIT?: number };
+  aValider: { SORTIE: number; AJOUT: number; RETRAIT?: number; TRANSFERT?: number; REINTEGRATION?: number };
   demandes: Demande[];
 }
 
@@ -94,6 +95,13 @@ const COLONNES: Record<string, string> = {
   indice: "Indice",
   brut: "Salaire brut",
   banque: "Banque",
+};
+const TYPE_DEMANDE: Record<Demande["type"], { libelle: string; ton: "bleu" | "rouge" | "gris" | "jaune" | "vert" }> = {
+  AJOUT: { libelle: "Ajout", ton: "bleu" },
+  SORTIE: { libelle: "Sortie", ton: "gris" },
+  RETRAIT: { libelle: "Retrait", ton: "rouge" },
+  TRANSFERT: { libelle: "Changement de département", ton: "jaune" },
+  REINTEGRATION: { libelle: "Réintégration", ton: "vert" },
 };
 const ETATS: Record<Demande["etat"], { libelle: string; ton: "jaune" | "vert" | "rouge" }> = {
   A_CONTROLER: { libelle: "À valider", ton: "jaune" },
@@ -138,8 +146,10 @@ export function PointageBottin({ population }: { population: Population }) {
   // Recalcul après un import ou une décision : les chiffres affichés ne sont plus à jour
   const [recalcul, setRecalcul] = useState(false);
   const [ajout, setAjout] = useState(false);
-  // « Demander un retrait » (déserteur, décès, non partant…) : une demande validée par le contrôle
-  const [demandeRetrait, setDemandeRetrait] = useState(false);
+  // Retrait, changement de département, réintégration : une demande validée par le contrôle
+  const [demande, setDemande] = useState<{ genre: GenreDemande; population: Population; personne?: Trouve } | null>(null);
+  // Après une demande, « Où en est un nom ? » se relit (la demande en attente s'affiche)
+  const [version, setVersion] = useState(0);
   // Le bottin ouvert est dans l'adresse (?mois=…) : « Retour » du navigateur ramène à la liste
   useEffect(() => {
     const lire = () => setOuvert(new URLSearchParams(window.location.search).get("mois"));
@@ -177,7 +187,25 @@ export function PointageBottin({ population }: { population: Population }) {
 
   const resultats = pointage.donnees?.resultats ?? [];
   const enPoste = pointage.donnees?.enPosteParPopulation?.[population] ?? pointage.donnees?.enPoste ?? 0;
-  const aValider = (demandes.donnees?.aValider.SORTIE ?? 0) + (demandes.donnees?.aValider.AJOUT ?? 0) + (demandes.donnees?.aValider.RETRAIT ?? 0);
+  const nAValider = demandes.donnees?.aValider;
+  const aValider = (nAValider?.SORTIE ?? 0) + (nAValider?.AJOUT ?? 0) + (nAValider?.RETRAIT ?? 0) + (nAValider?.TRANSFERT ?? 0) + (nAValider?.REINTEGRATION ?? 0);
+  // Les demandes se font dans un volet que le compte gère (pas les communautaires en lecture seule)
+  const gereVolet = (p: Population) => (peutGerer(profil.role) || profil.role === "BUREAU_ETUDES") && !["LECTURE", "MASQUE"].includes(niveauPage(VOLETS[p].href, profil) ?? "");
+  const recherche = <RechercheSituation agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} />;
+  const fenetreDemande = demande && (
+    <DemandePersonne
+      genre={demande.genre}
+      population={demande.population}
+      personne={demande.personne}
+      fermer={() => setDemande(null)}
+      apres={(m) => {
+        setDemande(null);
+        setMessage(m);
+        setVersion((x) => x + 1);
+        demandes.recharger();
+      }}
+    />
+  );
   // Premier chargement ou recalcul après un import ou une décision : jamais de « 0 » trompeur
   const enCours = recalcul || (!pointage.donnees && !pointage.erreur);
   const aTraiter = (m: string) => resultats.filter((r) => r.ligne.mois === m);
@@ -194,6 +222,12 @@ export function PointageBottin({ population }: { population: Population }) {
         lectureSeule={lectureSeule}
         peutValider={!!demandes.donnees?.peutValider && !lectureSeule}
         apres={recalculer}
+        situation={
+          <>
+            {recherche}
+            {fenetreDemande}
+          </>
+        }
       />
     );
 
@@ -242,12 +276,24 @@ export function PointageBottin({ population }: { population: Population }) {
           ton="jaune"
           libelle="Demandes à valider"
           valeur={!demandes.donnees ? <EnCalcul /> : nf.format(aValider)}
-          detail={demandes.donnees ? `${nf.format(demandes.donnees.aValider.SORTIE)} sortie(s) · ${nf.format(demandes.donnees.aValider.RETRAIT ?? 0)} retrait(s)${population === "VOLONTAIRE" ? ` · ${nf.format(demandes.donnees.aValider.AJOUT)} ajout(s)` : ""}` : "Chargement…"}
+          detail={
+            nAValider
+              ? [
+                  `${nf.format(nAValider.SORTIE)} sortie(s)`,
+                  `${nf.format(nAValider.RETRAIT ?? 0)} retrait(s)`,
+                  `${nf.format(nAValider.TRANSFERT ?? 0)} changement(s) de département`,
+                  `${nf.format(nAValider.REINTEGRATION ?? 0)} réintégration(s)`,
+                  population === "VOLONTAIRE" ? `${nf.format(nAValider.AJOUT)} ajout(s)` : "",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
+              : "Chargement…"
+          }
         />
         <Chiffre icone={<FileSearch />} ton="bleu" libelle="Bottins importés dans ce volet" valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)} detail={`${nf.format(pointage.donnees?.lignes ?? 0)} personne(s) lue(s) en tout`} />
       </div>
 
-      <RechercheSituation />
+      {recherche}
 
       <Carte titre="Bottins importés">
         <p className="-mt-2 mb-4 text-[12px] text-zinc-500">Un bottin par mois de premier salaire. Cliquez sur un bottin pour y entrer : ses personnes, celles à traiter et la suite donnée à chacune.</p>
@@ -306,7 +352,7 @@ export function PointageBottin({ population }: { population: Population }) {
         )}
       </Carte>
 
-      <Demandes population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} ajouter={population === "VOLONTAIRE" && gerer ? () => setAjout(true) : undefined} retirer={gerer ? () => setDemandeRetrait(true) : undefined} />
+      <Demandes population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} ajouter={population === "VOLONTAIRE" && gerer ? () => setAjout(true) : undefined} demander={gerer ? (genre) => setDemande({ genre, population }) : undefined} />
 
       <Listes population={population} />
 
@@ -321,17 +367,7 @@ export function PointageBottin({ population }: { population: Population }) {
           }}
         />
       )}
-      {demandeRetrait && (
-        <RetraitVolontaire
-          population={population}
-          fermer={() => setDemandeRetrait(false)}
-          apres={(nom) => {
-            setDemandeRetrait(false);
-            setMessage(`Retrait de ${nom} envoyé au contrôle. La personne reste payée jusqu’à la validation.`);
-            demandes.recharger();
-          }}
-        />
-      )}
+      {fenetreDemande}
       {ajout && (
         <AjoutVolontaire
           fermer={() => setAjout(false)}
@@ -519,6 +555,7 @@ function DetailBottin({
   lectureSeule,
   peutValider,
   apres,
+  situation,
 }: {
   population: Population;
   mois: string;
@@ -529,6 +566,8 @@ function DetailBottin({
   lectureSeule: boolean;
   peutValider: boolean;
   apres: () => Promise<void>;
+  /** « Où en est un nom ? » et sa fenêtre de demande (gérées par la page). */
+  situation: ReactNode;
 }) {
   const V = VOLETS[population];
   const d = useApi<DetailMois>(`${V.base}/mois/${mois}`);
@@ -563,8 +602,17 @@ function DetailBottin({
   const lignes = d.donnees?.lignes ?? [];
   const aTraiter = new Set(resultats.map((r) => r.ligne.id));
   const compte = (e: Demande["etat"]) => lignes.filter((l) => l.etat === e).length;
-  const cle = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase();
-  const visibles = lignes.filter((l) => (onglet === "TOUT" || l.etat === onglet) && (!recherche.trim() || cle(`${l.nomComplet} ${l.matricule ?? ""} ${l.personne ?? ""}`).includes(cle(recherche.trim()))));
+  // Recherche souple (sons, fautes, ordre des mots, accents) sur le nom au bottin et le nom au registre ; le matricule tel quel
+  const requete = useMemo(() => (recherche.trim() ? preparer(recherche) : null), [recherche]);
+  const prepares = useMemo(() => new Map((d.donnees?.lignes ?? []).map((l) => [l.id, [preparer(l.nomComplet), l.personne ? preparer(l.personne) : null] as const])), [d.donnees]);
+  const correspond = (l: DetailMois["lignes"][number]) => {
+    if (!requete?.sons.length) return true;
+    const m = recherche.replace(/\s+/g, "").toUpperCase();
+    if (l.matricule && m.length >= 3 && l.matricule.toUpperCase().includes(m)) return true;
+    const [a, b] = prepares.get(l.id) ?? [preparer(l.nomComplet), null];
+    return noter(requete, a) >= 0.6 || (!!b && noter(requete, b) >= 0.6);
+  };
+  const visibles = lignes.filter((l) => (onglet === "TOUT" || l.etat === onglet) && correspond(l));
   const AFFICHEES = 200;
   const recharger = async () => {
     await apres();
@@ -596,7 +644,7 @@ function DetailBottin({
           )}
         </div>
       )}
-      <RechercheSituation />
+      {situation}
       {/* Ce bottin au modèle de la bourse : payés (période de ce bottin, RETRAITS, RECAP), retraits, ajoutés */}
       <Listes population={population} mois={mois} />
       <Segments
@@ -618,7 +666,7 @@ function DetailBottin({
       ) : (
         <Carte>
           <div className="mb-3 max-w-sm">
-            <Saisie value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Chercher un nom ou un matricule" aria-label="Chercher" />
+            <Saisie value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Chercher un nom (une faute ne gêne pas) ou un matricule" aria-label="Chercher" />
           </div>
           {d.erreur && !d.donnees ? (
             <Alerte>{d.erreur}</Alerte>
@@ -960,7 +1008,7 @@ function Demandes({
   apres,
   message,
   ajouter,
-  retirer,
+  demander,
 }: {
   population: Population;
   lectureSeule: boolean;
@@ -969,7 +1017,7 @@ function Demandes({
   apres: () => void;
   message: (m: string) => void;
   ajouter?: () => void;
-  retirer?: () => void;
+  demander?: (genre: GenreDemande) => void;
 }) {
   const V = VOLETS[population];
   const [etat, setEtat] = useState<Demande["etat"]>("A_CONTROLER");
@@ -1005,12 +1053,20 @@ function Demandes({
     <Carte
       titre="Demandes à valider et suites données"
       actions={
-        ajouter || retirer ? (
+        ajouter || demander ? (
           <div className="flex flex-wrap gap-2">
-            {retirer && (
-              <Bouton onClick={retirer}>
-                <UserMinus /> Demander un retrait
-              </Bouton>
+            {demander && (
+              <>
+                <Bouton onClick={() => demander("RETRAIT")}>
+                  <UserMinus /> Demander un retrait
+                </Bouton>
+                <Bouton onClick={() => demander("TRANSFERT")}>
+                  <ArrowRightLeft /> Changer de département
+                </Bouton>
+                <Bouton onClick={() => demander("REINTEGRATION")}>
+                  <RotateCcw /> Réintégrer
+                </Bouton>
+              </>
             )}
             {ajouter && (
               <Bouton variante="principal" onClick={ajouter}>
@@ -1094,7 +1150,7 @@ function Demandes({
                       </td>
                     )}
                     <td className="whitespace-nowrap">
-                      <Badge ton={d.type === "AJOUT" ? "bleu" : d.type === "RETRAIT" ? "rouge" : "gris"}>{d.type === "AJOUT" ? "Ajout" : d.type === "RETRAIT" ? "Retrait" : "Sortie"}</Badge>
+                      <Badge ton={TYPE_DEMANDE[d.type].ton}>{TYPE_DEMANDE[d.type].libelle}</Badge>
                       <div className="mt-1 text-[11px] text-zinc-500">n° {d.id}</div>
                     </td>
                     <td>
@@ -1106,7 +1162,29 @@ function Demandes({
                       </div>
                     </td>
                     <td className="text-[12px]">
-                      {d.type === "RETRAIT" ? (
+                      {d.type === "TRANSFERT" || d.type === "REINTEGRATION" ? (
+                        <>
+                          {d.type === "TRANSFERT" ? (
+                            <>
+                              <strong>{String(x.departement ?? "?")}</strong> → <strong>{String(x.versDepartement ?? "")}</strong>
+                              {x.versEtablissement && ` (${x.versEtablissement})`} · {String(x.motifLibelle ?? "")} · à compter du {dateFr(x.date)}
+                            </>
+                          ) : (
+                            <>
+                              Retiré pour <strong>{String(x.motifSortieLibelle ?? "?")}</strong>
+                              {x.dateSortie && ` le ${dateFr(x.dateSortie)}`} · reprise le <strong>{dateFr(x.date)}</strong>
+                            </>
+                          )}
+                          {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
+                          {d.photos.presence && (
+                            <div className="mt-1">
+                              <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/piece`).catch((e: Error) => setProbleme(e.message))}>
+                                <Camera /> Pièce jointe
+                              </Bouton>
+                            </div>
+                          )}
+                        </>
+                      ) : d.type === "RETRAIT" ? (
                         <>
                           Motif : <strong>{String(x.motifLibelle ?? x.motif ?? "")}</strong> · à compter du {dateFr(x.date)}
                           {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
@@ -1191,7 +1269,7 @@ function Demandes({
               <Bouton disabled={!coches.size || occupe} onClick={() => setRefus(true)}>
                 <XCircle /> Refuser ({coches.size})
               </Bouton>
-              <span className="text-[12px] text-zinc-500">Valider une sortie : la personne sort du registre et devient fonctionnaire ou contractuelle. Valider un retrait : la personne sort du registre pour le motif donné. Valider un ajout : le volontaire entre dans le registre.</span>
+              <span className="text-[12px] text-zinc-500">Valider une sortie : la personne sort du registre et devient fonctionnaire ou contractuelle. Valider un retrait : la personne sort du registre pour le motif donné. Un changement de département : son département change (listes et RECAP). Une réintégration : la bourse reprend. Valider un ajout : le volontaire entre dans le registre.</span>
             </div>
           )}
         </>
@@ -1529,7 +1607,7 @@ function RetraitsEcran({ feuille }: { feuille: FeuilleRetraits }) {
   );
 }
 
-/** Un volontaire en poste retrouvé par son nom (pour un retrait). */
+/** Une personne d'un volet retrouvée par son nom (pour une demande). */
 interface Trouve {
   id: string;
   nomComplet: string;
@@ -1538,20 +1616,60 @@ interface Trouve {
   etablissement: string | null;
   cycle: string | null;
   vague: string | null;
-  enAttente: boolean;
+  /** Retirée : son motif et sa date de sortie. */
+  motif?: string | null;
+  dateSortie?: string | null;
+  reintegrable?: boolean;
+  /** Une demande sur cette personne attend déjà le contrôle (laquelle). */
+  enAttente: string | null;
+}
+
+/** Les trois demandes sur une personne du registre, validées par le contrôle. */
+export type GenreDemande = "RETRAIT" | "TRANSFERT" | "REINTEGRATION";
+const GENRES: Record<GenreDemande, { titre: string; envoye: string; explique: string; chercher: string }> = {
+  RETRAIT: {
+    titre: "Demander un retrait",
+    envoye: "Retrait de {nom} envoyé au contrôle. La personne reste payée jusqu’à la validation.",
+    explique: "Déserteur, décès, non partant… La personne ne sort du registre qu’après la validation du contrôle. Le passage en fonctionnaire se fait par le bottin de la Solde.",
+    chercher: "en bourse",
+  },
+  TRANSFERT: {
+    titre: "Changer de département",
+    envoye: "Changement de département de {nom} envoyé au contrôle. Le département change après la validation.",
+    explique: "Ex. il quitte la Sangha pour Pointe-Noire (maladie, famille…). Après la validation du contrôle, son département change : les listes et le RECAP le comptent dans le nouveau.",
+    chercher: "en bourse",
+  },
+  REINTEGRATION: {
+    titre: "Demander une réintégration",
+    envoye: "Réintégration de {nom} envoyée au contrôle. La bourse reprend après la validation.",
+    explique: "Pour une personne retirée qui revient (retour au poste, retrait par erreur…). Après la validation du contrôle, la bourse reprend le mois de la reprise. Un décès ou un passage en fonctionnaire ne se réintègre pas.",
+    chercher: "retirées",
+  },
+};
+
+interface References {
+  diplomes: { code: string; libelle: string; categorie: string | null }[];
+  motifsTransfert: { code: string; libelle: string }[];
 }
 
 /**
- * Retrait pour un autre motif que le bottin (déserteur, décès, non partant…) : une demande que le
- * contrôle valide. « Retiré par la DDEPPSA » exige une explication (DGRHAS, 03/12/2026).
+ * Demande sur une personne du registre (DGRHAS, 03/12/2026) : retrait (motif ; « Retiré par la
+ * DDEPPSA » à expliquer), changement de département (motif et explication obligatoires) ou
+ * réintégration d'un retiré (explication obligatoire). Le nom se cherche de façon souple. Ouverte
+ * aussi depuis « Où en est un nom ? », la personne déjà choisie.
  */
-function RetraitVolontaire({ population, fermer, apres }: { population: Population; fermer: () => void; apres: (nom: string) => void }) {
+function DemandePersonne({ genre, population, personne, fermer, apres }: { genre: GenreDemande; population: Population; personne?: Trouve; fermer: () => void; apres: (message: string) => void }) {
   const V = VOLETS[population];
+  const G = GENRES[genre];
+  const { refs } = useSession();
   const config = useConfigEnrolement();
+  const references = useApi<References>(genre === "TRANSFERT" ? `${V.base}/references` : null);
   const [q, setQ] = useState("");
   const [trouves, setTrouves] = useState<Trouve[] | null>(null);
-  const [choisi, setChoisi] = useState<Trouve | null>(null);
+  const [choisi, setChoisi] = useState<Trouve | null>(personne ?? null);
   const [motif, setMotif] = useState("");
+  const [departement, setDepartement] = useState("");
+  const [etablissement, setEtablissement] = useState("");
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [explication, setExplication] = useState("");
   const [piece, setPiece] = useState<File | null>(null);
@@ -1562,7 +1680,7 @@ function RetraitVolontaire({ population, fermer, apres }: { population: Populati
     const t = setTimeout(() => {
       if (q.trim().length < 3) return setTrouves(null);
       api
-        .get<Trouve[]>(`${V.base}/recherche${qs({ q })}`)
+        .get<Trouve[]>(`${V.base}/recherche${qs({ q, statut: genre === "REINTEGRATION" ? "SORTI" : undefined })}`)
         .then((d) => actif && setTrouves(d))
         .catch((e: Error) => actif && setErreur(e.message));
     }, 400);
@@ -1570,18 +1688,23 @@ function RetraitVolontaire({ population, fermer, apres }: { population: Populati
       actif = false;
       clearTimeout(t);
     };
-  }, [q, V.base]);
+  }, [q, V.base, genre]);
   // Le passage en fonctionnaire se fait par le bottin de la Solde, pas ici
-  const motifs = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif && m.code !== "RECRUTE_FP");
-  const ddeppsa = motif === "RETIRE_DDEPPSA";
+  const motifsRetrait = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif && m.code !== "RECRUTE_FP");
+  const explicationObligatoire = genre !== "RETRAIT" || motif === "RETIRE_DDEPPSA";
+  const bloque = choisi?.enAttente ? `Une demande (${choisi.enAttente}) attend déjà le contrôle pour cette personne.` : choisi && genre === "REINTEGRATION" && choisi.reintegrable === false ? `Retiré pour « ${choisi.motif} » : la réintégration n’est pas permise.` : null;
   const manque = !choisi
     ? "Choisissez la personne."
-    : !motif
+    : bloque
+    ? bloque
+    : genre === "TRANSFERT" && !departement
+    ? "Choisissez le nouveau département."
+    : genre !== "REINTEGRATION" && !motif
     ? "Choisissez le motif."
     : !date
     ? "Indiquez la date."
-    : ddeppsa && explication.trim().length < 10
-    ? "Expliquez pourquoi la DDEPPSA le retire (10 caractères au moins)."
+    : explicationObligatoire && explication.trim().length < 10
+    ? "Écrivez l’explication (10 caractères au moins)."
     : null;
 
   async function envoyer() {
@@ -1591,12 +1714,14 @@ function RetraitVolontaire({ population, fermer, apres }: { population: Populati
     try {
       const fd = new FormData();
       fd.append("volontaireId", choisi.id);
-      fd.append("motif", motif);
       fd.append("date", date);
+      if (motif) fd.append("motif", motif);
+      if (departement) fd.append("departementId", departement);
+      if (etablissement.trim()) fd.append("etablissement", etablissement.trim());
       if (explication.trim()) fd.append("explication", explication.trim());
       if (piece) fd.append("piece", piece);
-      await api.post(`${V.base}/retrait`, fd);
-      apres(choisi.nomComplet);
+      await api.post(`${V.base}/${genre === "RETRAIT" ? "retrait" : genre === "TRANSFERT" ? "transfert" : "reintegration"}`, fd);
+      apres(G.envoye.replace("{nom}", choisi.nomComplet));
     } catch (e) {
       setErreur((e as Error).message);
     } finally {
@@ -1604,31 +1729,34 @@ function RetraitVolontaire({ population, fermer, apres }: { population: Populati
     }
   }
 
+  const fiche = (t: Trouve) => (
+    <>
+      né(e) le {dateFr(t.dateNaissance)} · {t.departement ?? "département non indiqué"}
+      {t.etablissement && ` · ${t.etablissement}`}
+      {t.cycle && ` · ${t.cycle}`}
+      {t.motif && ` · retiré : ${t.motif}${t.dateSortie ? ` le ${dateFr(t.dateSortie)}` : ""}`}
+    </>
+  );
+
   return (
-    <Modale titre={`Demander le retrait d’un ${V.seul}`} ouverte fermer={fermer} large>
-      <p className="mb-4 text-[13px] text-zinc-600">Déserteur, décès, non partant… La demande part au contrôle : la personne ne sort du registre qu’après sa validation. Le passage en fonctionnaire se fait par le bottin de la Solde.</p>
+    <Modale titre={`${G.titre} (${V.seul})`} ouverte fermer={fermer} large>
+      <p className="mb-4 text-[13px] text-zinc-600">{G.explique}</p>
       {!choisi ? (
         <>
-          <Champ libelle={`${V.seul[0].toUpperCase()}${V.seul.slice(1)} en poste à retirer`}>
-            <Saisie autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tapez au moins 3 lettres du nom" />
+          <Champ libelle={`${V.seul[0].toUpperCase()}${V.seul.slice(1)} (personnes ${G.chercher})`} aide="Tapez le nom comme vous l’entendez : l’ordre des mots, les accents et une faute ne gênent pas.">
+            <Saisie autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ex. MOUANDA Jean Paul" />
           </Champ>
-          {trouves && !trouves.length && <p className="mt-2 text-[13px] text-zinc-500">Personne en poste sous ce nom.</p>}
+          {trouves && !trouves.length && <p className="mt-2 text-[13px] text-zinc-500">Personne {G.chercher === "retirées" ? "de retiré" : "en bourse"} sous ce nom. Essayez avec moins de mots ou une autre orthographe.</p>}
           {trouves && trouves.length > 0 && (
             <ul className="mt-2 max-h-72 space-y-1 overflow-y-auto">
               {trouves.map((t) => (
                 <li key={t.id}>
-                  <button
-                    type="button"
-                    disabled={t.enAttente}
-                    onClick={() => setChoisi(t)}
-                    className="w-full rounded-lg px-3 py-2 text-left text-[13px] ring-1 ring-zinc-200 hover:bg-marque-50 hover:ring-marque-300 disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:bg-transparent"
-                  >
+                  <button type="button" onClick={() => setChoisi(t)} className="w-full rounded-lg px-3 py-2 text-left text-[13px] ring-1 ring-zinc-200 hover:bg-marque-50 hover:ring-marque-300">
                     <span className="font-medium">{t.nomComplet}</span>
                     <span className="block text-[11.5px] text-zinc-500">
-                      né(e) le {dateFr(t.dateNaissance)} · {t.departement ?? "département non indiqué"}
-                      {t.etablissement && ` · ${t.etablissement}`}
-                      {t.cycle && ` · ${t.cycle}`}
-                      {t.enAttente && <strong className="text-or-700"> · une sortie ou un retrait attend déjà le contrôle</strong>}
+                      {fiche(t)}
+                      {t.enAttente && <strong className="text-or-700"> · {t.enAttente} en attente du contrôle</strong>}
+                      {genre === "REINTEGRATION" && t.reintegrable === false && <strong className="text-rouge-700"> · ne se réintègre pas</strong>}
                     </span>
                   </button>
                 </li>
@@ -1641,29 +1769,52 @@ function RetraitVolontaire({ population, fermer, apres }: { population: Populati
           <div className="flex items-start justify-between gap-3 rounded-xl bg-zinc-50 px-3 py-2 text-[13px] ring-1 ring-zinc-200 sm:col-span-2">
             <div>
               <div className="font-medium">{choisi.nomComplet}</div>
-              <div className="text-[11.5px] text-zinc-500">
-                né(e) le {dateFr(choisi.dateNaissance)} · {choisi.departement ?? "département non indiqué"}
-                {choisi.etablissement && ` · ${choisi.etablissement}`}
-                {choisi.cycle && ` · ${choisi.cycle}`}
-              </div>
+              <div className="text-[11.5px] text-zinc-500">{fiche(choisi)}</div>
             </div>
             <Bouton variante="discret" onClick={() => setChoisi(null)}>
               Changer
             </Bouton>
           </div>
-          <Champ libelle="Motif">
-            <Liste value={motif} onChange={(e) => setMotif(e.target.value)} vide="— À choisir —" options={motifs.map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
-          </Champ>
-          <Champ libelle="À compter du" aide="Date d’effet : le décès, la désertion constatée, la décision…">
+          {bloque && (
+            <div className="sm:col-span-2">
+              <Alerte ton="jaune">{bloque}</Alerte>
+            </div>
+          )}
+          {genre === "RETRAIT" && (
+            <Champ libelle="Motif *">
+              <Liste value={motif} onChange={(e) => setMotif(e.target.value)} vide="— À choisir —" options={motifsRetrait.map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
+            </Champ>
+          )}
+          {genre === "TRANSFERT" && (
+            <>
+              <Champ libelle="Nouveau département *" aide={choisi.departement ? `Aujourd’hui : ${choisi.departement}` : undefined}>
+                <Liste value={departement} onChange={(e) => setDepartement(e.target.value)} vide="— À choisir —" options={refs.departements.filter((d) => d.nom !== choisi.departement).map((d) => ({ valeur: String(d.id), libelle: d.nom }))} />
+              </Champ>
+              <Champ libelle="Motif *">
+                <Liste value={motif} onChange={(e) => setMotif(e.target.value)} vide="— À choisir —" options={(references.donnees?.motifsTransfert ?? []).map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
+              </Champ>
+              <Champ libelle="Nouvel établissement" aide="Facultatif : s’il est déjà connu.">
+                <SaisieReferentiel liste="ETABLISSEMENT" valeur={etablissement} changer={setEtablissement} departementId={departement ? Number(departement) : undefined} />
+              </Champ>
+            </>
+          )}
+          <Champ libelle={genre === "REINTEGRATION" ? "Date de reprise *" : genre === "TRANSFERT" ? "À compter du *" : "À compter du *"} aide={genre === "REINTEGRATION" ? "La bourse reprend ce mois-là." : "Date d’effet."}>
             <Saisie type="date" value={date} onChange={(e) => setDate(e.target.value)} />
           </Champ>
           <div className="sm:col-span-2">
-            <Champ libelle={ddeppsa ? "Explication (obligatoire)" : "Explication (facultative)"} aide={ddeppsa ? "« Retiré par la DDEPPSA » ne suffit pas : dites pourquoi la DDEPPSA le retire." : undefined}>
-              <Zone value={explication} onChange={(e) => setExplication(e.target.value)} placeholder={ddeppsa ? "Ex. absent de son poste depuis mars, rapport de la DDEPPSA n°…" : "Ex. acte de décès du …, rapport du chef d’établissement…"} />
+            <Champ
+              libelle={explicationObligatoire ? "Explication *" : "Explication (facultative)"}
+              aide={genre === "RETRAIT" && motif === "RETIRE_DDEPPSA" ? "« Retiré par la DDEPPSA » ne suffit pas : dites pourquoi la DDEPPSA le retire." : explicationObligatoire ? "Obligatoire : ce que le contrôle doit savoir pour valider." : undefined}
+            >
+              <Zone
+                value={explication}
+                onChange={(e) => setExplication(e.target.value)}
+                placeholder={genre === "TRANSFERT" ? "Ex. malade, suivi médical à Pointe-Noire, certificat médical du …" : genre === "REINTEGRATION" ? "Ex. revenu à son poste le …, rapport du chef d’établissement" : "Ex. acte de décès du …, rapport du chef d’établissement…"}
+              />
             </Champ>
           </div>
           <div className="sm:col-span-2">
-            <Champ libelle="Pièce jointe" aide="Facultative. Photo ou PDF (rapport, acte de décès…), 10 Mo au plus.">
+            <Champ libelle="Pièce jointe" aide="Facultative. Photo ou PDF (certificat, rapport, acte…), 10 Mo au plus.">
               <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-3 py-2 text-[13px] text-zinc-600 hover:border-marque-400">
                 <Camera className="size-4 shrink-0 text-marque-700" />
                 <span className="min-w-0 flex-1 truncate">{piece ? piece.name : "Choisir un fichier"}</span>
@@ -1709,6 +1860,7 @@ interface Situation {
   lieuNaissance: string | null;
   population: Population;
   enBourse: boolean;
+  reintegrable: boolean;
   motif: string | null;
   dateSortie: string | null;
   observation: string | null;
@@ -1721,13 +1873,15 @@ interface Situation {
   dernierMoisPaye: string | null;
   enAttente: { type: string; motif: string | null; le: string } | null;
 }
+const LIBELLE_ATTENTE: Record<string, string> = { RETRAIT: "Retrait demandé", SORTIE: "Sortie demandée (premier salaire au bottin)", TRANSFERT: "Changement de département demandé", REINTEGRATION: "Réintégration demandée" };
 
 /**
- * « Où en est tel nom ? » (DGRHAS, 03/12/2026) : on vient demander au pointage la situation d'une
+ * « Où en est un nom ? » (DGRHAS, 03/12/2026) : on vient demander au pointage la situation d'une
  * personne. Volontaires et communautaires, en bourse ou retirés (motif, date). Recherche souple :
- * ordre des mots, accents, début de mot, faute de frappe.
+ * sons, ordre des mots, accents, début de mot, faute de frappe. Depuis chaque personne : retirer,
+ * changer de département ou réintégrer (si le compte gère ce volet).
  */
-function RechercheSituation() {
+function RechercheSituation({ agir, peutAgir, version = 0 }: { agir?: (genre: GenreDemande, population: Population, p: Trouve) => void; peutAgir?: (population: Population) => boolean; version?: number }) {
   const [q, setQ] = useState("");
   const [r, setR] = useState<{ total: number; personnes: Situation[] } | null>(null);
   const [enCours, setEnCours] = useState(false);
@@ -1751,10 +1905,23 @@ function RechercheSituation() {
       actif = false;
       clearTimeout(t);
     };
-  }, [q]);
+  }, [q, version]);
+  const trouve = (p: Situation): Trouve => ({
+    id: p.id,
+    nomComplet: p.nom,
+    dateNaissance: p.naissance,
+    departement: p.departement,
+    etablissement: p.etablissement,
+    cycle: p.cycle,
+    vague: p.vague,
+    motif: p.motif,
+    dateSortie: p.dateSortie,
+    reintegrable: p.reintegrable,
+    enAttente: null,
+  });
   return (
     <Carte titre="Où en est un nom ?">
-      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Volontaires et communautaires, en bourse ou retirés. Tapez le nom et les prénoms, dans n’importe quel ordre : une faute de frappe ne gêne pas.</p>
+      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Volontaires et communautaires, en bourse ou retirés. Tapez le nom comme vous l’entendez : l’ordre des mots, les accents et une faute ne gênent pas. Depuis une personne : la retirer, changer son département ou la réintégrer.</p>
       <div className="relative">
         <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ex. MOUANDA Jean Paul" aria-label="Nom à chercher" />
         {enCours && <Loader2 className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-zinc-400" />}
@@ -1764,41 +1931,70 @@ function RechercheSituation() {
           <Alerte>{erreur}</Alerte>
         </div>
       )}
-      {r && !r.personnes.length && <p className="mt-3 text-[13px] text-zinc-500">Personne sous ce nom chez les volontaires ni chez les communautaires. Vérifiez l’orthographe ou tapez moins de mots.</p>}
+      {r && !r.personnes.length && <p className="mt-3 text-[13px] text-zinc-500">Personne sous ce nom chez les volontaires ni chez les communautaires. Essayez avec moins de mots ou une autre orthographe.</p>}
       {r && r.personnes.length > 0 && (
         <>
           <div className="mt-3 mb-2 text-[12px] text-zinc-500">
             {nf.format(r.total)} personne(s) trouvée(s){r.total > r.personnes.length ? `, les ${r.personnes.length} plus proches ici : ajoutez un prénom pour réduire` : ""}.
           </div>
           <ul className="space-y-2">
-            {r.personnes.map((p) => (
-              <li key={p.id} className="rounded-xl px-3 py-2.5 text-[13px] ring-1 ring-zinc-200">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold">{p.nom}</span>
-                  <Badge ton={p.population === "COMMUNAUTAIRE" ? "jaune" : "bleu"}>{p.population === "COMMUNAUTAIRE" ? "Communautaire" : "Volontaire"}</Badge>
-                  {p.enBourse ? <Badge ton="vert">En bourse</Badge> : <Badge ton="rouge">Retiré{p.motif ? ` : ${p.motif}` : ""}</Badge>}
-                </div>
-                <div className="mt-0.5 text-[12px] text-zinc-600">
-                  né(e) le {dateFr(p.naissance)}
-                  {p.lieuNaissance && ` à ${p.lieuNaissance}`} · {p.departement ?? "département non indiqué"}
-                  {p.etablissement && ` · ${p.etablissement}`}
-                  {p.cycle && ` · ${p.cycle}`}
-                  {p.vague && ` · vague ${p.vague}`}
-                  {p.telephone && ` · ${p.telephone}`}
-                </div>
-                <div className="mt-0.5 text-[12px] text-zinc-500">
-                  {!p.enBourse && `Sorti le ${dateFr(p.dateSortie)} · `}
-                  {p.dernierMoisPaye ? `dernier mois payé : ${moisFr(p.dernierMoisPaye)}` : "aucun mois payé dans les états validés"}
-                  {p.premierMois && ` · premier mois : ${moisFr(p.premierMois)}`}
-                </div>
-                {!p.enBourse && p.observation && <div className="mt-0.5 text-[11.5px] text-zinc-500">« {p.observation} »</div>}
-                {p.enAttente && (
-                  <div className="mt-1 text-[12px] font-medium text-or-700">
-                    {p.enAttente.type === "RETRAIT" ? `Retrait demandé${p.enAttente.motif ? ` (${p.enAttente.motif})` : ""}` : p.enAttente.type === "SORTIE" ? "Sortie demandée (premier salaire au bottin)" : "Demande"} le {jour(p.enAttente.le)} : attend le contrôle.
+            {r.personnes.map((p) => {
+              const actions = agir && peutAgir?.(p.population) && !p.enAttente;
+              return (
+                <li key={p.id} className="rounded-xl px-3 py-2.5 text-[13px] ring-1 ring-zinc-200">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold">{p.nom}</span>
+                        <Badge ton={p.population === "COMMUNAUTAIRE" ? "jaune" : "bleu"}>{p.population === "COMMUNAUTAIRE" ? "Communautaire" : "Volontaire"}</Badge>
+                        {p.enBourse ? <Badge ton="vert">En bourse</Badge> : <Badge ton="rouge">Retiré{p.motif ? ` : ${p.motif}` : ""}</Badge>}
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-zinc-600">
+                        né(e) le {dateFr(p.naissance)}
+                        {p.lieuNaissance && ` à ${p.lieuNaissance}`} · {p.departement ?? "département non indiqué"}
+                        {p.etablissement && ` · ${p.etablissement}`}
+                        {p.cycle && ` · ${p.cycle}`}
+                        {p.vague && ` · vague ${p.vague}`}
+                        {p.telephone && ` · ${p.telephone}`}
+                      </div>
+                      <div className="mt-0.5 text-[12px] text-zinc-500">
+                        {!p.enBourse && `Sorti le ${dateFr(p.dateSortie)} · `}
+                        {p.dernierMoisPaye ? `dernier mois payé : ${moisFr(p.dernierMoisPaye)}` : "aucun mois payé dans les états validés"}
+                        {p.premierMois && ` · premier mois : ${moisFr(p.premierMois)}`}
+                      </div>
+                      {!p.enBourse && p.observation && <div className="mt-0.5 text-[11.5px] text-zinc-500">« {p.observation} »</div>}
+                      {p.enAttente && (
+                        <div className="mt-1 text-[12px] font-medium text-or-700">
+                          {LIBELLE_ATTENTE[p.enAttente.type] ?? "Demande"}
+                          {p.enAttente.motif ? ` (${p.enAttente.motif})` : ""} le {jour(p.enAttente.le)} : attend le contrôle.
+                        </div>
+                      )}
+                      {!p.enBourse && !p.reintegrable && <div className="mt-0.5 text-[11.5px] text-zinc-500">Ce motif de sortie ne se réintègre pas.</div>}
+                    </div>
+                    {actions && (
+                      <div className="flex shrink-0 flex-wrap gap-1.5">
+                        {p.enBourse ? (
+                          <>
+                            <Bouton variante="discret" onClick={() => agir("TRANSFERT", p.population, trouve(p))}>
+                              <ArrowRightLeft /> Changer de département
+                            </Bouton>
+                            <Bouton variante="discret" onClick={() => agir("RETRAIT", p.population, trouve(p))}>
+                              <UserMinus /> Retirer
+                            </Bouton>
+                          </>
+                        ) : (
+                          p.reintegrable && (
+                            <Bouton variante="discret" onClick={() => agir("REINTEGRATION", p.population, trouve(p))}>
+                              <RotateCcw /> Demander la réintégration
+                            </Bouton>
+                          )
+                        )}
+                      </div>
+                    )}
                   </div>
-                )}
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ul>
         </>
       )}
@@ -1829,6 +2025,12 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const [connus, setConnus] = useState<PersonneConnue[]>([]);
+  // Le diplôme se choisit dans la liste de la saisie des enrôlements ; le cycle se propose tout seul
+  const references = useApi<References>("/enrolement/bottin/references");
+  const [diplomeCode, setDiplomeCode] = useState("");
+  const [precision, setPrecision] = useState("");
+  const diplomeChoisi = references.donnees?.diplomes.find((d) => d.code === diplomeCode);
+  const diplome = !diplomeChoisi ? "" : diplomeChoisi.code === "AUTRE" ? precision.trim() : precision.trim() ? `${diplomeChoisi.libelle} — ${precision.trim()}` : diplomeChoisi.libelle;
   const nomSaisi = f.nomComplet ?? "";
   const naissanceSaisie = f.dateNaissance ?? "";
   // Comme à la saisie des enrôlements : la personne est-elle déjà connue quelque part, et où ?
@@ -1879,6 +2081,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
     try {
       const fd = new FormData();
       for (const [k, v] of Object.entries(f)) if (v) fd.append(k, v);
+      fd.append("diplome", diplome);
       if (forcer) fd.append("forcer", "true");
       if (presence) fd.append("presence", presence);
       if (priseService) fd.append("priseService", priseService);
@@ -1926,7 +2129,22 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
             </Alerte>
           </div>
         )}
-        {champ("diplome", "Diplôme")}
+        <Champ libelle="Diplôme *" aide="Comme à la saisie des enrôlements : choisissez-le, le cycle se propose tout seul.">
+          <Liste
+            value={diplomeCode}
+            onChange={(e) => {
+              const d = references.donnees?.diplomes.find((x) => x.code === e.target.value);
+              setDiplomeCode(e.target.value);
+              const cycle = categoriesDe(config.donnees?.configuration, "VOLONTAIRE").find((c) => c.actif && c.code === d?.categorie);
+              if (cycle) setF({ ...f, categorie: cycle.code });
+            }}
+            vide="— Choisir —"
+            options={(references.donnees?.diplomes ?? []).map((d) => ({ valeur: d.code, libelle: d.libelle }))}
+          />
+        </Champ>
+        <Champ libelle={diplomeCode === "AUTRE" ? "Quel diplôme ? *" : "Précision du diplôme"} aide={diplomeCode === "AUTRE" ? "Écrivez le diplôme (ex. BAC série A)." : "Facultative : ex. ENS, ou le pays d’obtention."}>
+          <Saisie value={precision} onChange={(e) => setPrecision(e.target.value)} />
+        </Champ>
         <Champ libelle="Cycle (catégorie de bourse)">
           <Liste
             value={f.categorie ?? ""}
@@ -1969,7 +2187,8 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
       )}
       <div className="mt-6 flex justify-end gap-2">
         <Bouton onClick={fermer}>Annuler</Bouton>
-        <Bouton variante="principal" disabled={envoi || ((!!doublon || memePersonne) && !forcer)} onClick={envoyer}>
+        {!diplome && <span className="mr-auto self-center text-[12px] text-zinc-500">{diplomeCode === "AUTRE" ? "Écrivez le diplôme." : "Choisissez le diplôme."}</span>}
+        <Bouton variante="principal" disabled={envoi || !diplome || ((!!doublon || memePersonne) && !forcer)} onClick={envoyer}>
           {envoi ? <Loader2 className="animate-spin" /> : <Send />} Envoyer au contrôle
         </Bouton>
       </div>

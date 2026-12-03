@@ -134,6 +134,7 @@ const TYPE_MOUVEMENT: Record<string, string> = {
   SORTIE: "Sortie",
   REINTEGRATION: "Réintégration",
   MODIFICATION: "Fiche corrigée",
+  TRANSFERT: "Changement de département",
   VERIFICATION: "Contrôle vérifié",
 };
 
