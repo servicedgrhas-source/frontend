@@ -1242,6 +1242,17 @@ function Listes({ population }: { population: Population }) {
   );
 }
 
+/** Une personne déjà connue sous ce nom (registre, base du personnel, recrutés, enrôlés, ajouts demandés). */
+interface PersonneConnue {
+  nom: string;
+  naissance: string | null;
+  situation: string;
+  departement: string | null;
+  etablissement: string | null;
+  probable: boolean;
+  sure: boolean;
+}
+
 /** Ajout d'un volontaire (jamais d'un communautaire) : les informations du registre et deux photos facultatives. */
 function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => void }) {
   const { refs } = useSession();
@@ -1253,6 +1264,25 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
   const [forcer, setForcer] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
+  const [connus, setConnus] = useState<PersonneConnue[]>([]);
+  const nomSaisi = f.nomComplet ?? "";
+  const naissanceSaisie = f.dateNaissance ?? "";
+  // Comme à la saisie des enrôlements : la personne est-elle déjà connue quelque part, et où ?
+  useEffect(() => {
+    let actif = true;
+    const t = setTimeout(() => {
+      if (nomSaisi.trim().split(/\s+/).length < 2) return setConnus([]);
+      api
+        .get<PersonneConnue[]>(`/enrolement/bottin/connus${qs({ nom: nomSaisi, naissance: naissanceSaisie })}`)
+        .then((d) => actif && setConnus(d))
+        .catch(() => undefined);
+    }, 500);
+    return () => {
+      actif = false;
+      clearTimeout(t);
+    };
+  }, [nomSaisi, naissanceSaisie]);
+  const memePersonne = connus.some((c) => c.probable);
   const champ = (k: string, libelle: string, type = "text") => (
     <Champ libelle={libelle}>
       <Saisie type={type} value={f[k] ?? ""} onChange={(e) => setF({ ...f, [k]: e.target.value })} />
@@ -1308,6 +1338,30 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
         </Champ>
         {champ("dateNaissance", "Date de naissance", "date")}
         {champ("lieuNaissance", "Lieu de naissance")}
+        {connus.length > 0 && (
+          <div className="sm:col-span-2">
+            <Alerte ton={memePersonne ? "rouge" : "jaune"}>
+              <div className="font-semibold">{memePersonne ? "Cette personne semble déjà connue :" : "Personnes qui ressemblent :"}</div>
+              <p className="mt-0.5 text-[12px] font-normal opacity-80">
+                {memePersonne
+                  ? "Même nom (ou très proche) et même date de naissance. Ne l’ajoutez pas, sauf si c’est un homonyme."
+                  : "Un nom en commun ou la même date de naissance. Vérifiez avant d’envoyer."}
+              </p>
+              <ul className="mt-1.5 space-y-1 text-[12.5px] font-normal">
+                {connus.map((c, i) => (
+                  <li key={i} className="rounded-lg bg-white/80 px-2.5 py-1.5 text-zinc-800 ring-1 ring-current/20">
+                    <span className="font-medium">{c.nom}</span> · né(e) le {c.naissance ? dateFr(c.naissance) : "?"}
+                    <span className="block">
+                      <strong className={c.probable ? "text-rouge-700" : "text-zinc-700"}>{c.situation}</strong>
+                      {c.departement ? <> · département : {c.departement}</> : " · département non indiqué"}
+                      {c.etablissement ? <span className="text-zinc-500"> · {c.etablissement}</span> : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Alerte>
+          </div>
+        )}
         {champ("diplome", "Diplôme")}
         <Champ libelle="Cycle (catégorie de bourse)">
           <Liste
@@ -1335,9 +1389,9 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
           </Champ>
         </div>
       </div>
-      {doublon && (
+      {(doublon || memePersonne) && (
         <div className="mt-4 space-y-2">
-          <Alerte ton="jaune">{doublon}</Alerte>
+          {doublon && <Alerte ton="jaune">{doublon}</Alerte>}
           <label className="flex items-center gap-2 text-[13px]">
             <input type="checkbox" className="size-4 accent-marque-600" checked={forcer} onChange={(e) => setForcer(e.target.checked)} />
             J’ai vérifié : c’est une autre personne (homonyme).
@@ -1351,7 +1405,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
       )}
       <div className="mt-6 flex justify-end gap-2">
         <Bouton onClick={fermer}>Annuler</Bouton>
-        <Bouton variante="principal" disabled={envoi || (!!doublon && !forcer)} onClick={envoyer}>
+        <Bouton variante="principal" disabled={envoi || ((!!doublon || memePersonne) && !forcer)} onClick={envoyer}>
           {envoi ? <Loader2 className="animate-spin" /> : <Send />} Envoyer au contrôle
         </Bouton>
       </div>
