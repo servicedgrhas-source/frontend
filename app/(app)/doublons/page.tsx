@@ -72,7 +72,7 @@ export default function Doublons() {
       )}
       {datesDiff && (
         <Alerte ton="jaune">
-          Exactement le même nom, mais deux dates de naissance différentes : souvent une faute de date dans une liste importée, parfois deux homonymes. Comparez le lieu de naissance, le diplôme, le département. Même personne : gardez la fiche qui a la bonne date. Sinon : « Deux personnes différentes », la paire ne reviendra plus.
+          Exactement le même nom, mais deux dates de naissance différentes : souvent une faute de date dans une liste importée, parfois deux homonymes. Les paires nées dans deux lieux différents ne sont pas montrées (deux personnes). Comparez le lieu de naissance, le diplôme, le département. Même personne : gardez la fiche qui a la bonne date. Sinon : « Deux personnes différentes », la paire ne reviendra plus.
         </Alerte>
       )}
       <Carte
