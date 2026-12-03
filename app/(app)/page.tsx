@@ -116,7 +116,12 @@ function TableauDeBordDgrhas() {
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
   // Les structures sans les écoles (DG, 01/12/2026 : les écoles ont leur carte, celle-ci compte les administrations)
-  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" })).filter((x) => x.n || x.cle !== "AUTRES");
+  // (un serveur pas encore mis à jour renvoie encore une seule ligne « DIRECTIONS » : on l'affiche telle quelle)
+  const ancien = t.structuresParType?.DIRECTIONS;
+  const ordre: [string, string, string][] = ancien
+    ? [...TYPES_ORDRE.slice(0, 2), ["DIRECTIONS", "Directions centrales et générales, cabinet, organismes", "Directions"], ...TYPES_ORDRE.slice(-2)]
+    : TYPES_ORDRE;
+  const types = ordre.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" })).filter((x) => x.n || x.cle !== "AUTRES");
   const totalStructures = types.reduce((n, x) => n + x.n, 0);
   const part = (n: number, total: number) => `${pc.format(total ? (100 * n) / total : 0)} %`;
 

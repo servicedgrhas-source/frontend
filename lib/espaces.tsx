@@ -317,10 +317,18 @@ export const ESPACES: Espace[] = [
       {
         groupe: "Chaque mois : payer",
         href: "/enrolement/bottin",
-        libelle: "Pointage du bottin",
+        libelle: "Pointage du bottin (volontaires)",
         icone: CopyCheck,
         visible: traiter,
-        explication: "Le fichier de la Solde comparé aux volontaires et aux communautaires encore payés par la bourse : ceux qui ont reçu leur matricule passent fonctionnaires (ou contractuels) et sortent du registre (la bourse s’arrête au premier salaire, pas au texte de la FP).",
+        explication: "Volet des volontaires : le fichier de la Solde comparé aux volontaires encore payés par la bourse. Les sorties (matricule reçu : fonctionnaire ou contractuel) et les ajouts de volontaires sont validés par le contrôle ; listes des ajoutés, des sortis et des payés en Excel ou PDF.",
+      },
+      {
+        groupe: "Chaque mois : payer",
+        href: "/enrolement/bottin/communautaires",
+        libelle: "Pointage du bottin (communautaires)",
+        icone: CopyCheck,
+        visible: traiter,
+        explication: "Volet des communautaires, avec son propre import du fichier de la Solde : les communautaires retrouvés sortent du registre après validation du contrôle. Pas d’ajout ici.",
       },
       {
         groupe: "Chaque mois : payer",
