@@ -40,7 +40,7 @@ interface Fiche {
   pieces: { id: string; type: string; nomOrigine: string; mime: string; taille: number; ligne: number | null; ajoutePar: string | null; creeLe: string }[];
   historique: { date: string; utilisateurNom: string | null; action: string; details: Record<string, unknown> | null }[];
 }
-interface MemePersonne {
+interface FicheSemblable {
   id: number;
   numeroFiche: string;
   statut: string;
@@ -50,8 +50,10 @@ interface MemePersonne {
   lieuService: string | null;
   volontaireId: string | null;
   ressemblance: "PROBABLE" | "POSSIBLE";
-  visible: boolean;
+  visible: true;
 }
+/** Hors du périmètre du compte : le serveur dit seulement qu'une fiche semblable existe (audit du 03/12/2026). */
+type MemePersonne = FicheSemblable | { visible: false; ressemblance: "PROBABLE" | "POSSIBLE" };
 
 const ACTIONS: Record<string, string> = {
   RECENSEMENT_CREATION: "Fiche créée",
@@ -1015,6 +1017,8 @@ function MemesPersonnes({ c, agent, recharger }: { c: ConfigRecensement; agent: 
   const [message, setMessage] = useState<string | null>(null);
   const traiter = !["DDEPPSA", "STRUCTURE"].includes(profil.role);
   if (!liste.donnees?.length) return message ? <Alerte ton="vert">{message}</Alerte> : null;
+  const visibles = liste.donnees.filter((m): m is FicheSemblable => m.visible);
+  const ailleurs = liste.donnees.length - visibles.length;
   return (
     <Carte titre="Même personne ?">
       <p className="-mt-2 mb-3 text-[12px] text-zinc-500">
@@ -1052,17 +1056,13 @@ function MemesPersonnes({ c, agent, recharger }: { c: ConfigRecensement; agent: 
         />
       )}
       <ul className="divide-y divide-zinc-100">
-        {liste.donnees.map((m) => (
+        {visibles.map((m) => (
           <li key={m.id} className="flex flex-wrap items-center gap-3 py-2.5 text-[13px]">
             <Badge ton={m.ressemblance === "PROBABLE" ? "rouge" : "jaune"}>{m.ressemblance === "PROBABLE" ? "probable" : "possible"}</Badge>
             <div className="min-w-0 flex-1">
-              {m.visible ? (
-                <Link href={`/personnel/agents/${m.id}`} className="font-medium text-marque-700 hover:underline">
-                  {m.nomComplet}
-                </Link>
-              ) : (
-                <span className="font-medium">{m.nomComplet}</span>
-              )}{" "}
+              <Link href={`/personnel/agents/${m.id}`} className="font-medium text-marque-700 hover:underline">
+                {m.nomComplet}
+              </Link>{" "}
               <span className="text-zinc-500">
                 · {m.numeroFiche} · {libelleStatut(c, m.statut)}
                 {m.dateNaissance && ` · né(e) le ${dateFr(m.dateNaissance)}`}
@@ -1071,7 +1071,7 @@ function MemesPersonnes({ c, agent, recharger }: { c: ConfigRecensement; agent: 
                 {m.volontaireId && " · registre des volontaires"}
               </span>
             </div>
-            {traiter && m.visible && (
+            {traiter && (
               <div className="flex gap-2">
                 <Bouton
                   variante="discret"
@@ -1108,6 +1108,12 @@ function MemesPersonnes({ c, agent, recharger }: { c: ConfigRecensement; agent: 
           </li>
         ))}
       </ul>
+      {ailleurs > 0 && (
+        <p className="mt-2 text-[12px] text-zinc-500">
+          {visibles.length ? "Et " : ""}
+          {ailleurs} fiche{ailleurs > 1 ? "s" : ""} semblable{ailleurs > 1 ? "s" : ""} hors de votre périmètre (autre département ou autre école) : la DGRHAS les voit et tranche.
+        </p>
+      )}
       {confirmation}
     </Carte>
   );

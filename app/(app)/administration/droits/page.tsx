@@ -279,7 +279,7 @@ export default function Droits() {
     <div className="space-y-6">
       <EnTete
         titre="Droits par rubrique"
-        sousTitre="Qui voit quoi, qui fait quoi. Pour un rôle, ou pour une personne, choisissez pour chaque rubrique du menu : masquée, en lecture seule, ou ouverte. Sans choix, la rubrique reste comme d’origine. En vert : ce que la personne voit et où elle travaille."
+        sousTitre="Qui voit quoi, qui fait quoi. Pour un rôle, ou pour une personne, choisissez pour chaque rubrique du menu : masquée (ni vue, ni lue, ni modifiée, même par une autre adresse), en lecture seule, ou ouverte. Sans choix, la rubrique reste comme d’origine. En vert : ce que la personne voit et où elle travaille."
         actions={
           <div className="flex flex-wrap gap-2">
             <Link href="/administration?nouveau=1" className={LIEN}>
