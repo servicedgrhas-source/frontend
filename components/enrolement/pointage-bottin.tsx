@@ -529,6 +529,7 @@ function DetailBottin({
   const [motif, setMotif] = useState("");
   const [occupe, setOccupe] = useState(false);
   const [probleme, setProbleme] = useState<string | null>(null);
+  const [erreurFichier, setErreurFichier] = useState<string | null>(null);
   const cocher = onglet === "A_CONTROLER" && peutValider;
   async function decider(decision: "VALIDER" | "REFUSER", note = "") {
     setProbleme(null);
@@ -583,8 +584,18 @@ function DetailBottin({
           ) : (
             <span className="rounded-xl bg-white px-3 py-2 shadow-doux">{nf.format(lignes.length)} personne(s) lue(s) (bottin importé avant le 03/12/2026)</span>
           )}
+          {/* Ce qu'a donné ce bottin, au modèle de la bourse : RETRAITS, sorties à valider, refusées */}
+          <div className="ml-auto flex flex-wrap gap-2">
+            <Bouton onClick={() => api.telecharger(`${V.base}/mois/${mois}?format=xlsx`, `Bottin ${moisFr(mois)} - retraits.xlsx`).catch((e: Error) => setErreurFichier(e.message))}>
+              <Download /> Excel des retraits
+            </Bouton>
+            <Bouton onClick={() => window.open(`/impression/bottin-listes${qs({ mois, population })}`, "_blank")}>
+              <Printer /> PDF
+            </Bouton>
+          </div>
         </div>
       )}
+      {erreurFichier && <Alerte>{erreurFichier}</Alerte>}
       <Segments
         valeur={onglet}
         changer={(v) => {
@@ -1188,7 +1199,7 @@ function Listes({ population }: { population: Population }) {
         <Segments valeur={liste ?? ("" as never)} changer={(v) => setListe(v)} options={choix.map((l) => ({ valeur: l.valeur, libelle: l.valeur === "payes" ? `${V.pluriel} payés aujourd’hui` : l.valeur === "sortis" ? `${V.pluriel} sortis par le bottin` : l.libelle }))} />
         {liste && r.donnees && (
           <div className="flex flex-wrap gap-2">
-            <Bouton disabled={!r.donnees.lignes.length} onClick={() => api.telecharger(`${V.base}/listes/${liste}?format=xlsx`, `${r.donnees!.titre}.xlsx`).catch((e: Error) => setErreur(e.message))}>
+            <Bouton disabled={!r.donnees.lignes.length} onClick={() => api.telecharger(`${V.base}/listes/${liste}?format=xlsx`, `${r.donnees!.titre} - ${new Date().toLocaleDateString("fr-FR").replace(/\//g, "-")}.xlsx`).catch((e: Error) => setErreur(e.message))}>
               <Download /> Excel
             </Bouton>
             <Bouton variante="principal" disabled={!r.donnees.lignes.length} onClick={() => window.open(`/impression/bottin-listes${qs({ liste, population })}`, "_blank")}>
