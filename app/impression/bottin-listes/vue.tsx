@@ -49,10 +49,11 @@ export function ImpressionListeBottin() {
   const params = useSearchParams();
   const base = params.get("population") === "COMMUNAUTAIRE" ? "/enrolement/bottin/communautaires" : "/enrolement/bottin";
   const mois = /^\d{4}-\d{2}$/.test(params.get("mois") ?? "") ? params.get("mois") : null;
-  const liste = ["ajoutes", "sortis", "payes"].includes(params.get("liste") ?? "") ? params.get("liste") : "sortis";
+  // ?liste= : une liste (période : ?mois= si c'est la liste d'un bottin) ; sinon ?mois= : les retraits de ce bottin
+  const liste = ["ajoutes", "sortis", "payes"].includes(params.get("liste") ?? "") ? params.get("liste") : null;
   // Les filtres choisis à l'écran (département, cycle, motif, état, nom) : le PDF montre ce qui est filtré
   const filtres = Object.fromEntries(PARAMS_FILTRE.map((k) => [k, params.get(k)]));
-  const r = useApi<Classeur>(mois ? `${base}/mois/${mois}${qs({ format: "modele", ...filtres })}` : `${base}/listes/${liste}${qs({ format: "modele", ...filtres })}`);
+  const r = useApi<Classeur>(liste || !mois ? `${base}/listes/${liste ?? "sortis"}${qs({ format: "modele", mois, ...filtres })}` : `${base}/mois/${mois}${qs({ format: "modele", ...filtres })}`);
   const titre = r.donnees?.nomFichier ?? "Pointage du bottin";
   useEffect(() => {
     if (!lireSession().jeton) window.location.href = "/connexion";

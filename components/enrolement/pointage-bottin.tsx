@@ -247,6 +247,8 @@ export function PointageBottin({ population }: { population: Population }) {
         <Chiffre icone={<FileSearch />} ton="bleu" libelle="Bottins importés dans ce volet" valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)} detail={`${nf.format(pointage.donnees?.lignes ?? 0)} personne(s) lue(s) en tout`} />
       </div>
 
+      <RechercheSituation />
+
       <Carte titre="Bottins importés">
         <p className="-mt-2 mb-4 text-[12px] text-zinc-500">Un bottin par mois de premier salaire. Cliquez sur un bottin pour y entrer : ses personnes, celles à traiter et la suite donnée à chacune.</p>
         {mois.erreur && !mois.donnees && <Alerte>{mois.erreur}</Alerte>}
@@ -538,7 +540,6 @@ function DetailBottin({
   const [motif, setMotif] = useState("");
   const [occupe, setOccupe] = useState(false);
   const [probleme, setProbleme] = useState<string | null>(null);
-  const [erreurFichier, setErreurFichier] = useState<string | null>(null);
   const cocher = onglet === "A_CONTROLER" && peutValider;
   async function decider(decision: "VALIDER" | "REFUSER", note = "") {
     setProbleme(null);
@@ -593,18 +594,11 @@ function DetailBottin({
           ) : (
             <span className="rounded-xl bg-white px-3 py-2 shadow-doux">{nf.format(lignes.length)} personne(s) lue(s) (bottin importé avant le 03/12/2026)</span>
           )}
-          {/* Ce qu'a donné ce bottin, au modèle de la bourse : RETRAITS, sorties à valider, refusées */}
-          <div className="ml-auto flex flex-wrap gap-2">
-            <Bouton onClick={() => api.telecharger(`${V.base}/mois/${mois}?format=xlsx`, `Bottin ${moisFr(mois)} - retraits.xlsx`).catch((e: Error) => setErreurFichier(e.message))}>
-              <Download /> Excel des retraits
-            </Bouton>
-            <Bouton onClick={() => window.open(`/impression/bottin-listes${qs({ mois, population })}`, "_blank")}>
-              <Printer /> PDF
-            </Bouton>
-          </div>
         </div>
       )}
-      {erreurFichier && <Alerte>{erreurFichier}</Alerte>}
+      <RechercheSituation />
+      {/* Ce bottin au modèle de la bourse : payés (période de ce bottin, RETRAITS, RECAP), retraits, ajoutés */}
+      <Listes population={population} mois={mois} />
       <Segments
         valeur={onglet}
         changer={(v) => {
@@ -1220,7 +1214,7 @@ function Demandes({
  * Ajoutés, retraits, payés aujourd'hui : à l'écran (avec le RECAP), en Excel et en PDF au modèle de
  * la bourse. Filtres : département, cycle, motif, état, nom ; l'Excel et le PDF sortent ce qui est filtré.
  */
-function Listes({ population }: { population: Population }) {
+function Listes({ population, mois }: { population: Population; mois?: string }) {
   const V = VOLETS[population];
   const { refs } = useSession();
   const config = useConfigEnrolement();
@@ -1236,6 +1230,7 @@ function Listes({ population }: { population: Population }) {
   }, [nom]);
   // Le motif ne sert qu'aux retraits, l'état qu'aux demandes (retraits, ajoutés)
   const params = {
+    mois,
     departement: filtre.departement,
     cycle: filtre.cycle,
     motif: liste === "sortis" ? filtre.motif : "",
@@ -1245,7 +1240,7 @@ function Listes({ population }: { population: Population }) {
   const r = useApi<Classeur>(liste ? `${V.base}/listes/${liste}${qs({ format: "modele", apercu: 1, ...params })}` : null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [telechargement, setTelechargement] = useState(false);
-  const filtres = Object.values(params).filter(Boolean).length;
+  const filtres = Object.entries(params).filter(([k, v]) => k !== "mois" && v).length;
   const changer = (k: keyof typeof vide, v: string) => setFiltre({ ...filtre, [k]: v });
   const motifs = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif);
   const personnes = (r.donnees?.feuilles ?? []).reduce((s, f) => s + (f.type === "RETRAITS" ? f.lignes.length : f.type === "LISTE" ? f.blocs.reduce((t, b) => t + b.lignes.length, 0) : 0), 0);
@@ -1263,13 +1258,17 @@ function Listes({ population }: { population: Population }) {
   }
 
   return (
-    <Carte titre="Listes à imprimer">
-      <p className="-mt-2 mb-4 text-[12px] text-zinc-500">Choisissez une liste, filtrez-la : l’écran, l’Excel et le PDF montrent la même chose.</p>
+    <Carte titre={mois ? `Listes de ce bottin (${moisFr(mois)})` : "Listes à imprimer"}>
+      <p className="-mt-2 mb-4 text-[12px] text-zinc-500">
+        {mois
+          ? `Période ${moisFr(mois)} : les payés (avec les retraits de ce bottin et le RECAP), les retraits et les ajouts faits pendant ce bottin. Filtrez : l’écran, l’Excel et le PDF montrent la même chose.`
+          : "Période : le dernier bottin importé. Choisissez une liste, filtrez-la : l’écran, l’Excel et le PDF montrent la même chose."}
+      </p>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <Segments
           valeur={liste ?? ("" as never)}
           changer={(v) => setListe(v)}
-          options={choix.map((l) => ({ valeur: l.valeur, libelle: l.valeur === "payes" ? `${V.pluriel} payés aujourd’hui` : l.valeur === "sortis" ? `Retraits des ${V.pluriel.toLowerCase()}` : l.libelle }))}
+          options={choix.map((l) => ({ valeur: l.valeur, libelle: l.valeur === "payes" ? `${V.pluriel} payés aujourd’hui` : l.valeur === "sortis" ? (mois ? "Retraits de ce bottin" : `Retraits des ${V.pluriel.toLowerCase()}`) : mois ? "Ajoutés pendant ce bottin" : l.libelle }))}
         />
         {liste && r.donnees && (
           <div className="flex flex-wrap gap-2">
@@ -1699,6 +1698,111 @@ function RetraitVolontaire({ population, fermer, apres }: { population: Populati
         </Bouton>
       </div>
     </Modale>
+  );
+}
+
+/** La situation d'une personne du registre (volontaire ou communautaire, en bourse ou retirée). */
+interface Situation {
+  id: string;
+  nom: string;
+  naissance: string | null;
+  lieuNaissance: string | null;
+  population: Population;
+  enBourse: boolean;
+  motif: string | null;
+  dateSortie: string | null;
+  observation: string | null;
+  departement: string | null;
+  etablissement: string | null;
+  cycle: string | null;
+  vague: string | null;
+  telephone: string | null;
+  premierMois: string | null;
+  dernierMoisPaye: string | null;
+  enAttente: { type: string; motif: string | null; le: string } | null;
+}
+
+/**
+ * « Où en est tel nom ? » (DGRHAS, 03/12/2026) : on vient demander au pointage la situation d'une
+ * personne. Volontaires et communautaires, en bourse ou retirés (motif, date). Recherche souple :
+ * ordre des mots, accents, début de mot, faute de frappe.
+ */
+function RechercheSituation() {
+  const [q, setQ] = useState("");
+  const [r, setR] = useState<{ total: number; personnes: Situation[] } | null>(null);
+  const [enCours, setEnCours] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  useEffect(() => {
+    let actif = true;
+    const t = setTimeout(() => {
+      if (q.trim().length < 3) return setR(null);
+      setEnCours(true);
+      api
+        .get<{ total: number; personnes: Situation[] }>(`/enrolement/bottin/situation${qs({ q })}`)
+        .then((d) => {
+          if (!actif) return;
+          setR(d);
+          setErreur(null);
+        })
+        .catch((e: Error) => actif && setErreur(e.message))
+        .finally(() => actif && setEnCours(false));
+    }, 400);
+    return () => {
+      actif = false;
+      clearTimeout(t);
+    };
+  }, [q]);
+  return (
+    <Carte titre="Où en est un nom ?">
+      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Volontaires et communautaires, en bourse ou retirés. Tapez le nom et les prénoms, dans n’importe quel ordre : une faute de frappe ne gêne pas.</p>
+      <div className="relative">
+        <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ex. MOUANDA Jean Paul" aria-label="Nom à chercher" />
+        {enCours && <Loader2 className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-zinc-400" />}
+      </div>
+      {erreur && (
+        <div className="mt-3">
+          <Alerte>{erreur}</Alerte>
+        </div>
+      )}
+      {r && !r.personnes.length && <p className="mt-3 text-[13px] text-zinc-500">Personne sous ce nom chez les volontaires ni chez les communautaires. Vérifiez l’orthographe ou tapez moins de mots.</p>}
+      {r && r.personnes.length > 0 && (
+        <>
+          <div className="mt-3 mb-2 text-[12px] text-zinc-500">
+            {nf.format(r.total)} personne(s) trouvée(s){r.total > r.personnes.length ? `, les ${r.personnes.length} plus proches ici : ajoutez un prénom pour réduire` : ""}.
+          </div>
+          <ul className="space-y-2">
+            {r.personnes.map((p) => (
+              <li key={p.id} className="rounded-xl px-3 py-2.5 text-[13px] ring-1 ring-zinc-200">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold">{p.nom}</span>
+                  <Badge ton={p.population === "COMMUNAUTAIRE" ? "jaune" : "bleu"}>{p.population === "COMMUNAUTAIRE" ? "Communautaire" : "Volontaire"}</Badge>
+                  {p.enBourse ? <Badge ton="vert">En bourse</Badge> : <Badge ton="rouge">Retiré{p.motif ? ` : ${p.motif}` : ""}</Badge>}
+                </div>
+                <div className="mt-0.5 text-[12px] text-zinc-600">
+                  né(e) le {dateFr(p.naissance)}
+                  {p.lieuNaissance && ` à ${p.lieuNaissance}`} · {p.departement ?? "département non indiqué"}
+                  {p.etablissement && ` · ${p.etablissement}`}
+                  {p.cycle && ` · ${p.cycle}`}
+                  {p.vague && ` · vague ${p.vague}`}
+                  {p.telephone && ` · ${p.telephone}`}
+                </div>
+                <div className="mt-0.5 text-[12px] text-zinc-500">
+                  {!p.enBourse && `Sorti le ${dateFr(p.dateSortie)} · `}
+                  {p.dernierMoisPaye ? `dernier mois payé : ${moisFr(p.dernierMoisPaye)}` : "aucun mois payé dans les états validés"}
+                  {p.premierMois && ` · premier mois : ${moisFr(p.premierMois)}`}
+                </div>
+                {!p.enBourse && p.observation && <div className="mt-0.5 text-[11.5px] text-zinc-500">« {p.observation} »</div>}
+                {p.enAttente && (
+                  <div className="mt-1 text-[12px] font-medium text-or-700">
+                    {p.enAttente.type === "RETRAIT" ? `Retrait demandé${p.enAttente.motif ? ` (${p.enAttente.motif})` : ""}` : p.enAttente.type === "SORTIE" ? "Sortie demandée (premier salaire au bottin)" : "Demande"} le {jour(p.enAttente.le)} : attend le contrôle.
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Carte>
   );
 }
 
