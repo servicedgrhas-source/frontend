@@ -1,11 +1,12 @@
 "use client";
 
-import { Eye, EyeOff, KeyRound, Pencil, Plus, RotateCcw, Search, Trash2, Undo2, UserPlus, Users } from "lucide-react";
+import { Eye, EyeOff, KeyRound, LayoutList, Pencil, Plus, RotateCcw, Search, Trash2, Undo2, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Segments, cx } from "@/components/ui";
 import { api, useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
+import { ApercuMenu, droitsDuRole, PostesDgrhas } from "@/components/droits/postes";
 import { ESPACES } from "@/lib/espaces";
 import { peut, ROLES } from "@/lib/libelles";
 
@@ -100,7 +101,9 @@ export default function Droits() {
   const { profil } = useSession();
   const config = useApi<ConfigDroits>(peut.parametrer(profil.role) ? "/droits" : null);
   const comptes = useApi<Compte[]>(peut.parametrer(profil.role) ? "/utilisateurs" : null);
-  const [mode, setMode] = useState<"role" | "personne">(() => (personneDemandee() ? "personne" : "role"));
+  const [mode, setMode] = useState<"role" | "personne" | "postes">(() => (personneDemandee() ? "personne" : "postes"));
+  // « Voir ce que voit » : le menu du rôle ou de la personne choisis, calculé comme pour eux
+  const [apercu, setApercu] = useState(false);
   // Rôle du système, ou code d'un rôle créé (« PERSO_… »)
   const [role, setRole] = useState<string>("AGENT");
   const [nouveauRole, setNouveauRole] = useState<{ libelle: string; base: Role; vide: boolean } | null>(null);
@@ -327,24 +330,73 @@ export default function Droits() {
 
       <Carte
         titre="1. Pour qui ?"
-        actions={<Segments valeur={mode} changer={(v) => setMode(v)} options={[{ valeur: "role", libelle: "Tout un rôle" }, { valeur: "personne", libelle: "Une personne" }]} />}
+        actions={
+          <Segments
+            valeur={mode}
+            changer={(v) => setMode(v)}
+            options={[
+              { valeur: "postes", libelle: "Les postes de la DGRHAS" },
+              { valeur: "role", libelle: "Tout un rôle" },
+              { valeur: "personne", libelle: "Une personne" },
+            ]}
+          />
+        }
       >
-        {mode === "role" ? (
+        {mode === "postes" ? (
+          <PostesDgrhas
+            brouillon={brouillon}
+            enregistre={enregistre!}
+            changer={changer}
+            lecture={lecture}
+            rubriques={c.rubriques}
+            nonOuvrables={c.nonOuvrables}
+            reglerALaMain={(code) => {
+              setRole(code);
+              setMode("role");
+            }}
+            apresCompte={() => {
+              comptes.recharger();
+              config.recharger();
+            }}
+          />
+        ) : mode === "role" ? (
           <div className="space-y-4">
-            <div className="flex max-w-2xl flex-wrap items-center gap-2">
-              <div className="min-w-64 flex-1">
-                <Liste
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  aria-label="Rôle à régler"
-                  options={[
-                    ...rolesReglables.map((r) => ({ valeur: r, libelle: ROLES[r] })),
-                    ...Object.entries(persos).map(([k, r]) => ({ valeur: k, libelle: `${r.libelle} (rôle créé)` })),
-                  ]}
-                />
-              </div>
+            {/* (04/12/2026) Les rôles en boutons : « rien n'indiquait qu'il y avait une liste à dérouler » */}
+            {[
+              { titre: "Rôles du système", codes: rolesReglables as string[] },
+              { titre: "Rôles des postes de la DGRHAS (arrêté)", codes: Object.keys(persos).filter((k) => k.startsWith("PERSO_POSTE_")) },
+              { titre: "Rôles créés", codes: Object.keys(persos).filter((k) => !k.startsWith("PERSO_POSTE_")) },
+            ]
+              .filter((g) => g.codes.length)
+              .map((g) => (
+                <div key={g.titre}>
+                  <p className="mb-1.5 text-[12px] font-semibold text-zinc-500">
+                    {g.titre} ({g.codes.length}) — cliquez sur un rôle pour le régler
+                  </p>
+                  <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
+                    {g.codes.map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setRole(k)}
+                        className={cx(
+                          "cursor-pointer rounded-full border px-3 py-1.5 text-[12px]",
+                          role === k ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre hover:border-marque-300",
+                        )}
+                      >
+                        {nomRole(k)}
+                        {membres(k).length ? <span className={cx("ml-1.5", role === k ? "text-white/80" : "text-zinc-400")}>· {membres(k).length}</span> : null}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            <div className="flex flex-wrap gap-2">
               <Bouton variante="secondaire" disabled={lecture} onClick={() => setNouveauRole({ libelle: "", base: "AGENT", vide: false })}>
                 <Plus className="size-4" /> Créer un rôle
+              </Bouton>
+              <Bouton variante="secondaire" onClick={() => setApercu(true)}>
+                <LayoutList className="size-4" /> Voir ce que voit « {nomRole(role)} »
               </Bouton>
             </div>
             {nouveauRole && (
@@ -540,6 +592,9 @@ export default function Droits() {
                       <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[12px] text-zinc-600 ring-1 ring-zinc-200">
                         Les rubriques réglées plus bas pour cette personne passent avant celles de son rôle : une rubrique en plus pour un intérim, une validation retirée…
                       </p>
+                      <Bouton variante="secondaire" className="mt-3" onClick={() => setApercu(true)}>
+                        <LayoutList className="size-4" /> Voir ce que voit {choisi.nom}
+                      </Bouton>
                     </>
                   )}
                   {estAdmin && (
@@ -572,7 +627,28 @@ export default function Droits() {
         )}
       </Carte>
 
-      {roleCible && (mode === "role" || compte) && (
+      {apercu &&
+        mode !== "postes" &&
+        (() => {
+          if (mode === "role") {
+            const d = droitsDuRole(brouillon, role, c.rubriques);
+            return <ApercuMenu titre={nomRole(role)} base={d.base} droits={d.droits} vide={d.vide} fermer={() => setApercu(false)} horsDgrhas={["DDEPPSA", "STRUCTURE", "CABINET"].includes(d.base)} />;
+          }
+          if (!compte || !roleCible) return null;
+          const d = persoDuCompte ? droitsDuRole(brouillon, persoDuCompte, c.rubriques) : droitsDuRole(brouillon, compte.role, c.rubriques);
+          return (
+            <ApercuMenu
+              titre={compte.nom}
+              base={d.base}
+              droits={{ ...d.droits, ...(brouillon.utilisateurs[compte.id] ?? {}) }}
+              vide={d.vide}
+              fermer={() => setApercu(false)}
+              horsDgrhas={["DDEPPSA", "STRUCTURE", "CABINET"].includes(d.base)}
+            />
+          );
+        })()}
+
+      {mode !== "postes" && roleCible && (mode === "role" || compte) && (
         <Carte titre={`Ce que ${mode === "role" ? "voit ce rôle" : `voit ${compte?.nom}`} : ${ouvertes.length} rubrique(s) sur ${lignes.length}`}>
           <div className="flex flex-wrap gap-1.5">
             {ouvertes.map((l) => (
@@ -594,7 +670,7 @@ export default function Droits() {
         </Carte>
       )}
 
-      {roleCible && (
+      {mode !== "postes" && roleCible && (
         <Carte
           titre={`2. Les rubriques${mode === "role" ? ` — ${nomRole(role)}` : compte ? ` — ${compte.nom}` : ""}`}
           actions={<span className="text-[12px] text-zinc-500">{nbReglages ? `${nbReglages} rubrique(s) réglée(s)` : "Aucun réglage : tout est comme d’origine"}</span>}

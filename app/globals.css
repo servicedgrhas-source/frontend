@@ -382,4 +382,15 @@ fieldset {
     text-align: center;
     font-size: 16pt;
   }
+  /* Comptes hors de la DGRHAS (DG, 04/12/2026) : l'impression est réservée à la DGRHAS */
+  html.hors-dgrhas body > * {
+    display: none !important;
+  }
+  html.hors-dgrhas body::before {
+    content: "Les impressions sont réservées à la DGRHAS.";
+    display: block;
+    padding: 4cm 1cm;
+    text-align: center;
+    font-size: 16pt;
+  }
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GripVertical, PencilLine, Plus, Search, Trash2, TriangleAlert, UserRound } from "lucide-react";
+import { BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GripVertical, PencilLine, Plus, Search, Trash2, TriangleAlert, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -123,6 +123,8 @@ export default function Organigramme() {
   const [departement, setDepartement] = useState(String(refs.departements[0]?.id ?? ""));
   const [edition, setEdition] = useState<Edition | null>(null);
   const [nomination, setNomination] = useState<Structure | null>(null);
+  // Attributions officielles d'une structure (arrêtés), DG 04/12/2026
+  const [attributions, setAttributions] = useState<Structure | null>(null);
   const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
   const [confirmation, demander] = useConfirmation();
   // Ordre affiché tout de suite après un déplacement, en attendant la liste relue du serveur
@@ -369,6 +371,11 @@ export default function Organigramme() {
           </div>
           <span className={cx("hidden shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium md:inline", t.etiquette)}>{LIBELLES[s.type] ?? t.libelle}</span>
           {!s.actif && <Badge ton="rouge">désactivée</Badge>}
+          {s.type !== "ETABLISSEMENT" && (
+            <BoutonIcone libelle="Attributions (texte officiel)" onClick={() => setAttributions(s)}>
+              <BookOpenText />
+            </BoutonIcone>
+          )}
           {dg && (
             <span className="flex shrink-0 gap-0.5">
               <BoutonIcone libelle={`Responsable : ${s.posteResponsable}`} onClick={() => setNomination(s)}>
@@ -565,6 +572,7 @@ export default function Organigramme() {
         </Link>{" "}
         : choisissez le rôle « Responsable de structure » et la structure.
       </p>
+      {attributions && <Attributions s={attributions} fermer={() => setAttributions(null)} />}
       {nomination && (
         <Responsable
           s={nomination}
@@ -589,6 +597,52 @@ export default function Organigramme() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Attributions officielles d'une structure (DG, 04/12/2026 : « quand on clique sur un bureau, qu'il
+ * affiche ses attributions et ce qu'il fait dans le système ») : arrêté 8271 (DGRHAS), arrêté 15351
+ * (services des DDEPPSA), inspections scolaires.
+ */
+function Attributions({ s, fermer }: { s: Structure; fermer: () => void }) {
+  const { profil } = useSession();
+  const a = useApi<{ intitule: string; chef: string; texte: string; missions: string[]; limite: string | null; code: string | null; libelle: string | null } | null>(`/droits/attributions/${s.id}`);
+  return (
+    <Modale titre={`Attributions — ${s.sigle}`} ouverte fermer={fermer}>
+      {a.chargement && <Chargement />}
+      {a.erreur && <Alerte>{a.erreur}</Alerte>}
+      {!a.chargement && !a.erreur && !a.donnees && (
+        <p className="text-[13px] text-zinc-600">Pas d’attributions pour « {s.nom} » dans les arrêtés reçus (DGRHAS, services des directions départementales, inspections).</p>
+      )}
+      {a.donnees && (
+        <div className="space-y-3 text-[13px]">
+          <div>
+            <p className="text-[15px] font-semibold text-encre">{a.donnees.intitule}</p>
+            <p className="text-zinc-500">
+              Dirigé par : {a.donnees.chef} · {a.donnees.texte}
+            </p>
+          </div>
+          <div>
+            <p className="mb-1 text-zinc-600">Il est chargé, notamment, de :</p>
+            <ul className="list-disc space-y-0.5 pl-5 text-encre">
+              {a.donnees.missions.map((m) => (
+                <li key={m}>{m}</li>
+              ))}
+            </ul>
+          </div>
+          {a.donnees.limite && <Alerte ton="jaune">{a.donnees.limite}</Alerte>}
+          {a.donnees.code && peut.parametrer(profil.role) && (
+            <p className="rounded-xl bg-marque-50 px-3 py-2 text-marque-800">
+              Ce qu’il fait dans le système : rôle « {a.donnees.libelle} ».{" "}
+              <Link href="/administration/droits" className="font-medium underline">
+                Voir ses rubriques et créer le compte du poste
+              </Link>
+            </p>
+          )}
+        </div>
+      )}
+    </Modale>
   );
 }
 

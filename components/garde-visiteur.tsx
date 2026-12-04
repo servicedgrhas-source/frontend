@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect } from "react";
-import { CLE_PROFIL, lireSession, MESSAGE_VISITEUR, PROFIL_CHANGE } from "@/lib/api";
+import { CLE_PROFIL, lireSession, MESSAGE_VISITEUR, PROFIL_CHANGE, type Role } from "@/lib/api";
+
+/**
+ * Comptes hors de la DGRHAS (DG, 04/12/2026 : « les impressions et les exportations, il n'y a que la
+ * DGRHAS ») : directions départementales, écoles et inspections, cabinet. Ils travaillent dans leurs
+ * pages, mais n'impriment rien et n'exportent rien (le serveur refuse aussi les exportations).
+ */
+export const ROLES_HORS_DGRHAS: Role[] = ["DDEPPSA", "STRUCTURE", "CABINET"];
+export const MESSAGE_HORS_DGRHAS = "Les exportations et les impressions sont réservées à la DGRHAS.";
 
 /** Boutons et liens qui impriment ou téléchargent : retirés pour un visiteur. */
 const IMPRIMER_OU_TELECHARGER = /\b(imprimer|word|excel|pdf|télécharger|telecharger|exporter|export)\b/i;
@@ -18,15 +26,18 @@ export function GardeVisiteur() {
     let observateur: MutationObserver | null = null;
     const printOrigine = window.print;
     const appliquer = () => {
-      const visiteur = lireSession().profil?.role === "VISITEUR";
+      const role = lireSession().profil?.role;
+      const visiteur = role === "VISITEUR";
+      const horsDgrhas = !!role && ROLES_HORS_DGRHAS.includes(role);
       document.documentElement.classList.toggle("visiteur", visiteur);
+      document.documentElement.classList.toggle("hors-dgrhas", horsDgrhas);
       observateur?.disconnect();
       observateur = null;
-      if (!visiteur) {
+      if (!visiteur && !horsDgrhas) {
         window.print = printOrigine;
         return;
       }
-      window.print = () => window.alert(MESSAGE_VISITEUR);
+      window.print = () => window.alert(visiteur ? MESSAGE_VISITEUR : MESSAGE_HORS_DGRHAS);
       const retirer = () =>
         document.querySelectorAll<HTMLElement>("button, a").forEach((b) => {
           // Revu seulement si son texte a changé (« … » puis « Imprimer »)
@@ -37,7 +48,8 @@ export function GardeVisiteur() {
           // Le menu reste entier
           if (b.closest("aside")) return;
           // Sur « Mon compte », il change son propre mot de passe
-          const ecriture = !window.location.pathname.startsWith("/compte") && ENREGISTRER.test(t);
+          // Hors DGRHAS : seulement l'impression et les exportations (ses enregistrements restent)
+          const ecriture = visiteur && !window.location.pathname.startsWith("/compte") && ENREGISTRER.test(t);
           if (IMPRIMER_OU_TELECHARGER.test(t) || IMPRIMER_OU_TELECHARGER.test(b.title ?? "") || ecriture) b.style.display = "none";
         });
       retirer();
