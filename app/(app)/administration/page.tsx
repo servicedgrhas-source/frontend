@@ -6,7 +6,8 @@ import Link from "next/link";
 import { useState } from "react";
 import { useCodesPersonnels } from "@/components/codes-personnels";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, Tableau } from "@/components/ui";
+import { ChoixStructure, type StructureCourte as StructureOrganigramme } from "@/components/recensement/commun";
+import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, Tableau, cx } from "@/components/ui";
 import { api, useApi, type Role } from "@/lib/api";
 import { peut, ROLES } from "@/lib/libelles";
 
@@ -295,9 +296,45 @@ export default function Utilisateurs() {
   );
 }
 
+/** Les rôles de la fenêtre « Nouvel utilisateur », rangés comme on les cherche (04/12/2026). */
+const GROUPES_ROLES: { titre: string; roles: Role[] }[] = [
+  { titre: "Circuit de la DGRHAS", roles: ["AGENT", "CHEF_SERVICE", "DIRECTEUR", "BUREAU_ETUDES", "DG", "SECRETARIAT"] },
+  { titre: "Départements et structures", roles: ["DDEPPSA", "STRUCTURE"] },
+  { titre: "Autres comptes", roles: ["CABINET", "VISITEUR", "INFORMATIQUE", "ADMIN"] },
+];
+/** Ce que fait chaque rôle, en une phrase. */
+const AIDE_ROLE: Partial<Record<Role, string>> = {
+  AGENT: "Saisit : fiches, candidats, notes. Première étape du circuit.",
+  CHEF_SERVICE: "Vérifie ce que les bureaux ont saisi.",
+  DIRECTEUR: "DRSC : contrôle le traitement avant le DG.",
+  BUREAU_ETUDES: "Contrôle le traitement avant le DG.",
+  DG: "Valide ; crée les comptes et règle les droits.",
+  SECRETARIAT: "Imprime les dossiers et les notes à signer.",
+  DDEPPSA: "Son département seulement.",
+  STRUCTURE: "Chef d’école, d’inspection ou de service : sa structure seulement.",
+  CABINET: "Suit les dossiers qui montent au Ministre.",
+  VISITEUR: "Regarde seulement : ni enregistrer, ni imprimer, ni télécharger.",
+  INFORMATIQUE: "Service informatique : technique, sans les comptes ni les droits.",
+  ADMIN: "Tout : comptes, configuration, droits.",
+};
+/** « Chef de bureau (préparation de la base) » → « Chef de bureau » */
+const court = (r: Role) => ROLES[r].replace(/\s*\(.*\)\s*$/, "");
+/** Rôles DGRHAS : rattachés à un bureau, un service ou une direction (pas une école). */
+const ROLES_CIRCUIT: Role[] = ["AGENT", "CHEF_SERVICE", "DIRECTEUR", "BUREAU_ETUDES", "DG", "SECRETARIAT", "CABINET"];
+/** Un mot de passe de 12 caractères, sans caractères qu’on confond (0/O, 1/l). */
+function motDePasseAuHasard() {
+  const c = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+  const a = new Uint32Array(12);
+  crypto.getRandomValues(a);
+  return Array.from(a, (x) => c[x % c.length]).join("");
+}
+
 function EditionUtilisateur({ u, fermer, apres }: { u: Utilisateur | null; fermer: () => void; apres: (cree?: { nom: string; code?: string }) => void }) {
   const { refs, profil } = useSession();
-  const structures = useApi<StructureCourte[]>("/structures");
+  const structures = useApi<StructureOrganigramme[]>("/structures");
+  // Rôles créés dans Administration › Droits (et celui de ce compte)
+  const droits = useApi<{ rolesPerso?: Record<string, { libelle: string; base: Role }>; attributions?: Record<string, string>; peutModifier?: boolean }>("/droits");
+  const persos = droits.donnees?.rolesPerso ?? {};
   const [f, setF] = useState({
     nom: u?.nom ?? "",
     email: u?.email ?? "",
@@ -309,16 +346,47 @@ function EditionUtilisateur({ u, fermer, apres }: { u: Utilisateur | null; ferme
     actif: u?.actif ?? true,
     finAcces: u?.finAcces ?? "",
   });
+  // undefined : pas encore lu (le rôle créé actuel vient de la configuration des droits)
+  const [rolePerso, setRolePerso] = useState<string | undefined>(undefined);
+  const persoActuel = rolePerso ?? (u ? (droits.donnees?.attributions?.[u.id] ?? "") : "");
   const [erreur, setErreur] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const [montre, setMontre] = useState(false);
+  const initialesProposees = f.nom
+    .trim()
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .map((m) => m[0]!.toUpperCase())
+    .join("")
+    .slice(0, 4);
+
+  const choisirRole = (r: Role, code = "") => {
+    setF({ ...f, role: r, departementId: r === "DDEPPSA" || r === "VISITEUR" ? f.departementId : "", structureId: ["INFORMATIQUE", "ADMIN", "DDEPPSA", "VISITEUR"].includes(r) ? "" : f.structureId });
+    setRolePerso(code);
+  };
+  const roleVisible = (r: Role) => (profil.role === "ADMIN" || r !== "ADMIN") && (r !== "RECENSEUR" || f.role === "RECENSEUR");
+  // Structures proposées : les bureaux, services et directions pour la DGRHAS ; tout pour une structure
+  const structuresProposees = (structures.donnees ?? []).filter((s) => (ROLES_CIRCUIT.includes(f.role) ? !["ETABLISSEMENT", "INSPECTION"].includes(s.type) : true));
+  const avecStructure = !["INFORMATIQUE", "ADMIN", "DDEPPSA", "VISITEUR"].includes(f.role);
+  const avecDepartement = f.role === "DDEPPSA" || f.role === "VISITEUR";
 
   async function ok() {
+    setErreur(null);
+    if (!f.nom.trim() || !f.email.trim()) return setErreur("Écrivez le nom et l’adresse e-mail.");
+    if (f.role === "DDEPPSA" && !f.departementId) return setErreur("Choisissez le département du directeur départemental.");
+    if (f.role === "STRUCTURE" && !f.structureId) return setErreur("Choisissez la structure (école, inspection, service…) de ce responsable.");
+    if (!u && f.motDePasse.length < 8) return setErreur("Mot de passe : 8 caractères au moins (ou « Créer un mot de passe »).");
     const corps = {
       ...f,
+      initiales: f.initiales.trim() || initialesProposees || undefined,
       departementId: f.departementId ? Number(f.departementId) : null,
       structureId: f.structureId ? Number(f.structureId) : null,
       motDePasse: f.motDePasse || undefined,
       finAcces: f.finAcces || null,
+      // Rôle créé : envoyé seulement s'il a été touché (sinon le serveur n'y touche pas)
+      ...(rolePerso !== undefined ? { rolePerso: rolePerso || null } : {}),
     };
+    setEnvoi(true);
     try {
       if (u) {
         await api.put(`/utilisateurs/${u.id}`, corps);
@@ -326,78 +394,164 @@ function EditionUtilisateur({ u, fermer, apres }: { u: Utilisateur | null; ferme
       } else apres(await api.post<{ nom: string; code?: string }>("/utilisateurs", corps));
     } catch (e) {
       setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
     }
   }
 
+  const carte = (actif: boolean) =>
+    cx(
+      "flex w-full flex-col items-start rounded-xl border px-3 py-2 text-left transition",
+      actif ? "border-marque-600 bg-marque-50 ring-1 ring-marque-600" : "border-zinc-200 bg-white hover:border-marque-300",
+    );
+  const titre = (n: string, t: string) => (
+    <div className="mb-2 flex items-center gap-2 text-[12px] font-semibold tracking-wide text-zinc-500 uppercase">
+      <span className="flex size-5 items-center justify-center rounded-full bg-marque-600 text-[11px] text-white">{n}</span>
+      {t}
+    </div>
+  );
+
   return (
-    <Modale titre={u ? `Modifier – ${u.nom}` : "Nouvel utilisateur"} ouverte fermer={fermer}>
-      <div className="grid grid-cols-2 gap-3">
-        {erreur && <div className="col-span-2"><Alerte>{erreur}</Alerte></div>}
-        <Champ libelle="Nom complet">
-          <Saisie value={f.nom} onChange={(e) => setF({ ...f, nom: e.target.value })} />
-        </Champ>
-        <Champ libelle="Initiales" aide="Traçabilité des lignes traitées">
-          <Saisie value={f.initiales} onChange={(e) => setF({ ...f, initiales: e.target.value })} />
-        </Champ>
-        <Champ libelle="E-mail" className="col-span-2">
-          <Saisie type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} />
-        </Champ>
-        <Champ libelle="Rôle">
-          <Liste
-            value={f.role}
-            onChange={(e) => setF({ ...f, role: e.target.value as Role })}
-            options={Object.entries(ROLES)
-              .filter(([k]) => (profil.role === "ADMIN" || k !== "ADMIN") && (k !== "RECENSEUR" || f.role === "RECENSEUR"))
-              .map(([k, v]) => ({ valeur: k, libelle: v }))}
-          />
-        </Champ>
-        <Champ libelle="Département (DDEPPSA)">
-          <Liste value={f.departementId} onChange={(e) => setF({ ...f, departementId: e.target.value })} vide="—" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
-        </Champ>
-        <Champ
-          libelle="Structure (organigramme)"
-          aide={
-            f.role === "STRUCTURE"
-              ? "Obligatoire : l’école, l’inspection ou le service de la personne. Sans structure, elle ne voit aucun dossier."
-              : ["AGENT", "CHEF_SERVICE", "DIRECTEUR", "BUREAU_ETUDES"].includes(f.role)
-                ? "Son bureau, son service ou sa direction. Laissée vide, la personne peut agir à l’étape de tous les bureaux (ou services) de son rôle."
-                : "Là où la personne vise et donne son avis dans le circuit des demandes."
-          }
-          className="col-span-2"
-        >
-          <Liste
-            value={f.structureId}
-            onChange={(e) => setF({ ...f, structureId: e.target.value })}
-            vide="— Aucune (selon le rôle) —"
-            options={(structures.donnees ?? []).map((s) => ({ valeur: s.id, libelle: `${s.sigle}${s.nom !== s.sigle ? ` – ${s.nom}` : ""}` }))}
-          />
-        </Champ>
-        {f.role === "VISITEUR" && (
-          <div className="col-span-2">
-            <Alerte ton="bleu">
-              Un visiteur consulte seulement, sans rien enregistrer, imprimer ni télécharger. Il ne voit aucune rubrique tant que vous ne lui en ouvrez pas en « Lecture seule » dans Administration › Droits par rubrique.
-            </Alerte>
+    <Modale titre={u ? `Modifier le compte – ${u.nom}` : "Nouvel utilisateur"} ouverte fermer={fermer} large>
+      <div className="space-y-5">
+        {erreur && <Alerte>{erreur}</Alerte>}
+
+        <section>
+          {titre("1", "La personne")}
+          <div className="grid gap-3 sm:grid-cols-[1fr_8rem]">
+            <Champ libelle="Nom et prénoms">
+              <Saisie autoFocus value={f.nom} onChange={(e) => setF({ ...f, nom: e.target.value })} placeholder="Ex. MOUKOKO Jean Pierre" />
+            </Champ>
+            <Champ libelle="Initiales" aide="Sur les lignes qu’elle traite">
+              <Saisie value={f.initiales} onChange={(e) => setF({ ...f, initiales: e.target.value })} placeholder={initialesProposees || "MJP"} maxLength={10} />
+            </Champ>
+            <Champ libelle="Adresse e-mail (pour se connecter)" className="sm:col-span-2">
+              <Saisie type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} placeholder="prenom.nom@exemple.cg" />
+            </Champ>
           </div>
+        </section>
+
+        <section>
+          {titre("2", "Son rôle")}
+          <div className="space-y-3">
+            {GROUPES_ROLES.map((g) => {
+              const roles = g.roles.filter(roleVisible);
+              return roles.length ? (
+                <div key={g.titre}>
+                  <div className="mb-1.5 text-[11px] font-medium text-zinc-400">{g.titre}</div>
+                  <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {roles.map((r) => (
+                      <button key={r} type="button" className={carte(f.role === r && !persoActuel)} onClick={() => choisirRole(r)}>
+                        <span className="text-[13px] font-semibold text-encre">{court(r)}</span>
+                        <span className="text-[11px] leading-snug text-zinc-500">{AIDE_ROLE[r]}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null;
+            })}
+            <div>
+              <div className="mb-1.5 text-[11px] font-medium text-zinc-400">Rôles créés (Administration › Droits)</div>
+              {Object.keys(persos).length ? (
+                <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {Object.entries(persos).map(([code, r]) => (
+                    <button
+                      key={code}
+                      type="button"
+                      disabled={!droits.donnees?.peutModifier}
+                      title={droits.donnees?.peutModifier ? undefined : "Un rôle créé se donne par le compte de départ ou le DG."}
+                      className={cx(carte(persoActuel === code), "disabled:cursor-not-allowed disabled:opacity-50")}
+                      onClick={() => choisirRole(r.base, code)}
+                    >
+                      <span className="text-[13px] font-semibold text-encre">{r.libelle}</span>
+                      <span className="text-[11px] leading-snug text-zinc-500">À partir de « {court(r.base)} »</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[12px] text-zinc-500">
+                  Aucun pour l’instant.{" "}
+                  <Link href="/administration/droits" className="font-medium text-marque-700 hover:underline">
+                    Créer un rôle
+                  </Link>
+                </p>
+              )}
+            </div>
+          </div>
+        </section>
+
+        {(avecStructure || avecDepartement) && (
+          <section>
+            {titre("3", "Où elle travaille")}
+            <div className="space-y-3">
+              {avecDepartement && (
+                <Champ libelle={f.role === "DDEPPSA" ? "Département (obligatoire)" : "Département (facultatif : limite ce qu’il voit)"}>
+                  <Liste value={f.departementId} onChange={(e) => setF({ ...f, departementId: e.target.value })} vide="— Choisir —" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
+                </Champ>
+              )}
+              {avecStructure && (
+                <div>
+                  <div className="mb-1.5 text-xs font-medium text-zinc-500">
+                    {f.role === "STRUCTURE" ? "Sa structure (obligatoire)" : "Son bureau, son service ou sa direction"}
+                  </div>
+                  {structures.donnees ? (
+                    <ChoixStructure structures={structuresProposees} valeur={f.structureId} changer={(id) => setF({ ...f, structureId: id })} vide={f.role === "STRUCTURE" ? null : "Aucune"} />
+                  ) : (
+                    <Chargement />
+                  )}
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    {f.role === "STRUCTURE"
+                      ? "Sans structure, la personne ne voit aucun dossier."
+                      : "Laissée vide, la personne peut agir à l’étape de tous les bureaux (ou services) de son rôle."}
+                  </p>
+                </div>
+              )}
+              {f.role === "VISITEUR" && (
+                <Alerte ton="bleu">Un visiteur ne voit aucune rubrique tant qu’on ne lui en ouvre pas en « Lecture seule » dans Administration › Droits.</Alerte>
+              )}
+            </div>
+          </section>
         )}
-        <Champ
-          libelle="Fin d’accès (facultatif)"
-          aide={f.role === "VISITEUR" ? "Dernier jour où il peut se connecter (fin de mission, d’audit…). Vide : sans fin." : "Dernier jour où ce compte peut se connecter. Vide : sans fin."}
-          className="col-span-2"
-        >
-          <Saisie type="date" value={f.finAcces} onChange={(e) => setF({ ...f, finAcces: e.target.value })} />
-        </Champ>
-        <Champ libelle={u ? "Nouveau mot de passe (facultatif)" : "Mot de passe"} aide="8 caractères minimum" className="col-span-2">
-          <SaisieMotDePasse autoComplete="new-password" value={f.motDePasse} onChange={(e) => setF({ ...f, motDePasse: e.target.value })} />
-        </Champ>
-        {u && (
-          <label className="col-span-2 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={f.actif} onChange={(e) => setF({ ...f, actif: e.target.checked })} /> Compte actif
-          </label>
-        )}
+
+        <section>
+          {titre(avecStructure || avecDepartement ? "4" : "3", "Accès")}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Champ libelle={u ? "Nouveau mot de passe (facultatif)" : "Mot de passe"} aide="8 caractères au moins">
+              <div className="flex gap-2">
+                <div className="flex-1">
+                  <SaisieMotDePasse autoComplete="new-password" value={f.motDePasse} onChange={(e) => setF({ ...f, motDePasse: e.target.value })} />
+                </div>
+                <Bouton
+                  variante="discret"
+                  onClick={() => {
+                    setF({ ...f, motDePasse: motDePasseAuHasard() });
+                    setMontre(true);
+                  }}
+                >
+                  Créer
+                </Bouton>
+              </div>
+              {montre && f.motDePasse && <p className="mt-1 text-[12px] text-or-700">À remettre à la personne : <b className="font-mono">{f.motDePasse}</b></p>}
+            </Champ>
+            <Champ libelle="Dernier jour d’accès (facultatif)" aide={f.role === "VISITEUR" ? "Fin de mission ou d’audit. Vide : sans fin." : "Vide : sans fin."}>
+              <Saisie type="date" value={f.finAcces} onChange={(e) => setF({ ...f, finAcces: e.target.value })} />
+            </Champ>
+            {u && (
+              <label className="flex items-center gap-2 text-[13px] sm:col-span-2">
+                <input type="checkbox" className="size-4 accent-marque-600" checked={f.actif} onChange={(e) => setF({ ...f, actif: e.target.checked })} /> Compte actif (décoché : la personne ne peut plus se connecter)
+              </label>
+            )}
+          </div>
+        </section>
       </div>
-      <div className="mt-4 flex justify-end gap-2">
+      <div className="mt-5 flex items-center justify-end gap-2 border-t border-zinc-100 pt-4">
+        <span className="mr-auto text-[12px] text-zinc-500">
+          {persoActuel ? `Rôle : ${persos[persoActuel]?.libelle ?? ""}` : `Rôle : ${court(f.role)}`}
+        </span>
         <Bouton onClick={fermer}>Annuler</Bouton>
-        <Bouton variante="principal" onClick={ok}>Enregistrer</Bouton>
+        <Bouton variante="principal" chargement={envoi} onClick={() => void ok()}>
+          {u ? "Enregistrer" : "Créer le compte"}
+        </Bouton>
       </div>
     </Modale>
   );

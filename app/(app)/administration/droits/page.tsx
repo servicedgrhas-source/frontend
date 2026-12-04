@@ -1,10 +1,10 @@
 "use client";
 
-import { Eye, EyeOff, Pencil, Plus, RotateCcw, Trash2, Undo2, UserPlus, Users } from "lucide-react";
+import { Eye, EyeOff, KeyRound, Pencil, Plus, RotateCcw, Search, Trash2, Undo2, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Bouton, Carte, Chargement, EnTete, Liste, Saisie, cx } from "@/components/ui";
+import { Aide, Alerte, Annonce, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Segments, cx } from "@/components/ui";
 import { api, useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
 import { ESPACES } from "@/lib/espaces";
 import { peut, ROLES } from "@/lib/libelles";
@@ -17,11 +17,17 @@ interface ConfigDroits {
   rolesPerso: Record<string, { libelle: string; base: Role; vide?: boolean }>;
   /** Rôle créé donné à chaque compte (id du compte → code du rôle). */
   attributions: Record<string, string>;
+  /** Administrateurs à qui le compte de départ ou le DG a confié le réglage des droits. */
+  gestionnaires: string[];
   rubriques: string[];
   nonOuvrables: string[];
   rolesLibres: Role[];
+  /** Ce compte règle les droits (compte de départ, DG, ou administrateur chargé des droits). */
+  peutModifier?: boolean;
+  /** Ce compte confie ou retire ce réglage (compte de départ et DG). */
+  peutConfier?: boolean;
 }
-type Reglages = Pick<ConfigDroits, "roles" | "utilisateurs" | "rolesPerso" | "attributions">;
+type Reglages = Pick<ConfigDroits, "roles" | "utilisateurs" | "rolesPerso" | "attributions" | "gestionnaires">;
 
 /** Rôles qui ne servent pas de départ à un rôle créé (ils voient tout, ou ce sont des écoles). */
 const BASES_INTERDITES: Role[] = ["ADMIN", "INFORMATIQUE", "DG", "STRUCTURE", "VISITEUR"];
@@ -61,12 +67,27 @@ const LIEN = "inline-flex items-center gap-1.5 rounded-full border border-zinc-2
 /** « ?personne=<id> » : la page s'ouvre sur cette personne (lien depuis Utilisateurs). */
 const personneDemandee = () => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("personne"));
 
+/** « MOUKOKO Jean Pierre » → « MJ » */
+const initiales = (nom: string) =>
+  nom
+    .trim()
+    .split(/[\s-]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((m) => m[0]!.toUpperCase())
+    .join("");
+/** Ce que permet une rubrique (bulle « ? ») : son explication du menu, sinon celle de son domaine. */
+const explicationDe = (r: { href: string; explication?: string }, e: { description?: string }) =>
+  r.href === "/"
+    ? "La page d’accueil : les chiffres clés (agents, établissements, structures) et les raccourcis vers chaque rubrique."
+    : (r.explication ?? e.description ?? "Rubrique du menu.");
+
 /** Ce qu'une personne a vraiment sur une rubrique, et d'où ça vient. */
 type Acces = { niveau: "MODIFICATION" | "LECTURE" | "AUCUN"; source: "origine" | "role" | "personne" };
 const ACCES: Record<Acces["niveau"], { libelle: string; ton: string; bord: string }> = {
   MODIFICATION: { libelle: "La voit et y travaille", ton: "bg-marque-100 text-marque-700", bord: "border-l-marque-600 bg-marque-50/40" },
   LECTURE: { libelle: "La voit, lecture seule", ton: "bg-sky-100 text-sky-700", bord: "border-l-sky-500 bg-sky-50/40" },
-  AUCUN: { libelle: "Ne la voit pas", ton: "bg-zinc-100 text-zinc-500", bord: "border-l-zinc-200" },
+  AUCUN: { libelle: "Ne la voit pas", ton: "bg-rouge-100 text-rouge-600", bord: "border-l-rouge-200" },
 };
 const SOURCE: Record<Acces["source"], string> = { origine: "d’origine", role: "réglé pour son rôle", personne: "réglé ici" };
 
@@ -77,8 +98,6 @@ const SOURCE: Record<Acces["source"], string> = { origine: "d’origine", role: 
  */
 export default function Droits() {
   const { profil } = useSession();
-  // Compte Informatique : les droits se consultent, rien ne s'enregistre (DG, 08/11/2026)
-  const lecture = !peut.modifierConfiguration(profil.role);
   const config = useApi<ConfigDroits>(peut.parametrer(profil.role) ? "/droits" : null);
   const comptes = useApi<Compte[]>(peut.parametrer(profil.role) ? "/utilisateurs" : null);
   const [mode, setMode] = useState<"role" | "personne">(() => (personneDemandee() ? "personne" : "role"));
@@ -100,6 +119,7 @@ export default function Droits() {
             utilisateurs: config.donnees.utilisateurs,
             rolesPerso: config.donnees.rolesPerso ?? {},
             attributions: config.donnees.attributions ?? {},
+            gestionnaires: config.donnees.gestionnaires ?? [],
           }
         : null,
     [config.donnees],
@@ -118,6 +138,9 @@ export default function Droits() {
   if (config.erreur) return <Alerte>{config.erreur}</Alerte>;
   if (!config.donnees || !brouillon) return <Chargement />;
   const c = config.donnees;
+  // (04/12/2026) Le compte de départ, le DG, et les administrateurs à qui ils l'ont confié règlent les
+  // droits ; les autres les consultent (le serveur refuse tout enregistrement)
+  const lecture = !c.peutModifier;
 
   const rolesReglables = (Object.keys(ROLES) as Role[]).filter((r) => !c.rolesLibres.includes(r));
   const persos = brouillon.rolesPerso;
@@ -296,26 +319,18 @@ export default function Droits() {
           {message.texte}
         </Annonce>
       )}
+      {lecture && (
+        <Alerte ton="jaune">
+          Consultation seulement : les droits se règlent par le compte administrateur de départ et le DG, ou par un administrateur à qui ils l’ont confié.
+        </Alerte>
+      )}
 
-      <Carte titre="1. Pour qui ?">
-        <div className="flex flex-wrap gap-2">
-          {(
-            [
-              ["role", "Pour tout un rôle"],
-              ["personne", "Pour une personne"],
-            ] as const
-          ).map(([m, t]) => (
-            <button
-              key={m}
-              onClick={() => setMode(m)}
-              className={cx("cursor-pointer rounded-full border px-4 py-2 text-[13px] font-medium", mode === m ? "border-marque-600 bg-marque-600 text-white" : "border-zinc-200 bg-white text-zinc-600 hover:border-marque-300")}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
+      <Carte
+        titre="1. Pour qui ?"
+        actions={<Segments valeur={mode} changer={(v) => setMode(v)} options={[{ valeur: "role", libelle: "Tout un rôle" }, { valeur: "personne", libelle: "Une personne" }]} />}
+      >
         {mode === "role" ? (
-          <div className="mt-4 space-y-4">
+          <div className="space-y-4">
             <div className="flex max-w-2xl flex-wrap items-center gap-2">
               <div className="min-w-64 flex-1">
                 <Liste
@@ -446,65 +461,113 @@ export default function Droits() {
             )}
           </div>
         ) : (
-          <div className="mt-4 grid gap-3 md:grid-cols-2">
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
             <div>
-              <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un nom ou un e-mail…" aria-label="Chercher une personne" />
-              <div className="mt-2 max-h-64 overflow-y-auto rounded-xl border border-zinc-200">
+              <div className="relative w-full">
+                <Search className="pointer-events-none absolute top-1/2 left-3 z-10 size-4 -translate-y-1/2 text-zinc-400" />
+                <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un nom, un e-mail ou un rôle…" aria-label="Chercher une personne" className="w-full pl-9" />
+              </div>
+              <div className="mt-2 max-h-80 overflow-y-auto rounded-2xl border border-zinc-200 bg-white">
                 {comptes.chargement && <p className="p-3 text-[13px] text-zinc-500">Chargement…</p>}
                 {trouves.map((u) => (
                   <button
                     key={u.id}
                     onClick={() => setPersonne(u.id)}
-                    title={libre(u) ? "Le DG et l’administrateur voient et font tout : rien à régler." : undefined}
                     className={cx(
-                      "block w-full cursor-pointer border-b border-zinc-100 px-3 py-2 text-left text-[13px] last:border-0",
+                      "flex w-full cursor-pointer items-center gap-3 border-b border-zinc-100 px-3 py-2.5 text-left text-[13px] last:border-0",
                       u.id === personne ? "bg-marque-50" : "hover:bg-zinc-50",
-                      (libre(u) || !u.actif) && "opacity-60",
+                      !u.actif && "opacity-60",
                     )}
                   >
-                    <span className="font-medium text-encre">{u.nom}</span>
-                    {!u.actif && <span className="ml-1.5 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] text-zinc-500">désactivé</span>}
-                    <span className="block text-[12px] text-zinc-500">
-                      {nomRole(brouillon.attributions[u.id] ?? u.role)}
-                      {libre(u) && " · voit tout, rien à régler"}
-                      {brouillon.utilisateurs[u.id] && (
-                        <span className="ml-1.5 rounded-full bg-marque-100 px-2 py-0.5 text-[11px] font-semibold text-marque-700">
-                          {Object.keys(brouillon.utilisateurs[u.id]).length} réglage(s) personnel(s)
-                        </span>
-                      )}
+                    <span className={cx("flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold", libre(u) ? "bg-nuit text-white" : "bg-marque-100 text-marque-700")}>
+                      {initiales(u.nom)}
                     </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium text-encre">
+                        {u.nom}
+                        {!u.actif && <span className="ml-1.5 rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-normal text-zinc-500">désactivé</span>}
+                      </span>
+                      <span className="block truncate text-[12px] text-zinc-500">{nomRole(brouillon.attributions[u.id] ?? u.role)}</span>
+                    </span>
+                    {brouillon.utilisateurs[u.id] && (
+                      <span className="shrink-0 rounded-full bg-marque-100 px-2 py-0.5 text-[11px] font-semibold text-marque-700" title="Rubriques réglées pour cette personne">
+                        {Object.keys(brouillon.utilisateurs[u.id]).length}
+                      </span>
+                    )}
+                    {brouillon.gestionnaires.includes(u.id) && <KeyRound className="size-4 shrink-0 text-or-700" aria-label="Règle les droits" />}
                   </button>
                 ))}
                 {!comptes.chargement && !trouves.length && <p className="p-3 text-[13px] text-zinc-500">Aucun compte trouvé.</p>}
               </div>
             </div>
-            <div className="text-[13px] leading-relaxed text-zinc-600">
-              {tousComptes.some((u) => u.id === personne && libre(u)) ? (
-                <p>
-                  <strong>{tousComptes.find((u) => u.id === personne)?.nom}</strong> est {ROLES[tousComptes.find((u) => u.id === personne)!.role]} : ce compte voit et
-                  fait tout, ses droits ne se règlent pas.
-                </p>
-              ) : compte ? (
-                <>
-                  <p className="font-semibold text-encre">{compte.nom}</p>
-                  <p>Rôle : {ROLES[compte.role]}</p>
-                  {!BASES_INTERDITES.includes(compte.role) && (
-                    <label className="mt-2 block max-w-sm text-[12px] text-zinc-600">
-                      Rôle créé
-                      <Liste
-                        value={persoDuCompte ?? ""}
-                        onChange={(e) => attribuer(compte.id, e.target.value)}
-                        vide={Object.keys(persos).length ? "Aucun" : "Aucun rôle créé (« Pour tout un rôle » › Créer un rôle)"}
-                        options={Object.entries(persos).map(([k, r]) => ({ valeur: k, libelle: `${r.libelle} (à partir de « ${ROLES[r.base]} »)` }))}
-                      />
-                    </label>
+            {(() => {
+              const choisi = tousComptes.find((u) => u.id === personne);
+              if (!choisi) return <div className="flex items-center justify-center rounded-2xl border border-dashed border-zinc-200 p-6 text-[13px] text-zinc-500">Choisissez une personne dans la liste.</div>;
+              const estAdmin = choisi.role === "ADMIN";
+              const charge = brouillon.gestionnaires.includes(choisi.id);
+              return (
+                <div className="rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 text-[13px]">
+                  <div className="flex items-center gap-3">
+                    <span className={cx("flex size-11 shrink-0 items-center justify-center rounded-full text-[14px] font-semibold", libre(choisi) ? "bg-nuit text-white" : "bg-marque-600 text-white")}>
+                      {initiales(choisi.nom)}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-[15px] font-semibold text-encre">{choisi.nom}</p>
+                      <p className="truncate text-[12px] text-zinc-500">{choisi.email}</p>
+                    </div>
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    <span className="rounded-full bg-white px-2.5 py-1 text-[12px] font-medium text-encre ring-1 ring-zinc-200">{ROLES[choisi.role]}</span>
+                    {persoDuCompte && <span className="rounded-full bg-marque-100 px-2.5 py-1 text-[12px] font-medium text-marque-700">Rôle créé : {persos[persoDuCompte]?.libelle}</span>}
+                    {charge && <span className="rounded-full bg-or-100 px-2.5 py-1 text-[12px] font-medium text-or-700">Règle les droits</span>}
+                  </div>
+                  {libre(choisi) ? (
+                    <p className="mt-3 text-zinc-600">{choisi.role === "DG" ? "Le DG" : "Un administrateur"} voit et fait tout : ses rubriques ne se règlent pas.</p>
+                  ) : (
+                    <>
+                      {!BASES_INTERDITES.includes(choisi.role) && (
+                        <label className="mt-3 block text-[12px] font-medium text-zinc-600">
+                          Rôle créé
+                          <Liste
+                            value={persoDuCompte ?? ""}
+                            disabled={lecture}
+                            onChange={(e) => attribuer(choisi.id, e.target.value)}
+                            vide={Object.keys(persos).length ? "Aucun (son rôle tel quel)" : "Aucun rôle créé (« Tout un rôle » › Créer un rôle)"}
+                            options={Object.entries(persos).map(([k, r]) => ({ valeur: k, libelle: `${r.libelle} (à partir de « ${ROLES[r.base]} »)` }))}
+                          />
+                        </label>
+                      )}
+                      <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[12px] text-zinc-600 ring-1 ring-zinc-200">
+                        Les rubriques réglées plus bas pour cette personne passent avant celles de son rôle : une rubrique en plus pour un intérim, une validation retirée…
+                      </p>
+                    </>
                   )}
-                  <p className="mt-2">Ce qui est réglé ici passe avant le réglage de son rôle. Exemple : un chef de bureau qui assure un intérim reçoit une rubrique en plus ; quelqu’un à qui l’on retire une validation ne la voit plus.</p>
-                </>
-              ) : (
-                <p>Choisissez une personne dans la liste.</p>
-              )}
-            </div>
+                  {estAdmin && (
+                    <div className="mt-3 rounded-xl bg-white px-3 py-2.5 ring-1 ring-zinc-200">
+                      <label className={cx("flex items-start gap-2", c.peutConfier ? "cursor-pointer" : "cursor-not-allowed opacity-70")}>
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 size-4 accent-marque-600"
+                          checked={charge}
+                          disabled={!c.peutConfier}
+                          onChange={(e) =>
+                            changer((n) => {
+                              n.gestionnaires = e.target.checked ? [...n.gestionnaires, choisi.id] : n.gestionnaires.filter((x) => x !== choisi.id);
+                            })
+                          }
+                        />
+                        <span>
+                          <b className="text-encre">Peut régler les droits des autres</b>
+                          <span className="block text-[12px] text-zinc-500">
+                            Par défaut, seuls le compte administrateur de départ et le DG règlent les droits. {c.peutConfier ? "Cochez pour le confier à cet administrateur." : "Seuls eux deux le confient ou le retirent."}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
       </Carte>
@@ -561,6 +624,7 @@ export default function Droits() {
                         <div className="min-w-0">
                           <p className="flex flex-wrap items-center gap-2 text-[14px] font-medium text-encre">
                             {r.libelle}
+                            <Aide>{explicationDe(r, e)}</Aide>
                             <span className={cx("rounded-full px-2 py-0.5 text-[11px] font-semibold", ACCES[a.niveau].ton)}>
                               {ACCES[a.niveau].libelle}
                             </span>
@@ -574,13 +638,14 @@ export default function Droits() {
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           <button
+                            disabled={lecture}
                             onClick={() => choisir(h, "")}
                             className={cx("cursor-pointer rounded-lg border px-3 py-1.5 text-[12px]", !choix ? "border-zinc-500 bg-zinc-100 font-semibold text-encre" : "border-zinc-200 bg-white text-zinc-500 hover:border-zinc-400")}
                           >
                             {sans}
                           </button>
                           {CHOIX.filter((x) => roleCible !== "VISITEUR" || x.v !== "MODIFICATION").map((x) => {
-                            const interdit = fermeOnly && !dOrigine && x.v !== "MASQUE";
+                            const interdit = lecture || (fermeOnly && !dOrigine && x.v !== "MASQUE");
                             return (
                               <button
                                 key={x.v}
