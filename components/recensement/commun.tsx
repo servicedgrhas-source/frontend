@@ -731,11 +731,13 @@ export interface StructureCourte {
   localite?: string | null;
 }
 
+// (04/12/2026 : ponctuation et apostrophes ignorées — « Ministère (Ministère de l’Enseignement… » ne trouvait rien)
 const cleRecherche = (t: string) =>
   t
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
-    .toUpperCase();
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ");
 
 /**
  * Choix d'une structure de l'organigramme avec recherche : des milliers d'écoles ne tiennent pas
