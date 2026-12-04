@@ -87,8 +87,9 @@ function TableauDeBordDgrhas() {
     );
 
   const ps = t.personnel.parStatut;
-  // Volontaires et communautaires : seulement ceux de la bourse (DG, 02/12/2026) ; les non payés ont
-  // leur petite case, pour que le total se justifie
+  // Seulement les personnes contrôlées (DG, 04/12/2026 : « le miroir ») : fonctionnaires, contractuels,
+  // volontaires et communautaires payés en bourse. Les non payés sont dans Personnel › Tableau de bord,
+  // et le total est la somme des quatre cartes.
   const b = t.personnel.bourse;
   const statuts: Part[] = [
     { cle: "FONCTIONNAIRE", libelle: "Fonctionnaires", court: "Fonct.", n: ps.FONCTIONNAIRE ?? 0, href: "/personnel/agents?statut=FONCTIONNAIRE" },
@@ -100,19 +101,7 @@ function TableauDeBordDgrhas() {
       ? { cle: "COMMUNAUTAIRE", libelle: "Communautaires payés en bourse", court: "Commun.", n: b.communautaires, href: "/personnel/agents?bourse=COMMUNAUTAIRE" }
       : { cle: "COMMUNAUTAIRE", libelle: "Communautaires", court: "Commun.", n: ps.COMMUNAUTAIRE ?? 0, href: "/personnel/agents?statut=COMMUNAUTAIRE" },
   ];
-  const nonPayes: Part[] = b
-    ? [
-        { cle: "COMMUNAUTAIRE_NON_PAYE", libelle: "Communautaires non payés en bourse", court: "Com. non payés", n: b.communautairesNonPayes, href: "/personnel/agents?statut=COMMUNAUTAIRE&bourse=NON_PAYE" },
-        { cle: "VOLONTAIRE_NON_PAYE", libelle: "Volontaires non payés en bourse", court: "Vol. non payés", n: b.volontairesNonPayes, href: "/personnel/agents?statut=VOLONTAIRE&bourse=NON_PAYE" },
-      ].filter((x) => x.n)
-    : [];
-  const agents = [...statuts, ...nonPayes];
-  const totalAgents = agents.reduce((n, x) => n + x.n, 0);
-  // Payés en bourse dont la fiche n'est pas comptée comme volontaire ou communautaire (statut, retrait)
-  const autresPayes = (cle: string, n: number) => {
-    const d = (cle === "VOLONTAIRE" ? t.registre.volontaires : cle === "COMMUNAUTAIRE" ? t.registre.communautaires : n) - n;
-    return b && d > 0 ? ` · + ${nf.format(d)} payé${d > 1 ? "s" : ""}, fiche d’un autre statut` : "";
-  };
+  const totalAgents = statuts.reduce((n, x) => n + x.n, 0);
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
   // Les structures sans les écoles (DG, 01/12/2026 : les écoles ont leur carte, celle-ci compte les administrations)
@@ -141,9 +130,9 @@ function TableauDeBordDgrhas() {
       <CarteVerte
         href="/personnel"
         icone={<UserRound className="size-7" />}
-        libelle="Agents dans la base du personnel"
+        libelle="Agents contrôlés dans la base du personnel"
         nombre={totalAgents}
-        detail={t.personnel.retraits ? `hors ${nf.format(t.personnel.retraits)} dans la base des retraits` : undefined}
+        detail={b ? "Fonctionnaires, contractuels, volontaires et communautaires payés en bourse" : undefined}
       />
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {statuts.map((x) => (
@@ -154,29 +143,11 @@ function TableauDeBordDgrhas() {
             ton={x.cle === "FONCTIONNAIRE" || x.cle === "CONTRACTUEL" ? "bleu" : "vert"}
             libelle={x.libelle.replace(" payés en bourse", "")}
             valeur={nf.format(x.n)}
-            detail={`${x.href?.includes("bourse=") ? "Payés en bourse · " : ""}${part(x.n, totalAgents)} des agents${autresPayes(x.cle, x.n)}`}
+            detail={`${x.href?.includes("bourse=") ? "Payés en bourse · " : ""}${part(x.n, totalAgents)} des agents`}
           />
         ))}
       </div>
-      {/* La petite case (DG, 02/12/2026) : ceux de la base qui ne sont pas payés en bourse, comptés dans le total */}
-      {nonPayes.length > 0 && (
-        <div className="flex flex-wrap gap-3">
-          {nonPayes.map((x) => (
-            <Link key={x.cle} href={x.href!} className="inline-flex items-center gap-3 rounded-xl border border-or-200 bg-or-50 px-4 py-2.5 text-[13px] hover:border-or-400">
-              <span className="text-xl font-semibold text-encre tabular-nums">{nf.format(x.n)}</span>
-              <span>
-                <span className="font-medium text-encre">{x.libelle}</span>
-                <span className="block text-[11px] text-zinc-500">
-                  {x.cle === "VOLONTAIRE_NON_PAYE"
-                    ? "Dans la base, pas dans la bourse : à passer en fonctionnaires dans Base des retraits › Statuts alignés sur le registre"
-                    : `Dans la base, pas dans la bourse · ${part(x.n, totalAgents)} des agents, comptés dans le total`}
-                </span>
-              </span>
-            </Link>
-          ))}
-        </div>
-      )}
-      <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={agents} />
+      <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={statuts} />
 
       {/* Chaque carte verte suivie de son histogramme (chef, 01/12/2026) */}
       <CarteVerte href="/ecoles" icone={<School className="size-7" />} libelle="Établissements scolaires" nombre={totalEcoles} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />

@@ -3,6 +3,7 @@
 import { AlertTriangle, ArrowRight, CheckCircle2, FileWarning, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect } from "react";
+import type { TableauBord } from "@/components/accueil/blocs-rubriques";
 import { FraicheurCalcul } from "@/components/fraicheur-calcul";
 import { CentreControleEffectifs } from "@/components/recensement/centre-controle";
 import { libelleStatut, peutRecenser, useConfigRecensement } from "@/components/recensement/commun";
@@ -64,6 +65,35 @@ function OuRattachees({ lignes, total }: { lignes: Tableau["parRattachement"]; t
 }
 
 const nf = new Intl.NumberFormat("fr-FR");
+
+/**
+ * Les volontaires et communautaires de la base qui ne sont pas payés en bourse (DG, 04/12/2026) : ils
+ * ne sont pas contrôlés, donc sortis du tableau de bord principal (et de son total) ; ils sont ici.
+ */
+function HorsBourse() {
+  const { profil } = useSession();
+  const { donnees: t } = useApi<TableauBord>(peut.traiter(profil.role) && !profil.compteVide ? "/tableau-de-bord" : null);
+  const b = t?.personnel.bourse;
+  if (!t || !b) return null;
+  // Payés en bourse dont la fiche du personnel a un autre statut (ou n'existe pas)
+  const autres = Math.max(0, t.registre.volontaires - b.volontaires) + Math.max(0, t.registre.communautaires - b.communautaires);
+  return (
+    <Carte titre="Volontaires et communautaires non payés en bourse">
+      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">
+        Fiches de la base du personnel qui ne sont pas payées en bourse : elles ne sont pas contrôlées, donc pas comptées dans le tableau de bord principal. À vérifier une à une.
+      </p>
+      <ul className="divide-y divide-zinc-100">
+        <LigneLien href="/personnel/agents?statut=VOLONTAIRE&bourse=NON_PAYE" texte="volontaires non payés en bourse (à passer en fonctionnaires dans Base des retraits › Statuts alignés sur le registre)" n={b.volontairesNonPayes} />
+        <LigneLien href="/personnel/agents?statut=COMMUNAUTAIRE&bourse=NON_PAYE" texte="communautaires non payés en bourse" n={b.communautairesNonPayes} />
+      </ul>
+      {autres > 0 && (
+        <p className="mt-3 text-[11px] text-zinc-500">
+          À l’inverse, {nf.format(autres)} personne(s) payée(s) en bourse ont une fiche d’un autre statut, ou pas de fiche dans la base du personnel.
+        </p>
+      )}
+    </Carte>
+  );
+}
 
 function LigneLien({ href, texte, n, ton = "or" }: { href: string; texte: string; n: number; ton?: "or" | "rouge" }) {
   return (
@@ -136,6 +166,8 @@ export default function TableauRecensement() {
 
           {/* Toutes les fiches du système, justifiées une à une (DGRHAS : tout le pays) */}
           {peut.traiter(profil.role) && <CentreControleEffectifs />}
+
+          <HorsBourse />
 
           {!!t.parRattachement?.length && <OuRattachees lignes={t.parRattachement} total={t.total} />}
 
