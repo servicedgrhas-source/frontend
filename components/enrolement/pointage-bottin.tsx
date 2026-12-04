@@ -546,6 +546,7 @@ function PagePayes({ population, nombre, retour }: { population: Population; nom
   const recap = r.donnees?.feuilles.find((f): f is FeuilleRecap => f.type === "RECAP");
   const liste = r.donnees?.feuilles.find((f): f is FeuilleListe => f.type === "LISTE");
   const personnes = liste?.blocs.reduce((s, b) => s + b.lignes.length, 0) ?? 0;
+  const sansCycle = liste?.blocs.flatMap((b) => b.lignes).filter((l) => !l.cycle) ?? [];
   const total = recap ? recap.departements.flatMap((d) => d.cycles).reduce((s, c) => s + c.effectif * c.montant, 0) : 0;
   const filtres = Object.values(filtre).filter(Boolean).length;
   return (
@@ -592,7 +593,7 @@ function PagePayes({ population, nombre, retour }: { population: Population; nom
         ) : !r.donnees ? (
           <Chargement texte="Préparation de la liste…" />
         ) : onglet === "RECAP" ? (
-          recap ? <RecapEcran recap={recap} personnes={personnes} /> : <Vide>Pas de RECAP.</Vide>
+          recap ? <RecapEcran recap={recap} personnes={personnes} sansCycle={sansCycle} /> : <Vide>Pas de RECAP.</Vide>
         ) : liste ? (
           <ListeEcran feuille={liste} />
         ) : (
@@ -791,7 +792,7 @@ function DetailBottin({
   fenetre: ReactNode;
 }) {
   const V = VOLETS[population];
-  const d = useApi<DetailMois>(`${V.base}/mois/${mois}`);
+  const d = useApi<DetailMois>(/^\d{4}-(0[1-9]|1[0-2])$/.test(mois) ? `${V.base}/mois/${mois}` : null);
   // Rien à traiter : on ouvre tout le fichier, avec la suite donnée à chacun
   const [onglet, setOnglet] = useState<OngletBottin>(enCours || resultats.length ? "A_TRAITER" : "TOUT");
   // Revue sur place (comptes du contrôle)
@@ -847,6 +848,23 @@ function DetailBottin({
     ...(controle ? [{ valeur: "ANNULEES" as const, libelle: `Annulées (${dans(ANNULEE)})` }] : []),
     { valeur: "TOUT", libelle: `Tout le fichier (${nf.format(lignes.length)})` },
   ];
+  // Un mois tapé dans l'adresse sans bottin importé (ou mal écrit) : on le dit, sans écran vide
+  const moisValide = /^\d{4}-(0[1-9]|1[0-2])$/.test(mois);
+  if (!moisValide || (d.erreur && !d.donnees))
+    return (
+      <div className="space-y-5">
+        <div>
+          <button type="button" onClick={retour} className="text-[13px] font-medium text-marque-700 hover:underline">
+            ← Tous les bottins
+          </button>
+        </div>
+        <EnTete titre="Bottin introuvable" />
+        <Alerte ton="jaune">
+          {moisValide ? d.erreur : `« ${mois} » n’est pas un mois.`} Ouvrez un bottin depuis la liste des bottins importés.
+        </Alerte>
+        <Bouton onClick={retour}>Voir les bottins importés</Bouton>
+      </div>
+    );
   return (
     <div className="space-y-5">
       <div>
@@ -1534,7 +1552,7 @@ function Operations({
 const AFFICHEES = 100;
 const Plus = ({ n }: { n: number }) => (n > AFFICHEES ? <span className="text-zinc-500"> · les {AFFICHEES} premières ici, toutes dans l’Excel et le PDF</span> : null);
 
-function RecapEcran({ recap, personnes }: { recap: FeuilleRecap; personnes?: number }) {
+function RecapEcran({ recap, personnes, sansCycle = [] }: { recap: FeuilleRecap; personnes?: number; sansCycle?: FeuilleListe["blocs"][number]["lignes"] }) {
   const tous = recap.departements.flatMap((d) => d.cycles);
   const total = tous.reduce((s, c) => s + c.effectif * c.montant, 0);
   const comptes = tous.reduce((s, c) => s + c.effectif, 0);
@@ -1547,7 +1565,19 @@ function RecapEcran({ recap, personnes }: { recap: FeuilleRecap; personnes?: num
       {horsRecap > 0 && (
         <div className="mb-3">
           <Alerte ton="jaune">
-            {nf.format(horsRecap)} personne(s) de la liste sans cycle renseigné : le RECAP ne les compte pas. Dans « La liste », leur colonne Cycle est vide : corrigez leur cycle au registre des volontaires.
+            {nf.format(horsRecap)} personne(s) de la liste sans cycle renseigné : le RECAP ne les compte pas. Corrigez leur cycle au registre des volontaires.
+            {sansCycle.length > 0 && (
+              <ul className="mt-2 list-disc space-y-0.5 pl-5">
+                {sansCycle.slice(0, 20).map((l, i) => (
+                  <li key={i}>
+                    <strong>{l.nom}</strong>
+                    {l.departement ? ` · ${l.departement}` : ""}
+                    {l.etablissement ? ` · ${l.etablissement}` : ""}
+                  </li>
+                ))}
+                {sansCycle.length > 20 && <li>et {nf.format(sansCycle.length - 20)} autre(s), dans « La liste » (colonne Cycle vide).</li>}
+              </ul>
+            )}
           </Alerte>
         </div>
       )}
