@@ -66,7 +66,7 @@ export default function PageContact() {
             </div>
             <div className="rounded-3xl bg-fond p-6 text-[14px] leading-relaxed text-zinc-600 sm:p-8">
               <p className="font-semibold text-encre">Avant toute démarche</p>
-              <p className="mt-1">Adressez-vous d’abord à votre chef d’établissement : toute demande suit la voie hiérarchique (établissement, inspection, direction départementale, puis DGRHAS).</p>
+              <p className="mt-1">Adressez-vous d’abord à votre chef d’établissement : toute demande suit la voie hiérarchique (établissement, inspection, direction départementale, puis DGRHAS ; dans une direction : chef de service, directeur, directeur général, puis DGRHAS).</p>
             </div>
           </div>
         </section>

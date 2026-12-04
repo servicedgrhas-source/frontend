@@ -176,7 +176,7 @@ export default function AccueilPortail() {
           <TitreSection
             surtitre="Services en ligne"
             titre="Vos démarches en ligne"
-            intro={`${nbDemarches ? `${nbDemarches} démarches ouvertes` : "Les démarches ouvertes"} aux agents enregistrés dans la base du personnel du ministère. La demande suit ensuite la voie hiérarchique : chef d’établissement, inspection, direction départementale, puis la ${CONTENU.sigle}.`}
+            intro={`${nbDemarches ? `${nbDemarches} démarches ouvertes` : "Les démarches ouvertes"} aux agents enregistrés dans la base du personnel du ministère. La demande suit ensuite la voie hiérarchique : chef d’établissement, inspection, direction départementale (dans une direction : chef de service, directeur, directeur général), puis la ${CONTENU.sigle}.`}
           />
           <Link href="/portail/demarches" className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
             Toutes les démarches <ArrowRight className="size-4" />
