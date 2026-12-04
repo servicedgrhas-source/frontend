@@ -112,7 +112,7 @@ function TableauDeBordDgrhas() {
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
   // Les structures sans les écoles (DG, 01/12/2026 : les écoles ont leur carte, celle-ci compte les administrations)
-  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" })).filter((x) => x.n || !["AUTRES", "MINISTERE", "ORGANISMES"].includes(x.cle));
+  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: `/administration/organigramme?liste=${cle}` })).filter((x) => x.n || !["AUTRES", "MINISTERE", "ORGANISMES"].includes(x.cle));
   // Types de personnel (DG, 04/12/2026) : les mêmes agents que les cartes, chacun dans le type de sa fonction
   const typesPersonnel: Part[] = t.typesPersonnel
     ? TYPES_PERSONNEL.map((x) => ({ cle: x.valeur, libelle: x.libelle, court: x.court, n: t.typesPersonnel?.[x.valeur] ?? 0, href: `/personnel/agents?typePersonnel=${x.valeur}&bourse=CONTROLES&admis=1` }))

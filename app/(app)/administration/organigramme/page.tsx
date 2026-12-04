@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GripVertical, PencilLine, Plus, Search, Trash2, TriangleAlert, UserRound } from "lucide-react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PropositionsEcoles } from "@/components/banque-mondiale/propositions";
 import { useSession } from "@/components/session";
@@ -10,7 +10,7 @@ import { Aide, Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Charge
 import { api, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
-import { typeStructure } from "@/lib/structures";
+import { CATEGORIES_STRUCTURES, categorieStructure, typeStructure } from "@/lib/structures";
 
 interface Structure {
   id: number;
@@ -434,6 +434,19 @@ export default function Organigramme() {
       <Annonce ton={message?.ton} fermer={() => setMessage(null)}>
         {message?.texte}
       </Annonce>
+      {/* Une ligne du tableau de bord (« Cabinet », « Organismes sous tutelle »…) : ses structures, en liste */}
+      <Suspense fallback={null}>
+        <ListeCategorie
+          liste={liste}
+          ouvrir={(s) => {
+            const departemental = ["ETABLISSEMENT", "INSPECTION", "DDEPPSA"].includes(s.type);
+            setVue(departemental ? "departements" : s.type.endsWith("_DGRHAS") ? "dgrhas" : "centrale");
+            if (departemental && s.departementId) setDepartement(String(s.departementId));
+            setBascules(new Map());
+            setQ(s.nom);
+          }}
+        />
+      </Suspense>
       <div className="flex flex-wrap items-center gap-3">
         <Segments
           valeur={vue}
@@ -1110,6 +1123,74 @@ function ImportEtablissements({ apres }: { apres: () => void }) {
           <Bouton variante="principal" disabled={!fichier || envoi} onClick={() => fichier && envoyer(fichier, false)}>
             Enregistrer dans l’organigramme
           </Bouton>
+        </div>
+      )}
+    </Carte>
+  );
+}
+
+
+/**
+ * Les structures d'une ligne du tableau de bord (?liste=CABINET, ORGANISMES…), comptées comme
+ * le tableau de bord les compte (DG, 04/12/2026). « Voir » la montre dans l'organigramme.
+ */
+function ListeCategorie({ liste, ouvrir }: { liste: Structure[]; ouvrir: (s: Structure) => void }) {
+  const params = useSearchParams();
+  const router = useRouter();
+  const { refs } = useSession();
+  const cle = params.get("liste");
+  const categorie = cle ? CATEGORIES_STRUCTURES[cle] : undefined;
+  if (!cle || !categorie) return null;
+  const parId = new Map(liste.map((s) => [s.id, s]));
+  const lignes = liste.filter((s) => s.actif && categorieStructure(s, (id) => parId.get(id)?.type) === cle);
+  const fermer = () => router.replace("/administration/organigramme");
+  return (
+    <Carte
+      titre={`${categorie.libelle} (${lignes.length})`}
+      actions={
+        <Bouton variante="discret" onClick={fermer}>
+          Fermer
+        </Bouton>
+      }
+    >
+      {!lignes.length ? (
+        <p className="text-[13px] text-zinc-500">Aucune structure de ce type dans l’organigramme.</p>
+      ) : (
+        <div className="max-h-[28rem] overflow-y-auto">
+          <table className="w-full text-[13px]">
+            <thead>
+              <tr className="text-left text-[11px] text-zinc-400 uppercase">
+                <th className="py-1.5">Structure</th>
+                <th className="py-1.5">Rattachée à</th>
+                <th className="py-1.5">Département</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {lignes.map((s) => (
+                <tr key={s.id} className="border-t border-zinc-100">
+                  <td className="py-2 pr-3 font-medium">
+                    {s.nom}
+                    <span className="ml-2 text-[11px] font-normal text-zinc-400">{typeStructure(s.type).libelle}</span>
+                  </td>
+                  <td className="py-2 pr-3 text-zinc-600">{s.parentId ? (parId.get(s.parentId)?.nom ?? "—") : "—"}</td>
+                  <td className="py-2 pr-3 text-zinc-600">{refs.departements.find((d) => d.id === s.departementId)?.nom ?? "—"}</td>
+                  <td className="py-2 text-right">
+                    <button
+                      type="button"
+                      className="text-[12px] font-medium text-marque-700 hover:underline"
+                      onClick={() => {
+                        ouvrir(s);
+                        fermer();
+                      }}
+                    >
+                      Voir dans l’organigramme
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
     </Carte>

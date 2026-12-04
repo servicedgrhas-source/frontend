@@ -44,3 +44,27 @@ export function libelleRattachement(r: string) {
   if (r === "ETABLISSEMENT") return "Rattachées à une école (établissement scolaire)";
   return `Rattachées à : ${typeStructure(r).libelle.toLowerCase()}`;
 }
+
+/**
+ * Les lignes « Structures administratives, par type » du tableau de bord (DG, 04/12/2026) et les
+ * structures que chacune compte : le Cabinet compte aussi les directions qui lui sont rattachées
+ * (elles ne sont plus dans « Directions centrales »). Même règle que le serveur (tableau de bord).
+ */
+export const CATEGORIES_STRUCTURES: Record<string, { libelle: string; types: string[] }> = {
+  MINISTERE: { libelle: "Ministère", types: ["MINISTERE"] },
+  CABINET: { libelle: "Cabinet et directions rattachées", types: ["CABINET"] },
+  INSPECTION_GENERALE: { libelle: "Inspection générale", types: ["INSPECTION_GENERALE"] },
+  DIRECTIONS_GENERALES: { libelle: "Directions générales", types: ["DIRECTION_GENERALE", "DGRHAS"] },
+  ORGANISMES: { libelle: "Organismes sous tutelle", types: ["ORGANISME_TUTELLE"] },
+  DIRECTIONS_CENTRALES: { libelle: "Directions centrales", types: ["DIRECTION_CENTRALE", "DIRECTION_DGRHAS"] },
+  DDEPPSA: { libelle: "Directions départementales (DDEPPSA)", types: ["DDEPPSA"] },
+  INSPECTIONS: { libelle: "Inspections", types: ["INSPECTION"] },
+  SERVICES: { libelle: "Services", types: ["SERVICE", "SERVICE_DGRHAS"] },
+  BUREAUX: { libelle: "Bureaux", types: ["BUREAU", "BUREAU_DGRHAS"] },
+};
+
+/** La ligne du tableau de bord où compte une structure (son type ; une direction du Cabinet : Cabinet). */
+export function categorieStructure(s: { type: string; parentId: number | null }, typeDuParent: (id: number) => string | undefined): string | null {
+  if (s.type === "DIRECTION_CENTRALE" && s.parentId && typeDuParent(s.parentId) === "CABINET") return "CABINET";
+  return Object.entries(CATEGORIES_STRUCTURES).find(([, c]) => c.types.includes(s.type))?.[0] ?? null;
+}
