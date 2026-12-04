@@ -607,13 +607,13 @@ export default function Organigramme() {
  */
 function Attributions({ s, fermer }: { s: Structure; fermer: () => void }) {
   const { profil } = useSession();
-  const a = useApi<{ intitule: string; chef: string; texte: string; missions: string[]; limite: string | null; code: string | null; libelle: string | null } | null>(`/droits/attributions/${s.id}`);
+  const a = useApi<{ intitule: string; chef: string; texte: string; missions: string[]; limite: string | null; code: string | null; libelle: string | null; circuit?: string } | null>(`/droits/attributions/${s.id}`);
   return (
     <Modale titre={`Attributions — ${s.sigle}`} ouverte fermer={fermer}>
       {a.chargement && <Chargement />}
       {a.erreur && <Alerte>{a.erreur}</Alerte>}
       {!a.chargement && !a.erreur && !a.donnees && (
-        <p className="text-[13px] text-zinc-600">Pas d’attributions pour « {s.nom} » dans les arrêtés reçus (DGRHAS, services des directions départementales, inspections).</p>
+        <p className="text-[13px] text-zinc-600">Pas d’attributions pour « {s.nom} » dans les arrêtés reçus (DGRHAS, DGES, DGAENF, services des directions départementales, inspections).</p>
       )}
       {a.donnees && (
         <div className="space-y-3 text-[13px]">
@@ -632,6 +632,11 @@ function Attributions({ s, fermer }: { s: Structure; fermer: () => void }) {
             </ul>
           </div>
           {a.donnees.limite && <Alerte ton="jaune">{a.donnees.limite}</Alerte>}
+          {a.donnees.circuit && (
+            <p className="rounded-xl bg-zinc-50 px-3 py-2 text-zinc-700 ring-1 ring-zinc-200">
+              <b>Dans le circuit des demandes :</b> {a.donnees.circuit}
+            </p>
+          )}
           {a.donnees.code && peut.parametrer(profil.role) && (
             <p className="rounded-xl bg-marque-50 px-3 py-2 text-marque-800">
               Ce qu’il fait dans le système : rôle « {a.donnees.libelle} ».{" "}
