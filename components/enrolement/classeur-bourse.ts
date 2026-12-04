@@ -30,6 +30,11 @@ export interface LigneRetrait {
   mois: number;
   obs: string;
   date: string;
+  /** La personne au registre (écran seulement). */
+  volontaireId?: string | null;
+  /** Écran seulement : qui l'a retiré, et comment. */
+  par?: string | null;
+  comment?: string | null;
 }
 export interface FeuilleRetraits {
   type: "RETRAITS";

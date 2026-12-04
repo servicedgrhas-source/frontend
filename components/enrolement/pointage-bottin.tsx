@@ -3,7 +3,7 @@
 import { ArrowRightLeft, BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, RotateCcw, Search, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { type Classeur, type FeuilleListe, type FeuilleRecap } from "@/components/enrolement/classeur-bourse";
+import { type Classeur, type FeuilleListe, type FeuilleRecap, type FeuilleRetraits } from "@/components/enrolement/classeur-bourse";
 import { categoriesDe, fcfa, moisFr, nf, peutGerer, useConfigEnrolement } from "@/components/enrolement/volontaires";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
@@ -70,6 +70,7 @@ interface Demande {
   type: "AJOUT" | "SORTIE" | "RETRAIT" | "TRANSFERT" | "REINTEGRATION";
   etat: EtatDemande;
   nomComplet: string;
+  volontaireId: string | null;
   statut: string | null;
   donnees: Record<string, string | number | boolean | null>;
   photos: { presence: boolean; priseService: boolean };
@@ -229,7 +230,7 @@ export function PointageBottin({ population }: { population: Population }) {
       )}
     </div>
   ) : undefined;
-  const recherche = <RechercheNom agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} actions={vue.mois ? undefined : boutons} />;
+  const recherche = <RechercheNom agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} />;
   const fenetres = (
     <>
       {demande && (
@@ -347,6 +348,8 @@ export function PointageBottin({ population }: { population: Population }) {
         </Alerte>
       )}
 
+      {/* Les opérations d'abord, à part ; la recherche ensuite (DGRHAS, 04/12/2026) */}
+      {boutons}
       {recherche}
 
       <div className={cx("grid gap-4", controle ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
@@ -1286,7 +1289,20 @@ function Operations({
   const [occupe, setOccupe] = useState(false);
   const [probleme, setProbleme] = useState<string | null>(null);
   const [confirmation, demander] = useConfirmation();
-  const toutes = donnees?.demandes ?? [];
+  const toutes = useMemo(() => donnees?.demandes ?? [], [donnees]);
+  // Onglet Retraits : TOUS les retirés du registre, même sortis ailleurs que par le pointage (états de
+  // paiement, registre) ; ceux du pointage gardent leur auteur et « Défaire » (DGRHAS, 04/12/2026)
+  const registre = useApi<Classeur>(`${V.base}/listes/sortis${qs({ format: "modele" })}`);
+  const retires = useMemo(() => {
+    const f = registre.donnees?.feuilles.find((x): x is FeuilleRetraits => x.type === "RETRAITS" && x.nom === "RETRAITS");
+    const cle = (d: string) => (/^\d{2}\/\d{2}\/\d{4}$/.test(d) ? d.split("/").reverse().join("-") : "");
+    return [...(f?.lignes ?? [])].sort((a, b) => cle(b.date).localeCompare(cle(a.date)));
+  }, [registre.donnees]);
+  const parPointage = useMemo(() => {
+    const m = new Map<string, Demande>();
+    for (const d of toutes) if ((d.type === "RETRAIT" || d.type === "SORTIE") && d.volontaireId && !ANNULEE.includes(d.etat) && !m.has(d.volontaireId)) m.set(d.volontaireId, d);
+    return m;
+  }, [toutes]);
   const DE_TYPE: Record<typeof type, (d: Demande) => boolean> = {
     TOUT: () => true,
     // Une sortie au bottin est un retrait (motif : recruté à la Fonction publique)
@@ -1311,6 +1327,7 @@ function Operations({
   const requete = useMemo(() => (cherche.trim() ? preparer(cherche) : null), [cherche]);
   const dansEtat = toutes.filter((d) => D_ETAT[etat](d));
   const visibles = dansEtat.filter((d) => DE_TYPE[type](d) && (!requete?.sons.length || noter(requete, preparer(d.nomComplet)) >= 0.6));
+  const retiresVisibles = retires.filter((l) => !requete?.sons.length || noter(requete, preparer(l.nom)) >= 0.6);
   const AFFICHEES = 200;
   const cocher = controle && etat === "A_REVOIR";
 
@@ -1349,7 +1366,7 @@ function Operations({
       titre="Opérations faites"
       actions={<Impressions liste={types.find((t) => t.valeur === type)?.liste ?? "operations"} population={population} params={{ q: cherche.trim() || undefined }} nomFichier={`${types.find((t) => t.valeur === type)?.libelle ?? "Opérations"} - ${V.pluriel.toLowerCase()}`} />}
     >
-      {controle && (
+      {controle && type !== "RETRAIT" && (
         <div className="mb-3">
           <Segments
             valeur={etat}
@@ -1373,14 +1390,19 @@ function Operations({
             setType(v);
             setCoches(new Set());
           }}
-          options={types.map((t) => ({ valeur: t.valeur, libelle: `${t.libelle} (${dansEtat.filter((d) => DE_TYPE[t.valeur](d)).length})` }))}
+          options={types.map((t) => ({
+            valeur: t.valeur,
+            libelle: `${t.libelle} (${t.valeur === "RETRAIT" ? (registre.donnees ? nf.format(retires.length) : "…") : dansEtat.filter((d) => DE_TYPE[t.valeur](d)).length})`,
+          }))}
         />
         <div className="w-full max-w-xs">
           <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Filtrer par nom" aria-label="Filtrer par nom" />
         </div>
       </div>
       <p className="mb-3 text-[12px] text-zinc-500">
-        {controle
+        {type === "RETRAIT"
+          ? "Tous les retirés du registre, les plus récents d’abord : par le pointage, par les états de paiement ou au registre. « Défaire » : seulement vos propres retraits."
+          : controle
           ? "Ces opérations ont déjà pris effet. Confirmez-les, ou annulez-les : la personne redevient comme avant (registre, bourse, fiche du personnel). Vous ne revoyez pas vos propres opérations."
           : "Le plus récent d’abord. « Défaire » remet la personne comme avant. Excel et PDF : la liste de l’onglet ouvert."}
       </p>
@@ -1389,7 +1411,64 @@ function Operations({
           <Alerte>{probleme}</Alerte>
         </div>
       )}
-      {erreur && !donnees ? (
+      {type === "RETRAIT" ? (
+        registre.erreur && !registre.donnees ? (
+          <Alerte>Les retraits n’ont pas pu être chargés : {registre.erreur}</Alerte>
+        ) : !registre.donnees ? (
+          <Chargement texte="Chargement des retraits…" />
+        ) : !retiresVisibles.length ? (
+          <Vide>Aucun retrait ici.</Vide>
+        ) : (
+          <>
+            {retiresVisibles.length > AFFICHEES && <p className="mb-2 text-[12px] text-zinc-500">Les {AFFICHEES} plus récents sur {nf.format(retiresVisibles.length)} : cherchez un nom pour trouver les autres, ou prenez l’Excel.</p>}
+            <Tableau>
+              <thead>
+                <tr>
+                  <th>Personne</th>
+                  <th>Motif</th>
+                  <th>Retiré le</th>
+                  <th>Retiré par</th>
+                </tr>
+              </thead>
+              <tbody>
+                {retiresVisibles.slice(0, AFFICHEES).map((l, i) => {
+                  const d = l.volontaireId ? parPointage.get(l.volontaireId) : undefined;
+                  return (
+                    <tr key={`${l.volontaireId ?? l.nom}-${i}`}>
+                      <td>
+                        <div className="font-medium">{l.nom}</div>
+                        <div className="text-[11px] text-zinc-500">{[l.cycle, l.departement].filter(Boolean).join(" · ")}</div>
+                      </td>
+                      <td className="text-[12px]">{l.obs}</td>
+                      <td className="whitespace-nowrap text-[12px]">{l.date || "—"}</td>
+                      <td className="text-[12px]">
+                        {d ? (
+                          <>
+                            {d.faitePar ?? "Pointage du bottin"}
+                            <div className="text-[11px] text-zinc-500">le {jour(d.faiteLe)}</div>
+                            {d.defaire && !lectureSeule && (
+                              <div className="mt-1">
+                                <Bouton variante="discret" onClick={() => defaire(d)}>
+                                  <RotateCcw /> Défaire
+                                </Bouton>
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <>
+                            {l.par ?? <span className="text-zinc-500">—</span>}
+                            {l.comment && <div className="text-[11px] text-zinc-500">{l.comment}</div>}
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Tableau>
+          </>
+        )
+      ) : erreur && !donnees ? (
         <Alerte>Les opérations n’ont pas pu être chargées : {erreur}</Alerte>
       ) : !donnees ? (
         <Chargement texte="Chargement des opérations…" />
@@ -1416,7 +1495,6 @@ function Operations({
                 <th>Personne</th>
                 <th>Détail</th>
                 <th>Faite par</th>
-                <th>État</th>
               </tr>
             </thead>
             <tbody>
@@ -1498,10 +1576,13 @@ function Operations({
                     <td className="text-[12px]">
                       {d.faitePar ?? "—"}
                       <div className="text-[11px] text-zinc-500">le {jour(d.faiteLe)}</div>
-                    </td>
-                    <td className="text-[12px]">
-                      <Badge ton={ETATS[d.etat].ton}>{ETATS[d.etat].libelle}</Badge>
-                      {d.controlePar && (
+                      {/* Le contrôle seul voit où en est la revue, et seulement dans « Toutes » */}
+                      {controle && etat === "TOUT" && (
+                        <div className="mt-1">
+                          <Badge ton={ETATS[d.etat].ton}>{ETATS[d.etat].libelle}</Badge>
+                        </div>
+                      )}
+                      {controle && d.controlePar && (
                         <div className="mt-1 text-[11px] text-zinc-500">
                           {d.controlePar} le {jour(d.controleLe)}
                         </div>
@@ -1593,32 +1674,39 @@ function RecapEcran({ recap, personnes, sansCycle = [] }: { recap: FeuilleRecap;
           </tr>
         </thead>
         <tbody>
-          {recap.departements.map((d) =>
-            d.cycles.map((c, k) => (
-              <tr key={`${d.nom}-${k}`} className={k ? "" : "border-t-2 border-zinc-200"}>
-                {k === 0 && (
-                  <td rowSpan={d.cycles.length} className="align-top font-medium">
-                    {d.nom}
-                  </td>
-                )}
-                <td className="text-[12px]">{c.libelle}</td>
-                <td className="text-right tabular-nums">{c.effectif ? nf.format(c.effectif) : "—"}</td>
-                <td className="text-right tabular-nums text-zinc-500">{fcfa(c.montant)}</td>
-                <td className="text-right tabular-nums">{c.effectif ? fcfa(c.effectif * c.montant) : "—"}</td>
-                {k === 0 && (
-                  <td rowSpan={d.cycles.length} className="text-right align-top font-semibold tabular-nums">
-                    {fcfa(d.cycles.reduce((s, x) => s + x.effectif * x.montant, 0))}
-                  </td>
-                )}
-              </tr>
-            )),
-          )}
-          <tr className="border-t-2 border-zinc-300 font-semibold">
-            <td colSpan={2}>TOTAL GÉNÉRAL</td>
-            <td className="text-right tabular-nums">{nf.format(tous.reduce((s, c) => s + c.effectif, 0))}</td>
-            <td />
-            <td />
-            <td className="text-right tabular-nums">{fcfa(total)}</td>
+          {/* Un département = un bloc : fond alterné et trait épais dessous, pour voir où il s'arrête (DGRHAS, 04/12/2026) */}
+          {recap.departements.map((d, i) => {
+            const fond = i % 2 ? "bg-zinc-50" : "bg-white";
+            const fin = "border-b-2! border-zinc-400!";
+            return d.cycles.map((c, k) => {
+              const dernier = k === d.cycles.length - 1;
+              const cellule = cx(fond, dernier ? fin : "border-zinc-200!");
+              return (
+                <tr key={`${d.nom}-${k}`}>
+                  {k === 0 && (
+                    <td rowSpan={d.cycles.length} className={cx(fond, fin, "align-middle font-semibold")}>
+                      {d.nom}
+                    </td>
+                  )}
+                  <td className={cx(cellule, "py-2! text-[12px]")}>{c.libelle}</td>
+                  <td className={cx(cellule, "py-2! text-right tabular-nums")}>{c.effectif ? nf.format(c.effectif) : "—"}</td>
+                  <td className={cx(cellule, "py-2! whitespace-nowrap text-right tabular-nums text-zinc-500")}>{fcfa(c.montant)}</td>
+                  <td className={cx(cellule, "py-2! whitespace-nowrap text-right tabular-nums")}>{c.effectif ? fcfa(c.effectif * c.montant) : "—"}</td>
+                  {k === 0 && (
+                    <td rowSpan={d.cycles.length} className={cx(fond, fin, "whitespace-nowrap text-right align-middle font-semibold tabular-nums")}>
+                      {fcfa(d.cycles.reduce((s, x) => s + x.effectif * x.montant, 0))}
+                    </td>
+                  )}
+                </tr>
+              );
+            });
+          })}
+          <tr className="font-semibold">
+            <td colSpan={2} className="bg-zinc-100">TOTAL GÉNÉRAL</td>
+            <td className="bg-zinc-100 text-right tabular-nums">{nf.format(tous.reduce((s, c) => s + c.effectif, 0))}</td>
+            <td className="bg-zinc-100" />
+            <td className="bg-zinc-100" />
+            <td className="whitespace-nowrap bg-zinc-100 text-right tabular-nums">{fcfa(total)}</td>
           </tr>
         </tbody>
       </Tableau>
@@ -1958,13 +2046,10 @@ function RechercheNom({
   agir,
   peutAgir,
   version = 0,
-  actions,
 }: {
   agir?: (genre: GenreDemande, population: Population, p: Trouve) => void;
   peutAgir?: (population: Population) => boolean;
   version?: number;
-  /** Boutons du volet (retirer, changer de département, réintégrer, ajouter), en tête de la carte. */
-  actions?: ReactNode;
 }) {
   const [q, setQ] = useState("");
   const [r, setR] = useState<{ total: number; personnes: Situation[] } | null>(null);
@@ -2005,12 +2090,9 @@ function RechercheNom({
   });
   return (
     <section className="rounded-3xl bg-white p-5 shadow-doux ring-2 ring-marque-200">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-        <label htmlFor="rechercher-un-nom" className="flex items-center gap-2 text-base font-semibold text-encre">
-          <Search className="size-5 text-marque-700" /> Rechercher un nom
-        </label>
-        {actions}
-      </div>
+      <label htmlFor="rechercher-un-nom" className="mb-3 flex items-center gap-2 text-base font-semibold text-encre">
+        <Search className="size-5 text-marque-700" /> Rechercher un nom
+      </label>
       <div className="relative">
         <Search className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-zinc-400" />
         <input
