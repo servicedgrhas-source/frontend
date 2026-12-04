@@ -54,9 +54,9 @@ export default function Utilisateurs() {
   const [codeNouveau, setCodeNouveau] = useState<{ nom: string; code: string } | null>(null);
   const [aDeconnecter, setADeconnecter] = useState<Utilisateur | null>(null);
 
-  async function action(chemin: string, reussite: string) {
+  async function action(chemin: string, reussite: string, corps?: unknown) {
     try {
-      await api.post(chemin);
+      await api.post(chemin, corps);
       setMessage({ ton: "vert", texte: reussite });
       users.recharger();
     } catch (e) {
@@ -198,6 +198,18 @@ export default function Utilisateurs() {
                       {u.actif && (
                         <Bouton variante="discret" onClick={() => setADeconnecter(u)} title="Ferme toutes ses sessions ouvertes (poste perdu, départ…)">
                           Déconnecter
+                        </Bouton>
+                      )}
+                      {/* Désactiver / réactiver (04/12/2026) : un administrateur, seulement par le compte de départ ou le DG (vérifié par le serveur) */}
+                      {u.id !== profil.id && (
+                        <Bouton
+                          variante="discret"
+                          onClick={() =>
+                            (u.actif ? confirm(`Désactiver le compte de ${u.nom} ? Il ne pourra plus se connecter et ses sessions ouvertes se ferment.`) : true) &&
+                            void action(`/utilisateurs/${u.id}/actif`, u.actif ? `Compte de ${u.nom} désactivé.` : `Compte de ${u.nom} réactivé.`, { actif: !u.actif })
+                          }
+                        >
+                          {u.actif ? "Désactiver" : "Réactiver"}
                         </Bouton>
                       )}
                       {!["ADMIN", "DG"].includes(u.role) && (
