@@ -1562,7 +1562,7 @@ function Operations({
                         <>
                           Prise de service le {dateFr(x.datePriseService)}
                           {x.telephone && ` · ${x.telephone}`}
-                          {x.diplome && <div className="text-[11px] text-zinc-500">Diplôme : {String(x.diplome)}</div>}
+                          {x.diplome && <div className="text-[11px] text-zinc-500">Diplôme : {String(x.diplome)}{x.specialite ? ` · spécialité : ${String(x.specialite)}` : ""}</div>}
                         </>
                       )}
                       {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
@@ -1810,6 +1810,7 @@ const GENRES: Record<GenreDemande, { titre: string; envoye: string; explique: st
 
 interface References {
   diplomes: { code: string; libelle: string; categorie: string | null }[];
+  specialites?: string[];
   motifsTransfert: { code: string; libelle: string }[];
 }
 
@@ -2211,6 +2212,9 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: (nom: s
   const [diplomeCode, setDiplomeCode] = useState("");
   const [precision, setPrecision] = useState("");
   const diplomeChoisi = references.donnees?.diplomes.find((d) => d.code === diplomeCode);
+  // Spécialité : au collège et au lycée seulement, comme à la saisie des enrôlements
+  const [specialite, setSpecialite] = useState("");
+  const avecSpecialite = f.categorie === "COLLEGE" || f.categorie === "LYCEE";
   const diplome = !diplomeChoisi ? "" : diplomeChoisi.code === "AUTRE" ? precision.trim() : precision.trim() ? `${diplomeChoisi.libelle} — ${precision.trim()}` : diplomeChoisi.libelle;
   const nomSaisi = f.nomComplet ?? "";
   const naissanceSaisie = f.dateNaissance ?? "";
@@ -2263,6 +2267,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: (nom: s
       const fd = new FormData();
       for (const [k, v] of Object.entries(f)) if (v) fd.append(k, v);
       fd.append("diplome", diplome);
+      if (avecSpecialite && specialite.trim()) fd.append("specialite", specialite.trim());
       if (forcer) fd.append("forcer", "true");
       if (presence) fd.append("presence", presence);
       if (priseService) fd.append("priseService", priseService);
@@ -2329,12 +2334,23 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: (nom: s
         <Champ libelle="Cycle (catégorie de bourse)">
           <Liste
             value={f.categorie ?? ""}
-            onChange={(e) => setF({ ...f, categorie: e.target.value })}
+            onChange={(e) => {
+              setF({ ...f, categorie: e.target.value });
+              setSpecialite("");
+            }}
             vide="— À choisir —"
             options={categoriesDe(config.donnees?.configuration, "VOLONTAIRE")
               .filter((x) => x.actif)
               .map((x) => ({ valeur: x.code, libelle: x.libelle }))}
           />
+        </Champ>
+        <Champ libelle="Spécialité" aide={avecSpecialite ? "Choisissez dans la liste (ou écrivez-en une autre)" : "Sans objet pour ce cycle"}>
+          <Saisie list="specialites-ajout-volontaire" value={avecSpecialite ? specialite : ""} onChange={(e) => setSpecialite(e.target.value)} disabled={!avecSpecialite} placeholder={avecSpecialite ? "Ex. Anglais" : ""} />
+          <datalist id="specialites-ajout-volontaire">
+            {(references.donnees?.specialites ?? []).map((x) => (
+              <option key={x} value={x} />
+            ))}
+          </datalist>
         </Champ>
         <Champ libelle="Département">
           <Liste value={f.departementId ?? ""} onChange={(e) => setF({ ...f, departementId: e.target.value })} vide="— À choisir —" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
