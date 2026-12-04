@@ -8,7 +8,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, CLE_JETON, ErreurApi, fermerSession, lireSession, memoriserProfil, ouvrirSession, qs, SESSION_ROUVERTE, surSessionExpiree, TRAVAIL_MODIFIE, type Profil } from "@/lib/api";
-import { appliquerMenu, cheminDe, ESPACES, espaceDe, lienEspace, MENU, MENU_MODIFIE, niveauPage, POLES, poleDe, rubriquesVisibles, travailEspace, type Compteurs, type ConfigMenu } from "@/lib/espaces";
+import { appliquerMenu, cheminDe, ESPACES, espaceDe, lienEspace, MENU, MENU_MODIFIE, niveauPage, noterCheminAffiche, POLES, poleDe, rubriquesVisibles, travailEspace, type Compteurs, type ConfigMenu } from "@/lib/espaces";
 import { ROLES } from "@/lib/libelles";
 import type { Referentiels } from "@/lib/types";
 import { IconeAssistant } from "./assistant/icone";
@@ -118,6 +118,8 @@ function changerMenuReduit(reduit: boolean) {
 export function Coquille({ children }: { children: ReactNode }) {
   const router = useRouter();
   const chemin = usePathname();
+  // Avant le rendu de la page : ses contrôles d'accès lisent la bonne adresse
+  noterCheminAffiche(chemin);
   useEffect(() => {
     noterPage(chemin);
   }, [chemin]);

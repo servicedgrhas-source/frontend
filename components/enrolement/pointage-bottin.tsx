@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRightLeft, BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, RotateCcw, Send, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
+import { ArrowRightLeft, BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, RotateCcw, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { PARAMS_FILTRE, type Classeur, type FeuilleListe, type FeuilleRecap, type FeuilleRetraits } from "@/components/enrolement/classeur-bourse";
@@ -21,7 +21,7 @@ interface MoisBottin {
   sources: string[];
   le: string;
   par: string | null;
-  /** Sorties demandées depuis ce bottin, par état. */
+  /** Sorties faites depuis ce bottin : à revoir (contrôle), faites, annulées. */
   enAttente: number;
   validees: number;
   refusees: number;
@@ -57,13 +57,18 @@ interface Pointage {
   enPoste: number;
   enPosteParPopulation?: Record<string, number>;
   lignes: number;
-  /** Sorties déjà demandées, en attente du contrôle. */
   sortiesEnAttente?: number;
 }
+/**
+ * État d'une opération. Le compte qui pointe voit FAITE, EN_COURS (ancienne demande) ou ANNULEE ;
+ * le contrôle voit APPLIQUEE (faite, à revoir), VALIDEE (confirmée), ANNULEE, et les anciens
+ * A_CONTROLER (pas encore appliquée) et REJETEE (refusée).
+ */
+type EtatDemande = "A_CONTROLER" | "APPLIQUEE" | "VALIDEE" | "REJETEE" | "ANNULEE" | "FAITE" | "EN_COURS";
 interface Demande {
   id: number;
   type: "AJOUT" | "SORTIE" | "RETRAIT" | "TRANSFERT" | "REINTEGRATION";
-  etat: "A_CONTROLER" | "VALIDEE" | "REJETEE";
+  etat: EtatDemande;
   nomComplet: string;
   statut: string | null;
   donnees: Record<string, string | number | boolean | null>;
@@ -71,6 +76,8 @@ interface Demande {
   faitePar: string | null;
   faiteLe: string;
   moi: boolean;
+  /** Son auteur peut encore la défaire. */
+  defaire: boolean;
   controlePar: string | null;
   controleLe: string | null;
   note: string | null;
@@ -103,10 +110,14 @@ const TYPE_DEMANDE: Record<Demande["type"], { libelle: string; ton: "bleu" | "ro
   TRANSFERT: { libelle: "Changement de département", ton: "jaune" },
   REINTEGRATION: { libelle: "Réintégration", ton: "vert" },
 };
-const ETATS: Record<Demande["etat"], { libelle: string; ton: "jaune" | "vert" | "rouge" }> = {
-  A_CONTROLER: { libelle: "À valider", ton: "jaune" },
-  VALIDEE: { libelle: "Validée", ton: "vert" },
+const ETATS: Record<EtatDemande, { libelle: string; ton: "jaune" | "vert" | "rouge" }> = {
+  APPLIQUEE: { libelle: "À revoir", ton: "jaune" },
+  A_CONTROLER: { libelle: "Pas encore appliquée", ton: "jaune" },
+  VALIDEE: { libelle: "Confirmée", ton: "vert" },
   REJETEE: { libelle: "Refusée", ton: "rouge" },
+  ANNULEE: { libelle: "Annulée", ton: "rouge" },
+  FAITE: { libelle: "Faite", ton: "vert" },
+  EN_COURS: { libelle: "En cours", ton: "jaune" },
 };
 const LISTES_IMPRIMABLES: { valeur: "ajoutes" | "sortis" | "payes"; libelle: string }[] = [
   { valeur: "ajoutes", libelle: "Volontaires ajoutés" },
@@ -125,9 +136,12 @@ const moisPrecedent = () => {
 
 /**
  * Pointage du bottin de la solde, un volet par liste (DG, 03/12/2026) : les volontaires d'un côté,
- * les communautaires de l'autre, chacun avec son import. Le compte qui pointe n'a pas le dernier
- * mot : chaque sortie et chaque ajout de volontaire part au contrôle, qui valide ou refuse.
- * Comme les états nominatifs : la liste des bottins importés, et un clic pour entrer dans l'un d'eux.
+ * les communautaires de l'autre, chacun avec son import. Chaque opération (sortie, retrait,
+ * changement de département, réintégration, ajout) prend effet tout de suite (04/12/2026) ; les
+ * comptes du contrôle les revoient et peuvent en annuler une. Le compte qui pointe ne voit rien du
+ * contrôle : il voit ce qu'il a fait, et peut défaire sa propre opération.
+ * L'écran tient en trois parties : chercher un nom et agir, puis les bottins, les opérations et
+ * les listes, chacun dans son onglet.
  */
 export function PointageBottin({ population }: { population: Population }) {
   const { profil } = useSession();
@@ -138,17 +152,18 @@ export function PointageBottin({ population }: { population: Population }) {
   const demandes = useApi<ReponseDemandes>(`${V.base}/demandes`);
   // Le bottin ouvert (son mois), comme on entre dans un état nominatif importé
   const [ouvert, setOuvert] = useState<string | null>(null);
+  const [vue, setVue] = useState<"BOTTINS" | "OPERATIONS" | "LISTES">("BOTTINS");
   const [importer, setImporter] = useState(false);
   // « Retirer ce bottin » : fenêtre qui dit ce qui est effacé et ce qui ne l'est pas
   const [retrait, setRetrait] = useState<MoisBottin | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
-  // Recalcul après un import ou une décision : les chiffres affichés ne sont plus à jour
+  // Recalcul après un import ou une opération : les chiffres affichés ne sont plus à jour
   const [recalcul, setRecalcul] = useState(false);
   const [ajout, setAjout] = useState(false);
-  // Retrait, changement de département, réintégration : une demande validée par le contrôle
+  // Retrait, changement de département, réintégration d'une personne du registre
   const [demande, setDemande] = useState<{ genre: GenreDemande; population: Population; personne?: Trouve } | null>(null);
-  // Après une demande, « Où en est un nom ? » se relit (la demande en attente s'affiche)
+  // Après une opération, « Où en est un nom ? » se relit
   const [version, setVersion] = useState(0);
   // Le bottin ouvert est dans l'adresse (?mois=…) : « Retour » du navigateur ramène à la liste
   useEffect(() => {
@@ -171,6 +186,8 @@ export function PointageBottin({ population }: { population: Population }) {
   const lectureSeule = niveauPage(V.href, profil) === "LECTURE";
   const gerer = !lectureSeule && (peutGerer(profil.role) || profil.role === "BUREAU_ETUDES");
   const autreOuvert = !profil.compteVide || ["LECTURE", "MODIFICATION"].includes(profil.droits?.[autre.href] ?? "");
+  // Compte du contrôle : il revoit les opérations faites (jamais le compte qui pointe)
+  const controle = !!demandes.donnees?.peutValider && !lectureSeule;
 
   async function recalculer() {
     setRecalcul(true);
@@ -183,15 +200,34 @@ export function PointageBottin({ population }: { population: Population }) {
     }
     demandes.recharger();
     mois.recharger();
+    setVersion((x) => x + 1);
   }
 
   const resultats = pointage.donnees?.resultats ?? [];
   const enPoste = pointage.donnees?.enPosteParPopulation?.[population] ?? pointage.donnees?.enPoste ?? 0;
-  const nAValider = demandes.donnees?.aValider;
-  const aValider = (nAValider?.SORTIE ?? 0) + (nAValider?.AJOUT ?? 0) + (nAValider?.RETRAIT ?? 0) + (nAValider?.TRANSFERT ?? 0) + (nAValider?.REINTEGRATION ?? 0);
-  // Les demandes se font dans un volet que le compte gère (pas les communautaires en lecture seule)
+  const nRevoir = demandes.donnees?.aValider;
+  const aRevoir = (nRevoir?.SORTIE ?? 0) + (nRevoir?.AJOUT ?? 0) + (nRevoir?.RETRAIT ?? 0) + (nRevoir?.TRANSFERT ?? 0) + (nRevoir?.REINTEGRATION ?? 0);
+  // Les opérations se font dans un volet que le compte gère (pas les communautaires en lecture seule)
   const gereVolet = (p: Population) => (peutGerer(profil.role) || profil.role === "BUREAU_ETUDES") && !["LECTURE", "MASQUE"].includes(niveauPage(VOLETS[p].href, profil) ?? "");
-  const recherche = <RechercheSituation agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} />;
+  const boutons = gerer ? (
+    <div className="flex flex-wrap gap-2">
+      <Bouton onClick={() => setDemande({ genre: "RETRAIT", population })}>
+        <UserMinus /> Retirer
+      </Bouton>
+      <Bouton onClick={() => setDemande({ genre: "TRANSFERT", population })}>
+        <ArrowRightLeft /> Changer de département
+      </Bouton>
+      <Bouton onClick={() => setDemande({ genre: "REINTEGRATION", population })}>
+        <RotateCcw /> Réintégrer
+      </Bouton>
+      {population === "VOLONTAIRE" && (
+        <Bouton variante="principal" onClick={() => setAjout(true)}>
+          <UserPlus /> Ajouter un volontaire
+        </Bouton>
+      )}
+    </div>
+  ) : undefined;
+  const recherche = <RechercheSituation agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} actions={ouvert ? undefined : boutons} />;
   const fenetreDemande = demande && (
     <DemandePersonne
       genre={demande.genre}
@@ -201,12 +237,11 @@ export function PointageBottin({ population }: { population: Population }) {
       apres={(m) => {
         setDemande(null);
         setMessage(m);
-        setVersion((x) => x + 1);
-        demandes.recharger();
+        void recalculer();
       }}
     />
   );
-  // Premier chargement ou recalcul après un import ou une décision : jamais de « 0 » trompeur
+  // Premier chargement ou recalcul après un import ou une opération : jamais de « 0 » trompeur
   const enCours = recalcul || (!pointage.donnees && !pointage.erreur);
   const aTraiter = (m: string) => resultats.filter((r) => r.ligne.mois === m);
 
@@ -220,22 +255,18 @@ export function PointageBottin({ population }: { population: Population }) {
         enCours={enCours}
         gerer={gerer}
         lectureSeule={lectureSeule}
-        peutValider={!!demandes.donnees?.peutValider && !lectureSeule}
+        controle={controle}
         apres={recalculer}
-        situation={
-          <>
-            {recherche}
-            {fenetreDemande}
-          </>
-        }
+        recherche={recherche}
+        fenetre={fenetreDemande}
       />
     );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <EnTete
         titre={`Pointage du bottin : ${V.pluriel.toLowerCase()}`}
-        sousTitre={`Chaque mois, déposez le fichier de la Solde : le système y cherche les ${V.pluriel.toLowerCase()} encore payés par la bourse. Cliquez ensuite sur le bottin pour voir les personnes retrouvées et demander leur sortie. Chaque sortie${population === "VOLONTAIRE" ? " et chaque ajout" : ""} attend la validation d’un compte du contrôle.`}
+        sousTitre={`Chaque mois, importez le fichier de la Solde, puis entrez dans le bottin : les ${V.pluriel.toLowerCase()} encore payés par la bourse qui y sont retrouvés sortent du registre.`}
         actions={
           <>
             {autreOuvert && (
@@ -253,7 +284,7 @@ export function PointageBottin({ population }: { population: Population }) {
       />
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
-      {lectureSeule && <Alerte ton="jaune">Ce volet vous est ouvert en lecture seule : vous voyez les bottins, les personnes retrouvées, les demandes et les listes, sans rien importer ni demander.</Alerte>}
+      {lectureSeule && <Alerte ton="jaune">Volet ouvert en lecture seule : vous voyez et imprimez, sans rien importer ni changer.</Alerte>}
       {pointage.erreur && !pointage.donnees && (
         <Alerte>
           Le pointage n’a pas pu être chargé : {pointage.erreur}{" "}
@@ -263,7 +294,7 @@ export function PointageBottin({ population }: { population: Population }) {
         </Alerte>
       )}
 
-      <div className="grid gap-4 sm:grid-cols-3">
+      <div className={cx("grid gap-4", controle ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
         <Chiffre
           icone={<V.icone />}
           ton={population === "COMMUNAUTAIRE" ? "jaune" : undefined}
@@ -271,90 +302,84 @@ export function PointageBottin({ population }: { population: Population }) {
           valeur={enCours ? <EnCalcul /> : nf.format(enPoste)}
           detail={enCours ? "Recherche dans le bottin…" : `${nf.format(resultats.length)} retrouvé(s) dans le bottin, à traiter`}
         />
-        <Chiffre
-          icone={<Send />}
-          ton="jaune"
-          libelle="Demandes à valider"
-          valeur={!demandes.donnees ? <EnCalcul /> : nf.format(aValider)}
-          detail={
-            nAValider
-              ? [
-                  `${nf.format(nAValider.SORTIE)} sortie(s)`,
-                  `${nf.format(nAValider.RETRAIT ?? 0)} retrait(s)`,
-                  `${nf.format(nAValider.TRANSFERT ?? 0)} changement(s) de département`,
-                  `${nf.format(nAValider.REINTEGRATION ?? 0)} réintégration(s)`,
-                  population === "VOLONTAIRE" ? `${nf.format(nAValider.AJOUT)} ajout(s)` : "",
-                ]
-                  .filter(Boolean)
-                  .join(" · ")
-              : "Chargement…"
-          }
-        />
-        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Bottins importés dans ce volet" valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)} detail={`${nf.format(pointage.donnees?.lignes ?? 0)} personne(s) lue(s) en tout`} />
+        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Bottins importés" valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)} detail={`${nf.format(pointage.donnees?.lignes ?? 0)} personne(s) lue(s) en tout`} />
+        {controle && <Chiffre icone={<BadgeCheck />} ton="jaune" libelle="Opérations à revoir" valeur={!demandes.donnees ? <EnCalcul /> : nf.format(aRevoir)} detail="Déjà faites : à confirmer ou à annuler" />}
       </div>
 
       {recherche}
 
-      <Carte titre="Bottins importés">
-        <p className="-mt-2 mb-4 text-[12px] text-zinc-500">Un bottin par mois de premier salaire. Cliquez sur un bottin pour y entrer : ses personnes, celles à traiter et la suite donnée à chacune.</p>
-        {mois.erreur && !mois.donnees && <Alerte>{mois.erreur}</Alerte>}
-        {!mois.donnees ? (
-          <Chargement texte="Chargement des bottins…" />
-        ) : !mois.donnees.length ? (
-          <Vide>{lectureSeule ? "Aucun bottin importé dans ce volet." : "Aucun bottin importé. Cliquez sur « Importer un bottin » et déposez le fichier de la Solde."}</Vide>
-        ) : (
-          <Tableau>
-            <thead>
-              <tr>
-                <th>Premier salaire</th>
-                <th>Fichier(s)</th>
-                <th className="text-right">Personnes</th>
-                <th>Où on en est</th>
-                <th>Importé</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {mois.donnees.map((m) => {
-                const n = aTraiter(m.mois).length;
-                return (
-                  <tr key={m.mois} className="cursor-pointer hover:bg-marque-50/50" onClick={() => ouvrir(m.mois)}>
-                    <td className="font-medium whitespace-nowrap text-marque-700">{moisFr(m.mois)}</td>
-                    <td className="max-w-64 truncate text-[12px] text-zinc-500" title={m.sources.join(", ")}>
-                      {m.sources.join(", ")}
-                    </td>
-                    <td className="text-right tabular-nums">{nf.format(m.n)}</td>
-                    <td>
-                      <div className="flex flex-wrap gap-1">
-                        {enCours ? <Badge>calcul…</Badge> : n > 0 && <Badge ton="bleu">{n} à traiter</Badge>}
-                        {!!m.enAttente && <Badge ton="jaune">{m.enAttente} sortie(s) à valider</Badge>}
-                        {!!m.validees && <Badge ton="vert">{m.validees} sortie(s) validée(s)</Badge>}
-                        {!!m.refusees && <Badge ton="rouge">{m.refusees} refusée(s)</Badge>}
-                        {!enCours && !n && !m.enAttente && !m.validees && !m.refusees && <span className="text-[12px] text-zinc-400">aucun {V.seul} retrouvé</span>}
-                      </div>
-                    </td>
-                    <td className="text-[12px] whitespace-nowrap text-zinc-500">
-                      {jour(m.le)}
-                      {m.par ? ` · ${m.par}` : ""}
-                    </td>
-                    <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                      {!lectureSeule && peutGerer(profil.role) && (
-                        <Bouton variante="discret" onClick={() => setRetrait(m)} title="Retirer ce bottin (importé par erreur)">
-                          <Trash2 />
-                        </Bouton>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </Tableau>
-        )}
-      </Carte>
+      <Segments
+        valeur={vue}
+        changer={setVue}
+        options={[
+          { valeur: "BOTTINS", libelle: `Bottins importés${mois.donnees ? ` (${mois.donnees.length})` : ""}` },
+          { valeur: "OPERATIONS", libelle: controle ? `Opérations (${nf.format(aRevoir)} à revoir)` : "Opérations faites" },
+          { valeur: "LISTES", libelle: "Listes à imprimer" },
+        ]}
+      />
 
-      <Demandes population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} ajouter={population === "VOLONTAIRE" && gerer ? () => setAjout(true) : undefined} demander={gerer ? (genre) => setDemande({ genre, population }) : undefined} />
+      {vue === "BOTTINS" && (
+        <Carte>
+          <p className="mb-4 text-[12px] text-zinc-500">Un bottin par mois de premier salaire. Cliquez sur un bottin pour y entrer.</p>
+          {mois.erreur && !mois.donnees && <Alerte>{mois.erreur}</Alerte>}
+          {!mois.donnees ? (
+            <Chargement texte="Chargement des bottins…" />
+          ) : !mois.donnees.length ? (
+            <Vide>{lectureSeule ? "Aucun bottin importé dans ce volet." : "Aucun bottin importé. Cliquez sur « Importer un bottin » et déposez le fichier de la Solde."}</Vide>
+          ) : (
+            <Tableau>
+              <thead>
+                <tr>
+                  <th>Premier salaire</th>
+                  <th>Fichier(s)</th>
+                  <th className="text-right">Personnes</th>
+                  <th>Où on en est</th>
+                  <th>Importé</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {mois.donnees.map((m) => {
+                  const n = aTraiter(m.mois).length;
+                  return (
+                    <tr key={m.mois} className="cursor-pointer hover:bg-marque-50/50" onClick={() => ouvrir(m.mois)}>
+                      <td className="font-medium whitespace-nowrap text-marque-700">{moisFr(m.mois)}</td>
+                      <td className="max-w-64 truncate text-[12px] text-zinc-500" title={m.sources.join(", ")}>
+                        {m.sources.join(", ")}
+                      </td>
+                      <td className="text-right tabular-nums">{nf.format(m.n)}</td>
+                      <td>
+                        <div className="flex flex-wrap gap-1">
+                          {enCours ? <Badge>calcul…</Badge> : n > 0 && <Badge ton="bleu">{n} à traiter</Badge>}
+                          {!!m.validees && <Badge ton="vert">{m.validees} sorti(s)</Badge>}
+                          {controle && !!m.enAttente && <Badge ton="jaune">{m.enAttente} à revoir</Badge>}
+                          {controle && !!m.refusees && <Badge ton="rouge">{m.refusees} annulée(s)</Badge>}
+                          {!enCours && !n && !m.validees && <span className="text-[12px] text-zinc-400">rien à traiter</span>}
+                        </div>
+                      </td>
+                      <td className="text-[12px] whitespace-nowrap text-zinc-500">
+                        {jour(m.le)}
+                        {m.par ? ` · ${m.par}` : ""}
+                      </td>
+                      <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                        {!lectureSeule && peutGerer(profil.role) && (
+                          <Bouton variante="discret" onClick={() => setRetrait(m)} title="Retirer ce bottin (importé par erreur)">
+                            <Trash2 />
+                          </Bouton>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </Tableau>
+          )}
+        </Carte>
+      )}
 
-      <Listes population={population} />
+      {vue === "OPERATIONS" && <Operations population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} />}
+
+      {vue === "LISTES" && <Listes population={population} controle={controle} />}
 
       {importer && (
         <ImportBottinModale
@@ -371,10 +396,10 @@ export function PointageBottin({ population }: { population: Population }) {
       {ajout && (
         <AjoutVolontaire
           fermer={() => setAjout(false)}
-          apres={() => {
+          apres={(nom) => {
             setAjout(false);
-            setMessage("Ajout envoyé au contrôle. Le volontaire entre dans le registre après validation.");
-            demandes.recharger();
+            setMessage(`${nom} est ajouté au registre des volontaires.`);
+            void recalculer();
           }}
         />
       )}
@@ -535,16 +560,20 @@ interface DetailMois {
     grade: string | null;
     source: string | null;
     demande: number | null;
-    etat: Demande["etat"] | null;
+    etat: EtatDemande | null;
     personne: string | null;
     statut: string | null;
     controlePar: string | null;
     note: string | null;
   }[];
 }
-type OngletBottin = "A_TRAITER" | "A_CONTROLER" | "VALIDEE" | "REJETEE" | "TOUT";
+type OngletBottin = "A_TRAITER" | "A_REVOIR" | "SORTIS" | "ANNULEES" | "TOUT" | "LISTES" | "NOM";
+/** Sortie qui a pris effet (ou ancienne demande pas encore appliquée). */
+const SORTIE_FAITE: EtatDemande[] = ["FAITE", "EN_COURS", "APPLIQUEE", "VALIDEE", "A_CONTROLER"];
+const ANNULEE: EtatDemande[] = ["ANNULEE", "REJETEE"];
+const A_REVOIR: EtatDemande[] = ["APPLIQUEE", "A_CONTROLER"];
 
-/** Un bottin ouvert : les personnes retrouvées à traiter, puis la suite donnée à chacune. */
+/** Un bottin ouvert : les personnes retrouvées à traiter, celles déjà sorties, tout le fichier, ses listes. */
 function DetailBottin({
   population,
   mois,
@@ -553,9 +582,10 @@ function DetailBottin({
   enCours,
   gerer,
   lectureSeule,
-  peutValider,
+  controle,
   apres,
-  situation,
+  recherche,
+  fenetre,
 }: {
   population: Population;
   mois: string;
@@ -564,31 +594,33 @@ function DetailBottin({
   enCours: boolean;
   gerer: boolean;
   lectureSeule: boolean;
-  peutValider: boolean;
+  /** Compte du contrôle : revoit les sorties faites. */
+  controle: boolean;
   apres: () => Promise<void>;
-  /** « Où en est un nom ? » et sa fenêtre de demande (gérées par la page). */
-  situation: ReactNode;
+  /** « Où en est un nom ? » et sa fenêtre d'opération (gérées par la page). */
+  recherche: ReactNode;
+  fenetre: ReactNode;
 }) {
   const V = VOLETS[population];
   const d = useApi<DetailMois>(`${V.base}/mois/${mois}`);
   // Rien à traiter : on ouvre tout le fichier, avec la suite donnée à chacun
   const [onglet, setOnglet] = useState<OngletBottin>(enCours || resultats.length ? "A_TRAITER" : "TOUT");
-  // Validation sur place (comptes du contrôle), sans repasser par la liste des demandes
+  // Revue sur place (comptes du contrôle)
   const [coches, setCoches] = useState<Set<number>>(new Set());
-  const [refus, setRefus] = useState(false);
+  const [annulation, setAnnulation] = useState(false);
   const [motif, setMotif] = useState("");
   const [occupe, setOccupe] = useState(false);
   const [probleme, setProbleme] = useState<string | null>(null);
-  const cocher = onglet === "A_CONTROLER" && peutValider;
+  const cocher = onglet === "A_REVOIR" && controle;
   async function decider(decision: "VALIDER" | "REFUSER", note = "") {
     setProbleme(null);
     setOccupe(true);
     try {
       const r = await api.post<{ faites: number; erreurs: string[] }>(`${V.base}/demandes/decision`, { ids: [...coches], decision, note });
-      setMessage(`${r.faites} sortie(s) ${decision === "VALIDER" ? "validée(s) : ces personnes sont sorties du registre" : "refusée(s)"}.`);
+      setMessage(decision === "VALIDER" ? `${r.faites} sortie(s) confirmée(s).` : `${r.faites} sortie(s) annulée(s) : ces personnes reviennent dans le registre.`);
       if (r.erreurs.length) setProbleme(`Non traitées : ${r.erreurs.join(" · ")}`);
       setCoches(new Set());
-      setRefus(false);
+      setAnnulation(false);
       setMotif("");
       await recharger();
     } catch (e) {
@@ -597,29 +629,39 @@ function DetailBottin({
       setOccupe(false);
     }
   }
-  const [recherche, setRecherche] = useState("");
+  const [cherche, setCherche] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const lignes = d.donnees?.lignes ?? [];
   const aTraiter = new Set(resultats.map((r) => r.ligne.id));
-  const compte = (e: Demande["etat"]) => lignes.filter((l) => l.etat === e).length;
+  const dans = (etats: EtatDemande[]) => lignes.filter((l) => l.etat && etats.includes(l.etat)).length;
   // Recherche souple (sons, fautes, ordre des mots, accents) sur le nom au bottin et le nom au registre ; le matricule tel quel
-  const requete = useMemo(() => (recherche.trim() ? preparer(recherche) : null), [recherche]);
+  const requete = useMemo(() => (cherche.trim() ? preparer(cherche) : null), [cherche]);
   const prepares = useMemo(() => new Map((d.donnees?.lignes ?? []).map((l) => [l.id, [preparer(l.nomComplet), l.personne ? preparer(l.personne) : null] as const])), [d.donnees]);
   const correspond = (l: DetailMois["lignes"][number]) => {
     if (!requete?.sons.length) return true;
-    const m = recherche.replace(/\s+/g, "").toUpperCase();
+    const m = cherche.replace(/\s+/g, "").toUpperCase();
     if (l.matricule && m.length >= 3 && l.matricule.toUpperCase().includes(m)) return true;
     const [a, b] = prepares.get(l.id) ?? [preparer(l.nomComplet), null];
     return noter(requete, a) >= 0.6 || (!!b && noter(requete, b) >= 0.6);
   };
-  const visibles = lignes.filter((l) => (onglet === "TOUT" || l.etat === onglet) && correspond(l));
+  const filtreOnglet: Partial<Record<OngletBottin, EtatDemande[]>> = { A_REVOIR, SORTIS: SORTIE_FAITE, ANNULEES: ANNULEE };
+  const visibles = lignes.filter((l) => (onglet === "TOUT" || (!!l.etat && !!filtreOnglet[onglet]?.includes(l.etat))) && correspond(l));
   const AFFICHEES = 200;
   const recharger = async () => {
     await apres();
     d.recharger();
   };
+  const options: { valeur: OngletBottin; libelle: string }[] = [
+    { valeur: "A_TRAITER", libelle: `À traiter (${enCours ? "…" : resultats.length})` },
+    ...(controle ? [{ valeur: "A_REVOIR" as const, libelle: `À revoir (${dans(A_REVOIR)})` }] : []),
+    { valeur: "SORTIS", libelle: `Sortis (${dans(SORTIE_FAITE)})` },
+    ...(controle ? [{ valeur: "ANNULEES" as const, libelle: `Annulées (${dans(ANNULEE)})` }] : []),
+    { valeur: "TOUT", libelle: `Tout le fichier (${nf.format(lignes.length)})` },
+    { valeur: "LISTES", libelle: "Listes de ce bottin" },
+    { valeur: "NOM", libelle: "Où en est un nom ?" },
+  ];
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div>
         <button type="button" onClick={retour} className="text-[13px] font-medium text-marque-700 hover:underline">
           ← Tous les bottins
@@ -627,9 +669,8 @@ function DetailBottin({
       </div>
       <EnTete
         titre={`Bottin de ${moisFr(mois)} : ${V.pluriel.toLowerCase()}`}
-        sousTitre={`Mois du premier salaire : la bourse s’arrête à la fin du mois précédent. « À traiter » : les ${V.pluriel.toLowerCase()} encore payés par la bourse retrouvés dans ce bottin ; les autres onglets disent ce qui a été fait.`}
+        sousTitre={`Mois du premier salaire : la bourse s’arrête à la fin du mois précédent. « À traiter » : les ${V.pluriel.toLowerCase()} encore payés par la bourse retrouvés dans ce bottin.`}
       />
-      <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {d.donnees && (
         <div className="flex flex-wrap gap-2 text-[12px] text-zinc-600">
           {d.donnees.fichiers.length ? (
@@ -644,29 +685,26 @@ function DetailBottin({
           )}
         </div>
       )}
-      {situation}
-      {/* Ce bottin au modèle de la bourse : payés (période de ce bottin, RETRAITS, RECAP), retraits, ajoutés */}
-      <Listes population={population} mois={mois} />
+      <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       <Segments
         valeur={onglet}
         changer={(v) => {
           setOnglet(v);
           setCoches(new Set());
         }}
-        options={[
-          { valeur: "A_TRAITER", libelle: `À traiter (${enCours ? "…" : resultats.length})` },
-          { valeur: "A_CONTROLER", libelle: `Sortie à valider (${compte("A_CONTROLER")})` },
-          { valeur: "VALIDEE", libelle: `Sortie validée (${compte("VALIDEE")})` },
-          { valeur: "REJETEE", libelle: `Refusée (${compte("REJETEE")})` },
-          { valeur: "TOUT", libelle: `Tout le fichier (${nf.format(lignes.length)})` },
-        ]}
+        options={options}
       />
       {onglet === "A_TRAITER" ? (
         <Retrouves population={population} resultats={resultats} enCours={enCours} gerer={gerer} lectureSeule={lectureSeule} apres={recharger} message={setMessage} />
+      ) : onglet === "LISTES" ? (
+        /* Ce bottin au modèle de la bourse : payés (période de ce bottin, RETRAITS, RECAP), retraits, ajoutés */
+        <Listes population={population} mois={mois} controle={controle} />
+      ) : onglet === "NOM" ? (
+        recherche
       ) : (
         <Carte>
           <div className="mb-3 max-w-sm">
-            <Saisie value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Chercher un nom (une faute ne gêne pas) ou un matricule" aria-label="Chercher" />
+            <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Chercher un nom (une faute ne gêne pas) ou un matricule" aria-label="Chercher" />
           </div>
           {d.erreur && !d.donnees ? (
             <Alerte>{d.erreur}</Alerte>
@@ -732,15 +770,24 @@ function DetailBottin({
                       <td className="text-[12px]">{l.personne ?? (aTraiter.has(l.id) ? <Badge ton="bleu">retrouvé, à traiter</Badge> : <span className="text-zinc-400">—</span>)}</td>
                       <td className="text-[12px]">
                         {l.etat ? (
-                          <>
-                            <Badge ton={ETATS[l.etat].ton}>{l.etat === "A_CONTROLER" ? "Sortie à valider" : l.etat === "VALIDEE" ? "Sortie validée" : "Sortie refusée"}</Badge>
-                            {l.etat !== "REJETEE" && <span className="ml-1 text-zinc-500">→ {l.statut === "CONTRACTUEL" ? "contractuel" : "fonctionnaire"}</span>}
-                            {l.controlePar && <div className="text-[11px] text-zinc-500">par {l.controlePar}</div>}
-                            {l.note && <div className="text-[11px] text-zinc-600">« {l.note} »</div>}
-                          </>
+                          ANNULEE.includes(l.etat) ? (
+                            <Badge ton="rouge">Sortie annulée</Badge>
+                          ) : (
+                            <>
+                              <Badge ton="vert">Sorti</Badge>
+                              <span className="ml-1 text-zinc-500">→ {l.statut === "CONTRACTUEL" ? "contractuel" : "fonctionnaire"}</span>
+                              {controle && A_REVOIR.includes(l.etat) && (
+                                <span className="ml-1">
+                                  <Badge ton="jaune">{ETATS[l.etat].libelle}</Badge>
+                                </span>
+                              )}
+                            </>
+                          )
                         ) : (
                           <span className="text-zinc-400">—</span>
                         )}
+                        {l.controlePar && <div className="text-[11px] text-zinc-500">revue par {l.controlePar}</div>}
+                        {l.note && <div className="text-[11px] text-zinc-600">« {l.note} »</div>}
                       </td>
                     </tr>
                   ))}
@@ -749,25 +796,26 @@ function DetailBottin({
               {cocher && (
                 <div className="mt-4 flex flex-wrap items-center gap-3">
                   <Bouton variante="principal" disabled={!coches.size || occupe} onClick={() => decider("VALIDER")}>
-                    {occupe ? <Loader2 className="animate-spin" /> : <BadgeCheck />} Valider la sortie ({coches.size})
+                    {occupe ? <Loader2 className="animate-spin" /> : <BadgeCheck />} Confirmer ({coches.size})
                   </Bouton>
-                  <Bouton disabled={!coches.size || occupe} onClick={() => setRefus(true)}>
-                    <XCircle /> Refuser ({coches.size})
+                  <Bouton disabled={!coches.size || occupe} onClick={() => setAnnulation(true)}>
+                    <XCircle /> Annuler ({coches.size})
                   </Bouton>
-                  <span className="text-[12px] text-zinc-500">Validée : la personne sort du registre, sa bourse s’arrête et sa fiche du personnel prend le statut et le matricule.</span>
+                  <span className="text-[12px] text-zinc-500">Ces sorties ont déjà pris effet. Annuler : la personne revient dans le registre, sa bourse reprend et sa fiche du personnel redevient comme avant.</span>
                 </div>
               )}
             </>
           )}
         </Carte>
       )}
-      <Modale titre={`Refuser ${coches.size} sortie(s)`} ouverte={refus} fermer={() => setRefus(false)}>
-        <p className="mb-3 text-[13px] text-zinc-600">Le motif est montré à l’auteur de la demande et dans les listes imprimées. La personne reste payée par la bourse.</p>
+      {fenetre}
+      <Modale titre={`Annuler ${coches.size} sortie(s)`} ouverte={annulation} fermer={() => setAnnulation(false)}>
+        <p className="mb-3 text-[13px] text-zinc-600">Chaque personne revient dans le registre, comme avant la sortie. Dites pourquoi.</p>
         <Zone value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Ex. pas la même personne : date de naissance différente" />
         <div className="mt-5 flex justify-end gap-2">
-          <Bouton onClick={() => setRefus(false)}>Annuler</Bouton>
+          <Bouton onClick={() => setAnnulation(false)}>Fermer</Bouton>
           <Bouton variante="danger" disabled={occupe || motif.trim().length < 3} onClick={() => decider("REFUSER", motif)}>
-            Refuser
+            Annuler les sorties
           </Bouton>
         </div>
       </Modale>
@@ -775,7 +823,7 @@ function DetailBottin({
   );
 }
 
-/** Les personnes encore payées par la bourse retrouvées dans un bottin : cocher, puis demander leur sortie. */
+/** Les personnes encore payées par la bourse retrouvées dans un bottin : cocher, puis les sortir du registre. */
 function Retrouves({
   population,
   resultats,
@@ -833,7 +881,7 @@ function Retrouves({
       {enCours ? (
         <Chargement texte={`Recherche des ${V.pluriel.toLowerCase()} dans le bottin…`} />
       ) : !visibles.length ? (
-        <Vide>{resultats.length ? "Aucune personne dans ce filtre." : `Plus aucun ${V.seul} à traiter dans ce bottin : voyez les autres onglets pour la suite donnée.`}</Vide>
+        <Vide>{resultats.length ? "Aucune personne dans ce filtre." : `Plus aucun ${V.seul} à traiter dans ce bottin : ceux déjà sortis sont dans « Sortis ».`}</Vide>
       ) : (
         <>
           <Tableau>
@@ -936,12 +984,12 @@ function Retrouves({
                   const choix = visibles
                     .filter((r) => coches.has(r.volontaire.id))
                     .map((r) => ({ volontaireId: r.volontaire.id, ligneId: r.ligne.id, statut: statuts[r.volontaire.id] ?? r.proposition.statut }));
-                  if (!(await demander(`Demander la sortie de ${choix.length} ${V.seul}(s) ? Rien ne change dans le registre tant qu’un compte du contrôle n’a pas validé.`, "Envoyer au contrôle"))) return;
+                  if (!(await demander(`Sortir ${choix.length} ${V.seul}(s) du registre ? Leur bourse s’arrête et leur fiche du personnel prend le statut choisi et le matricule du bottin.`, "Sortir du registre"))) return;
                   setErreur(null);
-                  setOccupe(`Envoi de ${choix.length} demande(s)…`);
+                  setOccupe(`Sortie de ${choix.length} personne(s)…`);
                   try {
                     const res = await api.post<{ demandes: number; erreurs: string[] }>(`${V.base}/sortie`, { choix });
-                    message(`${res.demandes} demande(s) de sortie envoyée(s) au contrôle : elles sont dans l’onglet « Sortie à valider ».${res.erreurs.length ? ` Non envoyées : ${res.erreurs.join(" · ")}` : ""}`);
+                    message(`${res.demandes} ${V.seul}(s) sorti(s) du registre : bourse arrêtée, fiche du personnel à jour.${res.erreurs.length ? ` Pas sortis : ${res.erreurs.join(" · ")}` : ""}`);
                     setCoches(new Set());
                     await apres();
                   } catch (e) {
@@ -951,9 +999,9 @@ function Retrouves({
                   }
                 }}
               >
-                {occupe ? <Loader2 className="animate-spin" /> : <Send />} {occupe ?? `Demander la sortie (${coches.size})`}
+                {occupe ? <Loader2 className="animate-spin" /> : <UserMinus />} {occupe ?? `Sortir du registre (${coches.size})`}
               </Bouton>
-              <span className="text-[12px] text-zinc-500">Validée par le contrôle, la personne sort du registre et devient fonctionnaire ou contractuelle.</span>
+              <span className="text-[12px] text-zinc-500">La personne sort du registre et devient fonctionnaire ou contractuelle.</span>
             </div>
           )}
         </>
@@ -999,49 +1047,81 @@ function Retrouves({
   );
 }
 
-/** Les demandes du volet : à valider (comptes du contrôle), puis validées et refusées. */
-function Demandes({
+/**
+ * Les opérations du volet, les plus récentes d'abord. Le compte qui pointe voit ce qui a été fait
+ * (par type) et peut défaire sa propre opération. Le compte du contrôle les revoit : confirmer, ou
+ * annuler (la personne redevient comme avant).
+ */
+function Operations({
   population,
   lectureSeule,
   donnees,
   erreur,
   apres,
   message,
-  ajouter,
-  demander,
 }: {
   population: Population;
   lectureSeule: boolean;
   donnees: ReponseDemandes | null | undefined;
   erreur: string | null | undefined;
-  apres: () => void;
+  apres: () => Promise<void>;
   message: (m: string) => void;
-  ajouter?: () => void;
-  demander?: (genre: GenreDemande) => void;
 }) {
   const V = VOLETS[population];
-  const [etat, setEtat] = useState<Demande["etat"]>("A_CONTROLER");
+  const controle = !!donnees?.peutValider && !lectureSeule;
+  // Contrôle : par état de revue ; compte qui pointe : par type d'opération
+  const [choix, setChoix] = useState<string | null>(null);
+  const filtre = choix ?? (controle ? "A_REVOIR" : "TOUT");
+  const [cherche, setCherche] = useState("");
   const [coches, setCoches] = useState<Set<number>>(new Set());
-  const [refus, setRefus] = useState(false);
+  const [annulation, setAnnulation] = useState(false);
   const [motif, setMotif] = useState("");
   const [occupe, setOccupe] = useState(false);
   const [probleme, setProbleme] = useState<string | null>(null);
+  const [confirmation, demander] = useConfirmation();
   const toutes = donnees?.demandes ?? [];
-  const visibles = toutes.filter((d) => d.etat === etat);
-  const compte = (e: Demande["etat"]) => toutes.filter((d) => d.etat === e).length;
-  const peutValider = !!donnees?.peutValider && !lectureSeule;
+  const GROUPES: Record<string, (d: Demande) => boolean> = {
+    TOUT: () => true,
+    A_REVOIR: (d) => A_REVOIR.includes(d.etat),
+    VALIDEE: (d) => d.etat === "VALIDEE",
+    ANNULEES: (d) => ANNULEE.includes(d.etat),
+    SORTIE: (d) => d.type === "SORTIE",
+    RETRAIT: (d) => d.type === "RETRAIT",
+    TRANSFERT: (d) => d.type === "TRANSFERT",
+    REINTEGRATION: (d) => d.type === "REINTEGRATION",
+    AJOUT: (d) => d.type === "AJOUT",
+  };
+  const options = controle
+    ? [
+        { valeur: "A_REVOIR", libelle: "À revoir" },
+        { valeur: "VALIDEE", libelle: "Confirmées" },
+        { valeur: "ANNULEES", libelle: "Annulées" },
+        { valeur: "TOUT", libelle: "Toutes" },
+      ]
+    : [
+        { valeur: "TOUT", libelle: "Toutes" },
+        { valeur: "SORTIE", libelle: "Sorties" },
+        { valeur: "RETRAIT", libelle: "Retraits" },
+        { valeur: "TRANSFERT", libelle: "Changements de département" },
+        { valeur: "REINTEGRATION", libelle: "Réintégrations" },
+        ...(population === "VOLONTAIRE" ? [{ valeur: "AJOUT", libelle: "Ajouts" }] : []),
+      ];
+  const requete = useMemo(() => (cherche.trim() ? preparer(cherche) : null), [cherche]);
+  const visibles = toutes.filter((d) => GROUPES[filtre]?.(d) && (!requete?.sons.length || noter(requete, preparer(d.nomComplet)) >= 0.6));
+  const AFFICHEES = 200;
+  const cocher = controle && filtre === "A_REVOIR";
 
   async function decider(decision: "VALIDER" | "REFUSER", note = "") {
     setProbleme(null);
     setOccupe(true);
     try {
       const r = await api.post<{ faites: number; erreurs: string[] }>(`${V.base}/demandes/decision`, { ids: [...coches], decision, note });
-      message(`${r.faites} demande(s) ${decision === "VALIDER" ? "validée(s) : le registre et la base du personnel sont à jour" : "refusée(s)"}.`);
+      message(decision === "VALIDER" ? `${r.faites} opération(s) confirmée(s).` : `${r.faites} opération(s) annulée(s) : ces personnes redeviennent comme avant.`);
       if (r.erreurs.length) setProbleme(`Non traitées : ${r.erreurs.join(" · ")}`);
       setCoches(new Set());
-      setRefus(false);
+      setAnnulation(false);
       setMotif("");
-      apres();
+      await apres();
     } catch (e) {
       setProbleme((e as Error).message);
     } finally {
@@ -1049,96 +1129,89 @@ function Demandes({
     }
   }
 
+  async function defaire(d: Demande) {
+    if (!(await demander(`Défaire « ${TYPE_DEMANDE[d.type].libelle.toLowerCase()} » de ${d.nomComplet} ? La personne redevient comme avant cette opération.`, "Défaire"))) return;
+    setProbleme(null);
+    try {
+      await api.delete(`${V.base}/demandes/${d.id}`);
+      message(`Opération défaite : ${d.nomComplet} redevient comme avant.`);
+      await apres();
+    } catch (e) {
+      setProbleme((e as Error).message);
+    }
+  }
+
   return (
-    <Carte
-      titre="Demandes à valider et suites données"
-      actions={
-        ajouter || demander ? (
-          <div className="flex flex-wrap gap-2">
-            {demander && (
-              <>
-                <Bouton onClick={() => demander("RETRAIT")}>
-                  <UserMinus /> Demander un retrait
-                </Bouton>
-                <Bouton onClick={() => demander("TRANSFERT")}>
-                  <ArrowRightLeft /> Changer de département
-                </Bouton>
-                <Bouton onClick={() => demander("REINTEGRATION")}>
-                  <RotateCcw /> Réintégrer
-                </Bouton>
-              </>
-            )}
-            {ajouter && (
-              <Bouton variante="principal" onClick={ajouter}>
-                <UserPlus /> Ajouter un volontaire
-              </Bouton>
-            )}
-          </div>
-        ) : undefined
-      }
-    >
-      <p className="-mt-2 mb-4 text-[12px] text-zinc-500">
-        {lectureSeule
-          ? "Lecture seule : les demandes de ce volet et leur suite."
-          : peutValider
-          ? "Vérifiez chaque demande, puis validez ou refusez. Vous ne validez pas vos propres demandes : un autre compte du contrôle le fait."
-          : "Vos demandes attendent la validation d’un compte du contrôle (chef de service, directeur, bureau d’études, DG). Une demande pas encore contrôlée peut être retirée."}
-      </p>
-      <div className="mb-3">
+    <Carte>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <Segments
-          valeur={etat}
+          valeur={filtre}
           changer={(v) => {
-            setEtat(v);
+            setChoix(v);
             setCoches(new Set());
           }}
-          options={(Object.keys(ETATS) as Demande["etat"][]).map((e) => ({ valeur: e, libelle: `${ETATS[e].libelle} (${compte(e)})` }))}
+          options={options.map((o) => ({ ...o, libelle: `${o.libelle} (${toutes.filter((d) => GROUPES[o.valeur](d)).length})` }))}
         />
+        <div className="w-full max-w-xs">
+          <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Chercher un nom" aria-label="Chercher un nom" />
+        </div>
       </div>
+      <p className="mb-3 text-[12px] text-zinc-500">
+        {controle
+          ? "Ces opérations ont déjà pris effet. Confirmez-les, ou annulez-les : la personne redevient comme avant (registre, bourse, fiche du personnel). Vous ne revoyez pas vos propres opérations."
+          : "Tout ce qui a été fait dans ce volet, le plus récent d’abord. « Défaire » remet la personne comme avant."}
+      </p>
       {probleme && (
         <div className="mb-3">
           <Alerte>{probleme}</Alerte>
         </div>
       )}
       {erreur && !donnees ? (
-        <Alerte>Les demandes n’ont pas pu être chargées : {erreur}</Alerte>
+        <Alerte>Les opérations n’ont pas pu être chargées : {erreur}</Alerte>
       ) : !donnees ? (
-        <Chargement texte="Chargement des demandes…" />
+        <Chargement texte="Chargement des opérations…" />
       ) : !visibles.length ? (
-        <Vide>{etat === "A_CONTROLER" ? "Aucune demande à valider." : `Aucune demande ${ETATS[etat].libelle.toLowerCase()}.`}</Vide>
+        <Vide>{filtre === "A_REVOIR" ? "Rien à revoir." : "Aucune opération ici."}</Vide>
       ) : (
         <>
+          {visibles.length > AFFICHEES && <p className="mb-2 text-[12px] text-zinc-500">Les {AFFICHEES} plus récentes sur {nf.format(visibles.length)} : cherchez un nom pour trouver les autres.</p>}
           <Tableau>
             <thead>
               <tr>
-                {etat === "A_CONTROLER" && peutValider && (
+                {cocher && (
                   <th>
                     <input
                       type="checkbox"
                       className="size-4 accent-marque-600"
                       aria-label="Tout cocher"
                       checked={visibles.every((d) => coches.has(d.id))}
-                      onChange={(e) => setCoches(new Set(e.target.checked ? visibles.map((d) => d.id) : []))}
+                      onChange={(e) => setCoches(new Set(e.target.checked ? visibles.slice(0, AFFICHEES).map((d) => d.id) : []))}
                     />
                   </th>
                 )}
-                <th>Demande</th>
+                <th>Opération</th>
                 <th>Personne</th>
-                <th>Ce que dit la demande</th>
-                <th>Demandé par</th>
-                <th>{etat === "A_CONTROLER" ? "" : "Contrôle"}</th>
+                <th>Détail</th>
+                <th>Faite par</th>
+                <th>État</th>
               </tr>
             </thead>
             <tbody>
-              {visibles.map((d) => {
+              {visibles.slice(0, AFFICHEES).map((d) => {
                 const x = d.donnees;
+                const piece = (genre: "piece" | "presence" | "priseService", libelle: string) => (
+                  <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/${genre}`).catch((e: Error) => setProbleme(e.message))}>
+                    <Camera /> {libelle}
+                  </Bouton>
+                );
                 return (
                   <tr key={d.id}>
-                    {etat === "A_CONTROLER" && peutValider && (
+                    {cocher && (
                       <td>
                         <input
                           type="checkbox"
                           className="size-4 accent-marque-600"
-                          aria-label={`Cocher la demande de ${d.nomComplet}`}
+                          aria-label={`Cocher l’opération de ${d.nomComplet}`}
                           checked={coches.has(d.id)}
                           onChange={(e) => {
                             const n = new Set(coches);
@@ -1162,39 +1235,19 @@ function Demandes({
                       </div>
                     </td>
                     <td className="text-[12px]">
-                      {d.type === "TRANSFERT" || d.type === "REINTEGRATION" ? (
+                      {d.type === "TRANSFERT" ? (
                         <>
-                          {d.type === "TRANSFERT" ? (
-                            <>
-                              <strong>{String(x.departement ?? "?")}</strong> → <strong>{String(x.versDepartement ?? "")}</strong>
-                              {x.versEtablissement && ` (${x.versEtablissement})`} · {String(x.motifLibelle ?? "")} · à compter du {dateFr(x.date)}
-                            </>
-                          ) : (
-                            <>
-                              Retiré pour <strong>{String(x.motifSortieLibelle ?? "?")}</strong>
-                              {x.dateSortie && ` le ${dateFr(x.dateSortie)}`} · reprise le <strong>{dateFr(x.date)}</strong>
-                            </>
-                          )}
-                          {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
-                          {d.photos.presence && (
-                            <div className="mt-1">
-                              <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/piece`).catch((e: Error) => setProbleme(e.message))}>
-                                <Camera /> Pièce jointe
-                              </Bouton>
-                            </div>
-                          )}
+                          <strong>{String(x.departement ?? "?")}</strong> → <strong>{String(x.versDepartement ?? "")}</strong>
+                          {x.versEtablissement && ` (${x.versEtablissement})`} · {String(x.motifLibelle ?? "")} · à compter du {dateFr(x.date)}
+                        </>
+                      ) : d.type === "REINTEGRATION" ? (
+                        <>
+                          Retiré pour <strong>{String(x.motifSortieLibelle ?? "?")}</strong>
+                          {x.dateSortie && ` le ${dateFr(x.dateSortie)}`} · reprise le <strong>{dateFr(x.date)}</strong>
                         </>
                       ) : d.type === "RETRAIT" ? (
                         <>
                           Motif : <strong>{String(x.motifLibelle ?? x.motif ?? "")}</strong> · à compter du {dateFr(x.date)}
-                          {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
-                          {d.photos.presence && (
-                            <div className="mt-1">
-                              <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/piece`).catch((e: Error) => setProbleme(e.message))}>
-                                <Camera /> Pièce jointe
-                              </Bouton>
-                            </div>
-                          )}
                         </>
                       ) : d.type === "SORTIE" ? (
                         <>
@@ -1209,22 +1262,14 @@ function Demandes({
                           Prise de service le {dateFr(x.datePriseService)}
                           {x.telephone && ` · ${x.telephone}`}
                           {x.diplome && <div className="text-[11px] text-zinc-500">Diplôme : {String(x.diplome)}</div>}
-                          {(d.photos.presence || d.photos.priseService) && (
-                            <div className="mt-1 flex flex-wrap gap-1.5">
-                              {d.photos.presence && (
-                                <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/presence`).catch((e: Error) => setProbleme(e.message))}>
-                                  <Camera /> Présence au poste
-                                </Bouton>
-                              )}
-                              {d.photos.priseService && (
-                                <Bouton variante="discret" onClick={() => api.ouvrirFichier(`${V.base}/demandes/${d.id}/photo/priseService`).catch((e: Error) => setProbleme(e.message))}>
-                                  <Camera /> Prise de service
-                                </Bouton>
-                              )}
-                            </div>
-                          )}
-                          {x.autrePersonne && <div className="text-[11px] text-or-700">Nom proche d’une personne connue : « autre personne » coché à la demande.</div>}
                         </>
+                      )}
+                      {x.explication && <div className="text-[11px] text-zinc-600">« {String(x.explication)} »</div>}
+                      {(d.photos.presence || d.photos.priseService) && (
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {d.photos.presence && piece(d.type === "AJOUT" ? "presence" : "piece", d.type === "AJOUT" ? "Présence au poste" : "Pièce jointe")}
+                          {d.photos.priseService && piece("priseService", "Prise de service")}
+                        </div>
                       )}
                     </td>
                     <td className="text-[12px]">
@@ -1232,28 +1277,19 @@ function Demandes({
                       <div className="text-[11px] text-zinc-500">le {jour(d.faiteLe)}</div>
                     </td>
                     <td className="text-[12px]">
-                      {etat === "A_CONTROLER" ? (
-                        d.moi && !lectureSeule && (
-                          <Bouton
-                            variante="discret"
-                            onClick={async () => {
-                              try {
-                                await api.delete(`${V.base}/demandes/${d.id}`);
-                                message("Demande retirée.");
-                                apres();
-                              } catch (e) {
-                                setProbleme((e as Error).message);
-                              }
-                            }}
-                          >
-                            <Trash2 /> Retirer
+                      <Badge ton={ETATS[d.etat].ton}>{ETATS[d.etat].libelle}</Badge>
+                      {d.controlePar && (
+                        <div className="mt-1 text-[11px] text-zinc-500">
+                          {d.controlePar} le {jour(d.controleLe)}
+                        </div>
+                      )}
+                      {d.note && <div className="text-[11px] text-zinc-600">« {d.note} »</div>}
+                      {d.defaire && !lectureSeule && (
+                        <div className="mt-1">
+                          <Bouton variante="discret" onClick={() => defaire(d)}>
+                            <RotateCcw /> Défaire
                           </Bouton>
-                        )
-                      ) : (
-                        <>
-                          {d.controlePar} <span className="text-[11px] text-zinc-500">le {jour(d.controleLe)}</span>
-                          {d.note && <div className="text-[11px] text-zinc-600">« {d.note} »</div>}
-                        </>
+                        </div>
                       )}
                     </td>
                   </tr>
@@ -1261,29 +1297,31 @@ function Demandes({
               })}
             </tbody>
           </Tableau>
-          {etat === "A_CONTROLER" && peutValider && (
+          {cocher && (
             <div className="mt-4 flex flex-wrap items-center gap-3">
               <Bouton variante="principal" disabled={!coches.size || occupe} onClick={() => decider("VALIDER")}>
-                {occupe ? <Loader2 className="animate-spin" /> : <BadgeCheck />} Valider ({coches.size})
+                {occupe ? <Loader2 className="animate-spin" /> : <BadgeCheck />} Confirmer ({coches.size})
               </Bouton>
-              <Bouton disabled={!coches.size || occupe} onClick={() => setRefus(true)}>
-                <XCircle /> Refuser ({coches.size})
+              <Bouton disabled={!coches.size || occupe} onClick={() => setAnnulation(true)}>
+                <XCircle /> Annuler ({coches.size})
               </Bouton>
-              <span className="text-[12px] text-zinc-500">Valider une sortie : la personne sort du registre et devient fonctionnaire ou contractuelle. Valider un retrait : la personne sort du registre pour le motif donné. Un changement de département : son département change (listes et RECAP). Une réintégration : la bourse reprend. Valider un ajout : le volontaire entre dans le registre.</span>
             </div>
           )}
         </>
       )}
-      <Modale titre={`Refuser ${coches.size} demande(s)`} ouverte={refus} fermer={() => setRefus(false)}>
-        <p className="mb-3 text-[13px] text-zinc-600">Le motif est montré à l’auteur de la demande et dans les listes imprimées.</p>
+      <Modale titre={`Annuler ${coches.size} opération(s)`} ouverte={annulation} fermer={() => setAnnulation(false)}>
+        <p className="mb-3 text-[13px] text-zinc-600">
+          Chaque personne redevient comme avant l’opération : registre, bourse, fiche du personnel. Une opération suivie d’une autre sur la même personne ne s’annule pas : annulez d’abord la plus récente. Dites pourquoi.
+        </p>
         <Zone value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Ex. pas la même personne : date de naissance différente" />
         <div className="mt-5 flex justify-end gap-2">
-          <Bouton onClick={() => setRefus(false)}>Annuler</Bouton>
+          <Bouton onClick={() => setAnnulation(false)}>Fermer</Bouton>
           <Bouton variante="danger" disabled={occupe || motif.trim().length < 3} onClick={() => decider("REFUSER", motif)}>
-            Refuser
+            Annuler les opérations
           </Bouton>
         </div>
       </Modale>
+      {confirmation}
     </Carte>
   );
 }
@@ -1292,7 +1330,7 @@ function Demandes({
  * Ajoutés, retraits, payés aujourd'hui : à l'écran (avec le RECAP), en Excel et en PDF au modèle de
  * la bourse. Filtres : département, cycle, motif, état, nom ; l'Excel et le PDF sortent ce qui est filtré.
  */
-function Listes({ population, mois }: { population: Population; mois?: string }) {
+function Listes({ population, mois, controle }: { population: Population; mois?: string; controle: boolean }) {
   const V = VOLETS[population];
   const { refs } = useSession();
   const config = useConfigEnrolement();
@@ -1306,13 +1344,13 @@ function Listes({ population, mois }: { population: Population; mois?: string })
     const t = setTimeout(() => setFiltre((f) => (f.q === nom.trim() ? f : { ...f, q: nom.trim() })), 400);
     return () => clearTimeout(t);
   }, [nom]);
-  // Le motif ne sert qu'aux retraits, l'état qu'aux demandes (retraits, ajoutés)
+  // Le motif ne sert qu'aux retraits, l'état qu'aux opérations (retraits, ajoutés) et au contrôle
   const params = {
     mois,
     departement: filtre.departement,
     cycle: filtre.cycle,
     motif: liste === "sortis" ? filtre.motif : "",
-    etat: liste === "payes" ? "" : filtre.etat,
+    etat: liste === "payes" || !controle ? "" : filtre.etat,
     q: filtre.q,
   };
   const r = useApi<Classeur>(liste ? `${V.base}/listes/${liste}${qs({ format: "modele", apercu: 1, ...params })}` : null);
@@ -1377,16 +1415,16 @@ function Listes({ population, mois }: { population: Population; mois?: string })
               <Liste value={filtre.motif} onChange={(e) => changer("motif", e.target.value)} vide="Tous" options={motifs.map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
             </Champ>
           )}
-          {liste !== "payes" && (
+          {liste !== "payes" && controle && (
             <Champ libelle="État">
               <Liste
                 value={filtre.etat}
                 onChange={(e) => changer("etat", e.target.value)}
                 vide="Tous"
                 options={[
-                  { valeur: "VALIDEE", libelle: "Validés" },
-                  { valeur: "A_CONTROLER", libelle: "À valider" },
-                  { valeur: "REJETEE", libelle: "Refusés" },
+                  { valeur: "VALIDEE", libelle: "Faits" },
+                  { valeur: "A_CONTROLER", libelle: "Pas encore appliqués" },
+                  { valeur: "REJETEE", libelle: "Annulés ou refusés" },
                 ]}
               />
             </Champ>
@@ -1560,7 +1598,7 @@ function RetraitsEcran({ feuille }: { feuille: FeuilleRetraits }) {
   return (
     <section>
       <h3 className="mb-2 text-[13px] font-semibold">
-        {feuille.nom === "RETRAITS" ? "Retraits validés" : feuille.nom === "A VALIDER" ? "Retraits à valider" : "Retraits refusés"} : {nf.format(feuille.lignes.length)} personne(s)
+        {feuille.nom === "RETRAITS" ? "Retraits" : feuille.nom === "A VALIDER" ? "Retraits pas encore appliqués" : "Retraits annulés ou refusés"} : {nf.format(feuille.lignes.length)} personne(s)
         {total > 0 && <span className="font-normal text-zinc-500"> · {fcfa(total)} payés après la date d’effet</span>}
         {feuille.sousTitre && <span className="font-normal text-zinc-500"> · {feuille.sousTitre}</span>}
       </h3>
@@ -1620,29 +1658,29 @@ interface Trouve {
   motif?: string | null;
   dateSortie?: string | null;
   reintegrable?: boolean;
-  /** Une demande sur cette personne attend déjà le contrôle (laquelle). */
+  /** Une ancienne demande sur cette personne est encore en cours (laquelle). */
   enAttente: string | null;
 }
 
-/** Les trois demandes sur une personne du registre, validées par le contrôle. */
+/** Les trois opérations sur une personne du registre : elles prennent effet tout de suite. */
 export type GenreDemande = "RETRAIT" | "TRANSFERT" | "REINTEGRATION";
 const GENRES: Record<GenreDemande, { titre: string; envoye: string; explique: string; chercher: string }> = {
   RETRAIT: {
-    titre: "Demander un retrait",
-    envoye: "Retrait de {nom} envoyé au contrôle. La personne reste payée jusqu’à la validation.",
-    explique: "Déserteur, décès, non partant… La personne ne sort du registre qu’après la validation du contrôle. Le passage en fonctionnaire se fait par le bottin de la Solde.",
+    titre: "Retirer du registre",
+    envoye: "{nom} est retiré du registre : sa bourse s’arrête.",
+    explique: "Déserteur, décès, non partant… La personne sort du registre dès l’enregistrement. Le passage en fonctionnaire se fait par le bottin de la Solde.",
     chercher: "en bourse",
   },
   TRANSFERT: {
     titre: "Changer de département",
-    envoye: "Changement de département de {nom} envoyé au contrôle. Le département change après la validation.",
-    explique: "Ex. il quitte la Sangha pour Pointe-Noire (maladie, famille…). Après la validation du contrôle, son département change : les listes et le RECAP le comptent dans le nouveau.",
+    envoye: "{nom} change de département : les listes et le RECAP le comptent dans le nouveau.",
+    explique: "Ex. il quitte la Sangha pour Pointe-Noire (maladie, famille…). Son département change dès l’enregistrement : les listes et le RECAP le comptent dans le nouveau.",
     chercher: "en bourse",
   },
   REINTEGRATION: {
-    titre: "Demander une réintégration",
-    envoye: "Réintégration de {nom} envoyée au contrôle. La bourse reprend après la validation.",
-    explique: "Pour une personne retirée qui revient (retour au poste, retrait par erreur…). Après la validation du contrôle, la bourse reprend le mois de la reprise. Un décès ou un passage en fonctionnaire ne se réintègre pas.",
+    titre: "Réintégrer",
+    envoye: "{nom} est réintégré : la bourse reprend.",
+    explique: "Pour une personne retirée qui revient (retour au poste, retrait par erreur…). La bourse reprend le mois de la reprise. Un décès ou un passage en fonctionnaire ne se réintègre pas.",
     chercher: "retirées",
   },
 };
@@ -1653,7 +1691,7 @@ interface References {
 }
 
 /**
- * Demande sur une personne du registre (DGRHAS, 03/12/2026) : retrait (motif ; « Retiré par la
+ * Opération sur une personne du registre (DGRHAS, 03/12/2026 ; effet immédiat le 04/12/2026) : retrait (motif ; « Retiré par la
  * DDEPPSA » à expliquer), changement de département (motif et explication obligatoires) ou
  * réintégration d'un retiré (explication obligatoire). Le nom se cherche de façon souple. Ouverte
  * aussi depuis « Où en est un nom ? », la personne déjà choisie.
@@ -1692,7 +1730,7 @@ function DemandePersonne({ genre, population, personne, fermer, apres }: { genre
   // Le passage en fonctionnaire se fait par le bottin de la Solde, pas ici
   const motifsRetrait = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif && m.code !== "RECRUTE_FP");
   const explicationObligatoire = genre !== "RETRAIT" || motif === "RETIRE_DDEPPSA";
-  const bloque = choisi?.enAttente ? `Une demande (${choisi.enAttente}) attend déjà le contrôle pour cette personne.` : choisi && genre === "REINTEGRATION" && choisi.reintegrable === false ? `Retiré pour « ${choisi.motif} » : la réintégration n’est pas permise.` : null;
+  const bloque = choisi?.enAttente ? `Une opération (${choisi.enAttente}) est déjà en cours sur cette personne.` : choisi && genre === "REINTEGRATION" && choisi.reintegrable === false ? `Retiré pour « ${choisi.motif} » : la réintégration n’est pas permise.` : null;
   const manque = !choisi
     ? "Choisissez la personne."
     : bloque
@@ -1755,7 +1793,7 @@ function DemandePersonne({ genre, population, personne, fermer, apres }: { genre
                     <span className="font-medium">{t.nomComplet}</span>
                     <span className="block text-[11.5px] text-zinc-500">
                       {fiche(t)}
-                      {t.enAttente && <strong className="text-or-700"> · {t.enAttente} en attente du contrôle</strong>}
+                      {t.enAttente && <strong className="text-or-700"> · {t.enAttente} en cours</strong>}
                       {genre === "REINTEGRATION" && t.reintegrable === false && <strong className="text-rouge-700"> · ne se réintègre pas</strong>}
                     </span>
                   </button>
@@ -1804,7 +1842,7 @@ function DemandePersonne({ genre, population, personne, fermer, apres }: { genre
           <div className="sm:col-span-2">
             <Champ
               libelle={explicationObligatoire ? "Explication *" : "Explication (facultative)"}
-              aide={genre === "RETRAIT" && motif === "RETIRE_DDEPPSA" ? "« Retiré par la DDEPPSA » ne suffit pas : dites pourquoi la DDEPPSA le retire." : explicationObligatoire ? "Obligatoire : ce que le contrôle doit savoir pour valider." : undefined}
+              aide={genre === "RETRAIT" && motif === "RETIRE_DDEPPSA" ? "« Retiré par la DDEPPSA » ne suffit pas : dites pourquoi la DDEPPSA le retire." : explicationObligatoire ? "Obligatoire : ce qui justifie l’opération." : undefined}
             >
               <Zone
                 value={explication}
@@ -1845,7 +1883,7 @@ function DemandePersonne({ genre, population, personne, fermer, apres }: { genre
         {choisi && manque && <span className="mr-auto text-[12px] text-zinc-500">{manque}</span>}
         <Bouton onClick={fermer}>Annuler</Bouton>
         <Bouton variante="principal" disabled={envoi || !!manque} onClick={envoyer}>
-          {envoi ? <Loader2 className="animate-spin" /> : <Send />} Envoyer au contrôle
+          {envoi ? <Loader2 className="animate-spin" /> : <BadgeCheck />} Enregistrer
         </Bouton>
       </div>
     </Modale>
@@ -1873,7 +1911,7 @@ interface Situation {
   dernierMoisPaye: string | null;
   enAttente: { type: string; motif: string | null; le: string } | null;
 }
-const LIBELLE_ATTENTE: Record<string, string> = { RETRAIT: "Retrait demandé", SORTIE: "Sortie demandée (premier salaire au bottin)", TRANSFERT: "Changement de département demandé", REINTEGRATION: "Réintégration demandée" };
+const LIBELLE_ATTENTE: Record<string, string> = { RETRAIT: "Retrait", SORTIE: "Sortie (premier salaire au bottin)", TRANSFERT: "Changement de département", REINTEGRATION: "Réintégration" };
 
 /**
  * « Où en est un nom ? » (DGRHAS, 03/12/2026) : on vient demander au pointage la situation d'une
@@ -1881,7 +1919,18 @@ const LIBELLE_ATTENTE: Record<string, string> = { RETRAIT: "Retrait demandé", S
  * sons, ordre des mots, accents, début de mot, faute de frappe. Depuis chaque personne : retirer,
  * changer de département ou réintégrer (si le compte gère ce volet).
  */
-function RechercheSituation({ agir, peutAgir, version = 0 }: { agir?: (genre: GenreDemande, population: Population, p: Trouve) => void; peutAgir?: (population: Population) => boolean; version?: number }) {
+function RechercheSituation({
+  agir,
+  peutAgir,
+  version = 0,
+  actions,
+}: {
+  agir?: (genre: GenreDemande, population: Population, p: Trouve) => void;
+  peutAgir?: (population: Population) => boolean;
+  version?: number;
+  /** Boutons du volet (retirer, changer de département, réintégrer, ajouter), en tête de la carte. */
+  actions?: ReactNode;
+}) {
   const [q, setQ] = useState("");
   const [r, setR] = useState<{ total: number; personnes: Situation[] } | null>(null);
   const [enCours, setEnCours] = useState(false);
@@ -1920,8 +1969,8 @@ function RechercheSituation({ agir, peutAgir, version = 0 }: { agir?: (genre: Ge
     enAttente: null,
   });
   return (
-    <Carte titre="Où en est un nom ?">
-      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Volontaires et communautaires, en bourse ou retirés. Tapez le nom comme vous l’entendez : l’ordre des mots, les accents et une faute ne gênent pas. Depuis une personne : la retirer, changer son département ou la réintégrer.</p>
+    <Carte titre="Où en est un nom ?" actions={actions}>
+      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Volontaires et communautaires, en bourse ou retirés. Tapez le nom comme vous l’entendez : l’ordre des mots, les accents et une faute ne gênent pas.</p>
       <div className="relative">
         <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ex. MOUANDA Jean Paul" aria-label="Nom à chercher" />
         {enCours && <Loader2 className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-zinc-400" />}
@@ -1965,8 +2014,8 @@ function RechercheSituation({ agir, peutAgir, version = 0 }: { agir?: (genre: Ge
                       {!p.enBourse && p.observation && <div className="mt-0.5 text-[11.5px] text-zinc-500">« {p.observation} »</div>}
                       {p.enAttente && (
                         <div className="mt-1 text-[12px] font-medium text-or-700">
-                          {LIBELLE_ATTENTE[p.enAttente.type] ?? "Demande"}
-                          {p.enAttente.motif ? ` (${p.enAttente.motif})` : ""} le {jour(p.enAttente.le)} : attend le contrôle.
+                          {LIBELLE_ATTENTE[p.enAttente.type] ?? "Opération"}
+                          {p.enAttente.motif ? ` (${p.enAttente.motif})` : ""} en cours depuis le {jour(p.enAttente.le)}.
                         </div>
                       )}
                       {!p.enBourse && !p.reintegrable && <div className="mt-0.5 text-[11.5px] text-zinc-500">Ce motif de sortie ne se réintègre pas.</div>}
@@ -1985,7 +2034,7 @@ function RechercheSituation({ agir, peutAgir, version = 0 }: { agir?: (genre: Ge
                         ) : (
                           p.reintegrable && (
                             <Bouton variante="discret" onClick={() => agir("REINTEGRATION", p.population, trouve(p))}>
-                              <RotateCcw /> Demander la réintégration
+                              <RotateCcw /> Réintégrer
                             </Bouton>
                           )
                         )}
@@ -2014,7 +2063,7 @@ interface PersonneConnue {
 }
 
 /** Ajout d'un volontaire (jamais d'un communautaire) : les informations du registre et deux photos facultatives. */
-function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => void }) {
+function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: (nom: string) => void }) {
   const { refs } = useSession();
   const config = useConfigEnrolement();
   const [f, setF] = useState<Record<string, string>>({});
@@ -2086,7 +2135,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
       if (presence) fd.append("presence", presence);
       if (priseService) fd.append("priseService", priseService);
       await api.post("/enrolement/bottin/ajout", fd);
-      apres();
+      apres(f.nomComplet ?? "Le volontaire");
     } catch (x) {
       const m = (x as Error).message;
       if (m.startsWith("Déjà connu")) setDoublon(m);
@@ -2097,7 +2146,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
   }
   return (
     <Modale titre="Ajouter un volontaire" ouverte fermer={fermer} large>
-      <p className="mb-4 text-[13px] text-zinc-600">L’ajout part au contrôle : le volontaire n’entre dans le registre (et n’est payé) qu’après la validation d’un compte du contrôle.</p>
+      <p className="mb-4 text-[13px] text-zinc-600">Le volontaire entre dans le registre dès l’enregistrement.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         {champ("nomComplet", "Nom et prénoms")}
         <Champ libelle="Sexe">
@@ -2112,7 +2161,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
               <p className="mt-0.5 text-[12px] font-normal opacity-80">
                 {memePersonne
                   ? "Même nom (ou très proche) et même date de naissance. Ne l’ajoutez pas, sauf si c’est un homonyme."
-                  : "Un nom en commun ou la même date de naissance. Vérifiez avant d’envoyer."}
+                  : "Un nom en commun ou la même date de naissance. Vérifiez avant d’enregistrer."}
               </p>
               <ul className="mt-1.5 space-y-1 text-[12.5px] font-normal">
                 {connus.map((c, i) => (
@@ -2189,7 +2238,7 @@ function AjoutVolontaire({ fermer, apres }: { fermer: () => void; apres: () => v
         <Bouton onClick={fermer}>Annuler</Bouton>
         {!diplome && <span className="mr-auto self-center text-[12px] text-zinc-500">{diplomeCode === "AUTRE" ? "Écrivez le diplôme." : "Choisissez le diplôme."}</span>}
         <Bouton variante="principal" disabled={envoi || !diplome || ((!!doublon || memePersonne) && !forcer)} onClick={envoyer}>
-          {envoi ? <Loader2 className="animate-spin" /> : <Send />} Envoyer au contrôle
+          {envoi ? <Loader2 className="animate-spin" /> : <BadgeCheck />} Enregistrer
         </Bouton>
       </div>
     </Modale>

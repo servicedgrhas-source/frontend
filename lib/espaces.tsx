@@ -320,7 +320,7 @@ export const ESPACES: Espace[] = [
         libelle: "Pointage du bottin (volontaires)",
         icone: CopyCheck,
         visible: traiter,
-        explication: "Volet des volontaires : le fichier de la Solde comparé aux volontaires encore payés par la bourse. Les sorties (matricule reçu : fonctionnaire ou contractuel) et les ajouts de volontaires sont validés par le contrôle ; listes des ajoutés, des sortis et des payés en Excel ou PDF.",
+        explication: "Volet des volontaires : le fichier de la Solde comparé aux volontaires encore payés par la bourse. Sortir ceux qui ont un matricule (fonctionnaire ou contractuel), retirer, changer de département, réintégrer, ajouter ; listes des ajoutés, des retraits et des payés en Excel ou PDF.",
       },
       {
         groupe: "Chaque mois : payer",
@@ -328,7 +328,7 @@ export const ESPACES: Espace[] = [
         libelle: "Pointage du bottin (communautaires)",
         icone: CopyCheck,
         visible: traiter,
-        explication: "Volet des communautaires, avec son propre import du fichier de la Solde : les communautaires retrouvés sortent du registre après validation du contrôle. Pas d’ajout ici.",
+        explication: "Volet des communautaires, avec son propre import du fichier de la Solde : les communautaires retrouvés sortent du registre. Pas d’ajout ici.",
       },
       {
         groupe: "Chaque mois : payer",
@@ -998,9 +998,19 @@ export function niveauPage(chemin: string, p: Profil) {
  * La page est ouverte à ce compte par le DG (lecture ou modification), même si son rôle ne l'a pas
  * d'origine : les pages en tiennent compte en plus de leur contrôle de rôle.
  */
+/**
+ * Page affichée, notée par la coquille pendant son rendu (avant la page) : pendant une navigation
+ * dans l'application, window.location garde encore l'adresse d'avant au premier rendu de la page,
+ * et un compte vide se voyait refuser une page ouverte (04/12/2026, retour depuis un bottin).
+ */
+let cheminAffiche: string | null = null;
+export function noterCheminAffiche(chemin: string | null) {
+  cheminAffiche = chemin;
+}
+
 export function accesDonne(p: Profil) {
   if (typeof window === "undefined" || !p.droits || p.role === "STRUCTURE") return false;
-  const h = rubriquePage(window.location.pathname);
+  const h = rubriquePage(cheminAffiche ?? window.location.pathname);
   return !!h && !NON_OUVRABLES.includes(h) && (p.droits[h] === "LECTURE" || p.droits[h] === "MODIFICATION");
 }
 

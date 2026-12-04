@@ -545,6 +545,51 @@ const TITRES: Record<string, [string, string, Ton]> = {
     "Trash2",
     "rouge"
   ],
+  "BOTTIN_DEMANDE_SORTIE": [
+    "Bottin : sortie du registre",
+    "UserCog",
+    "vert"
+  ],
+  "BOTTIN_DEMANDE_AJOUT": [
+    "Bottin : volontaire ajouté",
+    "UserPlus",
+    "vert"
+  ],
+  "BOTTIN_DEMANDE_RETRAIT": [
+    "Bottin : retrait du registre",
+    "Ban",
+    "rouge"
+  ],
+  "BOTTIN_DEMANDE_TRANSFERT": [
+    "Bottin : changement de département",
+    "ArrowLeftRight",
+    "bleu"
+  ],
+  "BOTTIN_DEMANDE_REINTEGRATION": [
+    "Bottin : réintégration",
+    "RotateCcw",
+    "vert"
+  ],
+  "BOTTIN_DEMANDE_VALIDEE": [
+    "Bottin : opération confirmée",
+    "Stamp",
+    "vert"
+  ],
+  "BOTTIN_OPERATION_ANNULEE": [
+    "Bottin : opération annulée par le contrôle",
+    "RotateCcw",
+    "rouge"
+  ],
+  "BOTTIN_OPERATION_DEFAITE": [
+    "Bottin : opération défaite par son auteur",
+    "RotateCcw",
+    "jaune"
+  ],
+  "BOTTIN_DEMANDE_RETIREE": [
+    "Bottin : ancienne demande retirée",
+    "Trash2",
+    "rouge"
+  ],
   "BOTTIN_IMPORT": [
     "Bottin importé",
     "Upload",
