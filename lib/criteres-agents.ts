@@ -13,7 +13,7 @@ export type CritereListe = (typeof CRITERES_LISTE)[number];
 export const TYPES_PERSONNEL: { valeur: string; libelle: string; court: string }[] = [
   { valeur: "ENSEIGNANT", libelle: "Personnel enseignant", court: "Enseign." },
   { valeur: "ADMINISTRATIF", libelle: "Personnel administratif et économique", court: "Admin." },
-  { valeur: "RECHERCHE", libelle: "Personnel de recherche pédagogique", court: "Rech." },
+  { valeur: "CURRICULA", libelle: "Personnel de développement des curricula", court: "Curricula" },
   { valeur: "INSPECTION", libelle: "Personnel d’inspection", court: "Inspect." },
   { valeur: "ORIENTATION", libelle: "Personnel d’orientation scolaire et professionnelle", court: "Orient." },
   { valeur: "SANTE_SOCIAL", libelle: "Personnel de santé et social en milieu scolaire", court: "Santé" },
