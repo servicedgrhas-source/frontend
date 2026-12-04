@@ -1,9 +1,9 @@
 "use client";
 
-import { ArrowRightLeft, BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, RotateCcw, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
+import { ArrowRightLeft, BadgeCheck, Camera, Download, FileSearch, GraduationCap, Loader2, Printer, RotateCcw, Search, Trash2, Upload, UserMinus, UserPlus, Users, XCircle } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { PARAMS_FILTRE, type Classeur, type FeuilleListe, type FeuilleRecap, type FeuilleRetraits } from "@/components/enrolement/classeur-bourse";
+import { type Classeur, type FeuilleListe, type FeuilleRecap } from "@/components/enrolement/classeur-bourse";
 import { categoriesDe, fcfa, moisFr, nf, peutGerer, useConfigEnrolement } from "@/components/enrolement/volontaires";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
@@ -105,7 +105,8 @@ const COLONNES: Record<string, string> = {
 };
 const TYPE_DEMANDE: Record<Demande["type"], { libelle: string; ton: "bleu" | "rouge" | "gris" | "jaune" | "vert" }> = {
   AJOUT: { libelle: "Ajout", ton: "bleu" },
-  SORTIE: { libelle: "Sortie", ton: "gris" },
+  // Une sortie au bottin est un retrait : motif « recruté à la Fonction publique »
+  SORTIE: { libelle: "Retrait", ton: "rouge" },
   RETRAIT: { libelle: "Retrait", ton: "rouge" },
   TRANSFERT: { libelle: "Changement de département", ton: "jaune" },
   REINTEGRATION: { libelle: "Réintégration", ton: "vert" },
@@ -119,11 +120,6 @@ const ETATS: Record<EtatDemande, { libelle: string; ton: "jaune" | "vert" | "rou
   FAITE: { libelle: "Faite", ton: "vert" },
   EN_COURS: { libelle: "En cours", ton: "jaune" },
 };
-const LISTES_IMPRIMABLES: { valeur: "ajoutes" | "sortis" | "payes"; libelle: string }[] = [
-  { valeur: "ajoutes", libelle: "Volontaires ajoutés" },
-  { valeur: "sortis", libelle: "Retraits" },
-  { valeur: "payes", libelle: "Payés aujourd’hui" },
-];
 /** Chiffre pas encore connu (chargement) : une barre qui bat, jamais un « 0 » trompeur. */
 const EnCalcul = () => <span className="inline-block h-7 w-20 animate-pulse rounded-lg bg-zinc-200 align-middle" aria-label="Chargement" />;
 const dateFr = (d: unknown) => (typeof d === "string" && d ? d.slice(0, 10).split("-").reverse().join("/") : "—");
@@ -134,14 +130,22 @@ const moisPrecedent = () => {
   return d.toISOString().slice(0, 7);
 };
 
+/** Où l'on est dans le volet : l'accueil, une page ouverte depuis une carte, ou un bottin (dans l'adresse). */
+type Vue = { vue: "PAYES" | "BOTTINS" | null; mois: string | null };
+const lireVue = (): Vue => {
+  const p = new URLSearchParams(window.location.search);
+  const v = p.get("vue");
+  return { vue: v === "payes" ? "PAYES" : v === "bottins" ? "BOTTINS" : null, mois: p.get("mois") };
+};
+
 /**
  * Pointage du bottin de la solde, un volet par liste (DG, 03/12/2026) : les volontaires d'un côté,
- * les communautaires de l'autre, chacun avec son import. Chaque opération (sortie, retrait,
- * changement de département, réintégration, ajout) prend effet tout de suite (04/12/2026) ; les
- * comptes du contrôle les revoient et peuvent en annuler une. Le compte qui pointe ne voit rien du
- * contrôle : il voit ce qu'il a fait, et peut défaire sa propre opération.
- * L'écran tient en trois parties : chercher un nom et agir, puis les bottins, les opérations et
- * les listes, chacun dans son onglet.
+ * les communautaires de l'autre, chacun avec son import. Chaque opération (retrait, changement de
+ * département, réintégration, ajout) prend effet tout de suite (04/12/2026) ; les comptes du
+ * contrôle les revoient et peuvent en annuler une. Le compte qui pointe ne voit rien du contrôle.
+ * L'écran (DGRHAS, 04/12/2026) : « Rechercher un nom » bien en vue, deux cartes qui ouvrent leur page
+ * (les payés : liste et RECAP ; les bottins importés), puis les opérations faites, chaque onglet
+ * avec son Excel et son PDF.
  */
 export function PointageBottin({ population }: { population: Population }) {
   const { profil } = useSession();
@@ -150,12 +154,9 @@ export function PointageBottin({ population }: { population: Population }) {
   const mois = useApi<MoisBottin[]>(V.base);
   const pointage = useApi<Pointage>(`${V.base}/pointage`);
   const demandes = useApi<ReponseDemandes>(`${V.base}/demandes`);
-  // Le bottin ouvert (son mois), comme on entre dans un état nominatif importé
-  const [ouvert, setOuvert] = useState<string | null>(null);
-  const [vue, setVue] = useState<"BOTTINS" | "OPERATIONS" | "LISTES">("BOTTINS");
+  // La page ouverte est dans l'adresse (?vue=… ou ?mois=…) : « Retour » du navigateur y revient
+  const [vue, setVue] = useState<Vue>({ vue: null, mois: null });
   const [importer, setImporter] = useState(false);
-  // « Retirer ce bottin » : fenêtre qui dit ce qui est effacé et ce qui ne l'est pas
-  const [retrait, setRetrait] = useState<MoisBottin | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   // Recalcul après un import ou une opération : les chiffres affichés ne sont plus à jour
@@ -163,11 +164,10 @@ export function PointageBottin({ population }: { population: Population }) {
   const [ajout, setAjout] = useState(false);
   // Retrait, changement de département, réintégration d'une personne du registre
   const [demande, setDemande] = useState<{ genre: GenreDemande; population: Population; personne?: Trouve } | null>(null);
-  // Après une opération, « Où en est un nom ? » se relit
+  // Après une opération, la recherche se relit
   const [version, setVersion] = useState(0);
-  // Le bottin ouvert est dans l'adresse (?mois=…) : « Retour » du navigateur ramène à la liste
   useEffect(() => {
-    const lire = () => setOuvert(new URLSearchParams(window.location.search).get("mois"));
+    const lire = () => setVue(lireVue());
     const minuterie = setTimeout(lire, 0);
     window.addEventListener("popstate", lire);
     return () => {
@@ -175,9 +175,11 @@ export function PointageBottin({ population }: { population: Population }) {
       window.removeEventListener("popstate", lire);
     };
   }, []);
-  const ouvrir = (m: string | null) => {
-    window.history.pushState(null, "", m ? `${window.location.pathname}?mois=${m}` : window.location.pathname);
-    setOuvert(m);
+  const aller = (v: Vue) => {
+    const q = v.mois ? `?mois=${v.mois}` : v.vue ? `?vue=${v.vue === "PAYES" ? "payes" : "bottins"}` : "";
+    window.history.pushState(null, "", `${window.location.pathname}${q}`);
+    setVue(v);
+    window.scrollTo({ top: 0 });
   };
   // Un compte vide (profil « Pointage du bottin ») ne voit que les rubriques qu'on lui a ouvertes
   const ouvertA = profil.compteVide ? accesDonne(profil) : peut.traiter(profil.role) || accesDonne(profil);
@@ -227,40 +229,91 @@ export function PointageBottin({ population }: { population: Population }) {
       )}
     </div>
   ) : undefined;
-  const recherche = <RechercheSituation agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} actions={ouvert ? undefined : boutons} />;
-  const fenetreDemande = demande && (
-    <DemandePersonne
-      genre={demande.genre}
-      population={demande.population}
-      personne={demande.personne}
-      fermer={() => setDemande(null)}
-      apres={(m) => {
-        setDemande(null);
-        setMessage(m);
-        void recalculer();
-      }}
-    />
+  const recherche = <RechercheNom agir={(genre, p, personne) => setDemande({ genre, population: p, personne })} peutAgir={gereVolet} version={version} actions={vue.mois ? undefined : boutons} />;
+  const fenetres = (
+    <>
+      {demande && (
+        <DemandePersonne
+          genre={demande.genre}
+          population={demande.population}
+          personne={demande.personne}
+          fermer={() => setDemande(null)}
+          apres={(m) => {
+            setDemande(null);
+            setMessage(m);
+            void recalculer();
+          }}
+        />
+      )}
+      {ajout && (
+        <AjoutVolontaire
+          fermer={() => setAjout(false)}
+          apres={(nom) => {
+            setAjout(false);
+            setMessage(`${nom} est ajouté au registre des volontaires.`);
+            void recalculer();
+          }}
+        />
+      )}
+      {importer && (
+        <ImportBottinModale
+          population={population}
+          fermer={() => setImporter(false)}
+          fait={(m) => {
+            setImporter(false);
+            void recalculer();
+            aller({ vue: null, mois: m });
+          }}
+        />
+      )}
+    </>
   );
   // Premier chargement ou recalcul après un import ou une opération : jamais de « 0 » trompeur
   const enCours = recalcul || (!pointage.donnees && !pointage.erreur);
   const aTraiter = (m: string) => resultats.filter((r) => r.ligne.mois === m);
+  const accueil = () => aller({ vue: null, mois: null });
 
-  if (ouvert)
+  if (vue.mois)
     return (
       <DetailBottin
         population={population}
-        mois={ouvert}
-        retour={() => ouvrir(null)}
-        resultats={aTraiter(ouvert)}
+        mois={vue.mois}
+        retour={() => aller({ vue: "BOTTINS", mois: null })}
+        resultats={aTraiter(vue.mois)}
         enCours={enCours}
         gerer={gerer}
         lectureSeule={lectureSeule}
         controle={controle}
         apres={recalculer}
         recherche={recherche}
-        fenetre={fenetreDemande}
+        fenetre={fenetres}
       />
     );
+
+  if (vue.vue === "BOTTINS")
+    return (
+      <>
+        <PageBottins
+          population={population}
+          mois={mois.donnees}
+          erreurMois={mois.erreur}
+          aTraiter={aTraiter}
+          enCours={enCours}
+          controle={controle}
+          lectureSeule={lectureSeule}
+          retour={accueil}
+          ouvrir={(m) => aller({ vue: null, mois: m })}
+          importer={() => setImporter(true)}
+          retire={(m) => {
+            setMessage(m);
+            void recalculer();
+          }}
+        />
+        {fenetres}
+      </>
+    );
+
+  if (vue.vue === "PAYES") return <PagePayes population={population} nombre={enCours ? null : enPoste} retour={accueil} />;
 
   return (
     <div className="space-y-5">
@@ -294,115 +347,141 @@ export function PointageBottin({ population }: { population: Population }) {
         </Alerte>
       )}
 
+      {recherche}
+
       <div className={cx("grid gap-4", controle ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
         <Chiffre
           icone={<V.icone />}
           ton={population === "COMMUNAUTAIRE" ? "jaune" : undefined}
           libelle={`${V.pluriel} encore payés par la bourse`}
           valeur={enCours ? <EnCalcul /> : nf.format(enPoste)}
-          detail={enCours ? "Recherche dans le bottin…" : `${nf.format(resultats.length)} retrouvé(s) dans le bottin, à traiter`}
+          detail={enCours ? "Recherche dans le bottin…" : "Cliquez : la liste et le RECAP, en Excel ou en PDF"}
+          onClick={() => aller({ vue: "PAYES", mois: null })}
         />
-        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Bottins importés" valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)} detail={`${nf.format(pointage.donnees?.lignes ?? 0)} personne(s) lue(s) en tout`} />
+        <Chiffre
+          icone={<FileSearch />}
+          ton="bleu"
+          libelle="Bottins importés"
+          valeur={!mois.donnees ? <EnCalcul /> : nf.format(mois.donnees.length)}
+          detail={enCours ? "Recherche dans le bottin…" : resultats.length ? `${nf.format(resultats.length)} personne(s) retrouvée(s), à traiter` : "Cliquez pour les voir et y entrer"}
+          onClick={() => aller({ vue: "BOTTINS", mois: null })}
+        />
         {controle && <Chiffre icone={<BadgeCheck />} ton="jaune" libelle="Opérations à revoir" valeur={!demandes.donnees ? <EnCalcul /> : nf.format(aRevoir)} detail="Déjà faites : à confirmer ou à annuler" />}
       </div>
 
-      {recherche}
+      <Operations population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} />
 
-      <Segments
-        valeur={vue}
-        changer={setVue}
-        options={[
-          { valeur: "BOTTINS", libelle: `Bottins importés${mois.donnees ? ` (${mois.donnees.length})` : ""}` },
-          { valeur: "OPERATIONS", libelle: controle ? `Opérations (${nf.format(aRevoir)} à revoir)` : "Opérations faites" },
-          { valeur: "LISTES", libelle: "Listes à imprimer" },
-        ]}
+      {fenetres}
+    </div>
+  );
+}
+
+/** Les bottins importés (ouverte depuis la carte) : un par mois de premier salaire, un clic pour y entrer. */
+function PageBottins({
+  population,
+  mois,
+  erreurMois,
+  aTraiter,
+  enCours,
+  controle,
+  lectureSeule,
+  retour,
+  ouvrir,
+  importer,
+  retire,
+}: {
+  population: Population;
+  mois: MoisBottin[] | null | undefined;
+  erreurMois: string | null | undefined;
+  aTraiter: (m: string) => Resultat[];
+  enCours: boolean;
+  controle: boolean;
+  lectureSeule: boolean;
+  retour: () => void;
+  ouvrir: (m: string) => void;
+  importer: () => void;
+  retire: (message: string) => void;
+}) {
+  const { profil } = useSession();
+  const V = VOLETS[population];
+  const autre = VOLETS[population === "VOLONTAIRE" ? "COMMUNAUTAIRE" : "VOLONTAIRE"];
+  // « Retirer ce bottin » : fenêtre qui dit ce qui est effacé et ce qui ne l'est pas
+  const [retrait, setRetrait] = useState<MoisBottin | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  return (
+    <div className="space-y-5">
+      <div>
+        <button type="button" onClick={retour} className="text-[13px] font-medium text-marque-700 hover:underline">
+          ← Pointage du bottin
+        </button>
+      </div>
+      <EnTete
+        titre={`Bottins importés : ${V.pluriel.toLowerCase()}`}
+        sousTitre="Un bottin par mois de premier salaire. Cliquez sur un bottin pour y entrer."
+        actions={
+          !lectureSeule && (
+            <Bouton variante="principal" onClick={importer}>
+              <Upload /> Importer un bottin
+            </Bouton>
+          )
+        }
       />
-
-      {vue === "BOTTINS" && (
-        <Carte>
-          <p className="mb-4 text-[12px] text-zinc-500">Un bottin par mois de premier salaire. Cliquez sur un bottin pour y entrer.</p>
-          {mois.erreur && !mois.donnees && <Alerte>{mois.erreur}</Alerte>}
-          {!mois.donnees ? (
-            <Chargement texte="Chargement des bottins…" />
-          ) : !mois.donnees.length ? (
-            <Vide>{lectureSeule ? "Aucun bottin importé dans ce volet." : "Aucun bottin importé. Cliquez sur « Importer un bottin » et déposez le fichier de la Solde."}</Vide>
-          ) : (
-            <Tableau>
-              <thead>
-                <tr>
-                  <th>Premier salaire</th>
-                  <th>Fichier(s)</th>
-                  <th className="text-right">Personnes</th>
-                  <th>Où on en est</th>
-                  <th>Importé</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {mois.donnees.map((m) => {
-                  const n = aTraiter(m.mois).length;
-                  return (
-                    <tr key={m.mois} className="cursor-pointer hover:bg-marque-50/50" onClick={() => ouvrir(m.mois)}>
-                      <td className="font-medium whitespace-nowrap text-marque-700">{moisFr(m.mois)}</td>
-                      <td className="max-w-64 truncate text-[12px] text-zinc-500" title={m.sources.join(", ")}>
-                        {m.sources.join(", ")}
-                      </td>
-                      <td className="text-right tabular-nums">{nf.format(m.n)}</td>
-                      <td>
-                        <div className="flex flex-wrap gap-1">
-                          {enCours ? <Badge>calcul…</Badge> : n > 0 && <Badge ton="bleu">{n} à traiter</Badge>}
-                          {!!m.validees && <Badge ton="vert">{m.validees} sorti(s)</Badge>}
-                          {controle && !!m.enAttente && <Badge ton="jaune">{m.enAttente} à revoir</Badge>}
-                          {controle && !!m.refusees && <Badge ton="rouge">{m.refusees} annulée(s)</Badge>}
-                          {!enCours && !n && !m.validees && <span className="text-[12px] text-zinc-400">rien à traiter</span>}
-                        </div>
-                      </td>
-                      <td className="text-[12px] whitespace-nowrap text-zinc-500">
-                        {jour(m.le)}
-                        {m.par ? ` · ${m.par}` : ""}
-                      </td>
-                      <td className="text-right" onClick={(e) => e.stopPropagation()}>
-                        {!lectureSeule && peutGerer(profil.role) && (
-                          <Bouton variante="discret" onClick={() => setRetrait(m)} title="Retirer ce bottin (importé par erreur)">
-                            <Trash2 />
-                          </Bouton>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </Tableau>
-          )}
-        </Carte>
-      )}
-
-      {vue === "OPERATIONS" && <Operations population={population} lectureSeule={lectureSeule} donnees={demandes.donnees} erreur={demandes.erreur} apres={recalculer} message={setMessage} />}
-
-      {vue === "LISTES" && <Listes population={population} controle={controle} />}
-
-      {importer && (
-        <ImportBottinModale
-          population={population}
-          fermer={() => setImporter(false)}
-          fait={(m) => {
-            setImporter(false);
-            void recalculer();
-            ouvrir(m);
-          }}
-        />
-      )}
-      {fenetreDemande}
-      {ajout && (
-        <AjoutVolontaire
-          fermer={() => setAjout(false)}
-          apres={(nom) => {
-            setAjout(false);
-            setMessage(`${nom} est ajouté au registre des volontaires.`);
-            void recalculer();
-          }}
-        />
-      )}
+      {erreur && <Alerte>{erreur}</Alerte>}
+      <Carte>
+        {erreurMois && !mois && <Alerte>{erreurMois}</Alerte>}
+        {!mois ? (
+          <Chargement texte="Chargement des bottins…" />
+        ) : !mois.length ? (
+          <Vide>{lectureSeule ? "Aucun bottin importé dans ce volet." : "Aucun bottin importé. Cliquez sur « Importer un bottin » et déposez le fichier de la Solde."}</Vide>
+        ) : (
+          <Tableau>
+            <thead>
+              <tr>
+                <th>Premier salaire</th>
+                <th>Fichier(s)</th>
+                <th className="text-right">Personnes</th>
+                <th>Où on en est</th>
+                <th>Importé</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {mois.map((m) => {
+                const n = aTraiter(m.mois).length;
+                return (
+                  <tr key={m.mois} className="cursor-pointer hover:bg-marque-50/50" onClick={() => ouvrir(m.mois)}>
+                    <td className="font-medium whitespace-nowrap text-marque-700">{moisFr(m.mois)}</td>
+                    <td className="max-w-64 truncate text-[12px] text-zinc-500" title={m.sources.join(", ")}>
+                      {m.sources.join(", ")}
+                    </td>
+                    <td className="text-right tabular-nums">{nf.format(m.n)}</td>
+                    <td>
+                      <div className="flex flex-wrap gap-1">
+                        {enCours ? <Badge>calcul…</Badge> : n > 0 && <Badge ton="bleu">{n} à traiter</Badge>}
+                        {!!m.validees && <Badge ton="vert">{m.validees} sorti(s)</Badge>}
+                        {controle && !!m.enAttente && <Badge ton="jaune">{m.enAttente} à revoir</Badge>}
+                        {controle && !!m.refusees && <Badge ton="rouge">{m.refusees} annulée(s)</Badge>}
+                        {!enCours && !n && !m.validees && <span className="text-[12px] text-zinc-400">rien à traiter</span>}
+                      </div>
+                    </td>
+                    <td className="text-[12px] whitespace-nowrap text-zinc-500">
+                      {jour(m.le)}
+                      {m.par ? ` · ${m.par}` : ""}
+                    </td>
+                    <td className="text-right" onClick={(e) => e.stopPropagation()}>
+                      {!lectureSeule && peutGerer(profil.role) && (
+                        <Bouton variante="discret" onClick={() => setRetrait(m)} title="Retirer ce bottin (importé par erreur)">
+                          <Trash2 />
+                        </Bouton>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </Tableau>
+        )}
+      </Carte>
 
       <Modale titre={retrait ? `Retirer le bottin de ${moisFr(retrait.mois)} ?` : ""} ouverte={!!retrait} fermer={() => setRetrait(null)}>
         {retrait && (
@@ -432,18 +511,125 @@ export function PointageBottin({ population }: { population: Population }) {
               if (!retrait) return;
               try {
                 await api.delete(population === "COMMUNAUTAIRE" ? `${V.base}/mois/${retrait.mois}` : `${V.base}/${retrait.mois}`);
-                setMessage(`Bottin de ${moisFr(retrait.mois)} retiré de ce volet.`);
+                retire(`Bottin de ${moisFr(retrait.mois)} retiré de ce volet.`);
               } catch (e) {
                 setErreur((e as Error).message);
               }
               setRetrait(null);
-              void recalculer();
             }}
           >
             <Trash2 /> Retirer ce bottin
           </Bouton>
         </div>
       </Modale>
+    </div>
+  );
+}
+
+/**
+ * Les personnes encore payées par la bourse (ouverte depuis la carte) : la liste et le RECAP, chacun
+ * dans son onglet ; filtres département, cycle, nom ; Excel et PDF au modèle de la bourse.
+ */
+function PagePayes({ population, nombre, retour }: { population: Population; nombre: number | null; retour: () => void }) {
+  const V = VOLETS[population];
+  const { refs } = useSession();
+  const config = useConfigEnrolement();
+  const [onglet, setOnglet] = useState<"LISTE" | "RECAP">("LISTE");
+  const [filtre, setFiltre] = useState({ departement: "", cycle: "", q: "" });
+  // Le nom tapé part au serveur après une courte pause
+  const [nom, setNom] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setFiltre((f) => (f.q === nom.trim() ? f : { ...f, q: nom.trim() })), 400);
+    return () => clearTimeout(t);
+  }, [nom]);
+  const r = useApi<Classeur>(`${V.base}/listes/payes${qs({ format: "modele", apercu: 1, ...filtre })}`);
+  const recap = r.donnees?.feuilles.find((f): f is FeuilleRecap => f.type === "RECAP");
+  const liste = r.donnees?.feuilles.find((f): f is FeuilleListe => f.type === "LISTE");
+  const personnes = liste?.blocs.reduce((s, b) => s + b.lignes.length, 0) ?? 0;
+  const total = recap ? recap.departements.flatMap((d) => d.cycles).reduce((s, c) => s + c.effectif * c.montant, 0) : 0;
+  const filtres = Object.values(filtre).filter(Boolean).length;
+  return (
+    <div className="space-y-5">
+      <div>
+        <button type="button" onClick={retour} className="text-[13px] font-medium text-marque-700 hover:underline">
+          ← Pointage du bottin
+        </button>
+      </div>
+      <EnTete
+        titre={`${V.pluriel} encore payés par la bourse`}
+        sousTitre={recap ? `${recap.periode.trim()} : la période est celle du dernier bottin importé.` : "La période est celle du dernier bottin importé."}
+        actions={<Impressions liste="payes" population={population} params={filtre} nomFichier={r.donnees?.nomFichier} vide={!personnes} />}
+      />
+      <div className="grid gap-4 sm:grid-cols-3">
+        <Chiffre icone={<V.icone />} ton={population === "COMMUNAUTAIRE" ? "jaune" : undefined} libelle="Personnes payées" valeur={nombre === null || !r.donnees ? <EnCalcul /> : nf.format(filtres ? personnes : nombre)} detail={filtres ? "dans ce qui est filtré" : "au registre, en bourse"} />
+        <Chiffre icone={<FileSearch />} ton="bleu" libelle="Montant du mois" valeur={!r.donnees ? <EnCalcul /> : fcfa(total)} detail="selon le RECAP" />
+        <Chiffre icone={<Users />} ton="gris" libelle="Départements" valeur={!r.donnees ? <EnCalcul /> : nf.format(recap?.departements.filter((d) => d.cycles.some((c) => c.effectif)).length ?? 0)} detail="avec au moins une personne" />
+      </div>
+      <Carte>
+        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
+          <Segments
+            valeur={onglet}
+            changer={setOnglet}
+            options={[
+              { valeur: "LISTE", libelle: `La liste${r.donnees ? ` (${nf.format(personnes)})` : ""}` },
+              { valeur: "RECAP", libelle: "Le RECAP" },
+            ]}
+          />
+          <div className="grid w-full gap-3 sm:w-auto sm:grid-cols-3">
+            <Champ libelle="Département">
+              <Liste value={filtre.departement} onChange={(e) => setFiltre({ ...filtre, departement: e.target.value })} vide="Tous" options={refs.departements.map((d) => ({ valeur: String(d.id), libelle: d.nom }))} />
+            </Champ>
+            <Champ libelle="Cycle">
+              <Liste value={filtre.cycle} onChange={(e) => setFiltre({ ...filtre, cycle: e.target.value })} vide="Tous" options={categoriesDe(config.donnees?.configuration, population).map((c) => ({ valeur: c.code, libelle: c.libelle }))} />
+            </Champ>
+            <Champ libelle="Nom">
+              <Saisie value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Nom ou prénom" />
+            </Champ>
+          </div>
+        </div>
+        {r.erreur && !r.donnees ? (
+          <Alerte>{r.erreur}</Alerte>
+        ) : !r.donnees ? (
+          <Chargement texte="Préparation de la liste…" />
+        ) : onglet === "RECAP" ? (
+          recap ? <RecapEcran recap={recap} personnes={personnes} /> : <Vide>Pas de RECAP.</Vide>
+        ) : liste ? (
+          <ListeEcran feuille={liste} />
+        ) : (
+          <Vide>Personne dans cette liste.</Vide>
+        )}
+      </Carte>
+    </div>
+  );
+}
+
+/** Les boutons Excel et PDF d'une liste au modèle de la bourse (mêmes filtres qu'à l'écran). */
+function Impressions({ liste, population, params, nomFichier, vide }: { liste: string; population: Population; params: Record<string, string | undefined>; nomFichier?: string; vide?: boolean }) {
+  const V = VOLETS[population];
+  const [occupe, setOccupe] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const chemin = liste.startsWith("mois/") ? liste : `listes/${liste}`;
+  async function excel() {
+    setErreur(null);
+    setOccupe(true);
+    try {
+      await api.telecharger(`${V.base}/${chemin}${qs({ format: "xlsx", ...params })}`, `${nomFichier ?? "Liste"}.xlsx`);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setOccupe(false);
+    }
+  }
+  const pdf = liste.startsWith("mois/") ? qs({ population, mois: liste.slice(5), ...params }) : qs({ liste, population, ...params });
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {erreur && <span className="text-[12px] text-red-700">{erreur}</span>}
+      <Bouton disabled={vide || occupe} onClick={excel}>
+        {occupe ? <Loader2 className="animate-spin" /> : <Download />} Excel
+      </Bouton>
+      <Bouton disabled={vide} onClick={() => window.open(`/impression/bottin-listes${pdf}`, "_blank")}>
+        <Printer /> PDF
+      </Bouton>
     </div>
   );
 }
@@ -567,13 +753,16 @@ interface DetailMois {
     note: string | null;
   }[];
 }
-type OngletBottin = "A_TRAITER" | "A_REVOIR" | "SORTIS" | "ANNULEES" | "TOUT" | "LISTES" | "NOM";
+type OngletBottin = "A_TRAITER" | "A_REVOIR" | "SORTIS" | "ANNULEES" | "TOUT";
 /** Sortie qui a pris effet (ou ancienne demande pas encore appliquée). */
 const SORTIE_FAITE: EtatDemande[] = ["FAITE", "EN_COURS", "APPLIQUEE", "VALIDEE", "A_CONTROLER"];
 const ANNULEE: EtatDemande[] = ["ANNULEE", "REJETEE"];
 const A_REVOIR: EtatDemande[] = ["APPLIQUEE", "A_CONTROLER"];
 
-/** Un bottin ouvert : les personnes retrouvées à traiter, celles déjà sorties, tout le fichier, ses listes. */
+/**
+ * Un bottin ouvert (DGRHAS, 04/12/2026) : « Rechercher un nom » en haut, puis trois onglets : à traiter,
+ * sortis (avec leur Excel et leur PDF), tout le fichier. Le contrôle a en plus « À revoir » et « Annulées ».
+ */
 function DetailBottin({
   population,
   mois,
@@ -597,7 +786,7 @@ function DetailBottin({
   /** Compte du contrôle : revoit les sorties faites. */
   controle: boolean;
   apres: () => Promise<void>;
-  /** « Où en est un nom ? » et sa fenêtre d'opération (gérées par la page). */
+  /** « Rechercher un nom » et les fenêtres d'opération (gérées par la page). */
   recherche: ReactNode;
   fenetre: ReactNode;
 }) {
@@ -657,8 +846,6 @@ function DetailBottin({
     { valeur: "SORTIS", libelle: `Sortis (${dans(SORTIE_FAITE)})` },
     ...(controle ? [{ valeur: "ANNULEES" as const, libelle: `Annulées (${dans(ANNULEE)})` }] : []),
     { valeur: "TOUT", libelle: `Tout le fichier (${nf.format(lignes.length)})` },
-    { valeur: "LISTES", libelle: "Listes de ce bottin" },
-    { valeur: "NOM", libelle: "Où en est un nom ?" },
   ];
   return (
     <div className="space-y-5">
@@ -686,6 +873,7 @@ function DetailBottin({
         </div>
       )}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
+      {recherche}
       <Segments
         valeur={onglet}
         changer={(v) => {
@@ -696,15 +884,14 @@ function DetailBottin({
       />
       {onglet === "A_TRAITER" ? (
         <Retrouves population={population} resultats={resultats} enCours={enCours} gerer={gerer} lectureSeule={lectureSeule} apres={recharger} message={setMessage} />
-      ) : onglet === "LISTES" ? (
-        /* Ce bottin au modèle de la bourse : payés (période de ce bottin, RETRAITS, RECAP), retraits, ajoutés */
-        <Listes population={population} mois={mois} controle={controle} />
-      ) : onglet === "NOM" ? (
-        recherche
       ) : (
         <Carte>
-          <div className="mb-3 max-w-sm">
-            <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Chercher un nom (une faute ne gêne pas) ou un matricule" aria-label="Chercher" />
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-64 max-w-md flex-1">
+              <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Filtrer cette liste : un nom ou un matricule" aria-label="Filtrer cette liste" />
+            </div>
+            {/* Les sortis de ce bottin, au modèle de la bourse (feuille RETRAITS) */}
+            {onglet === "SORTIS" && <Impressions liste={`mois/${mois}`} population={population} params={{ sorties: "1", q: cherche.trim() || undefined }} nomFichier={`Bottin ${moisFr(mois)} - sortis`} vide={!visibles.length} />}
           </div>
           {d.erreur && !d.donnees ? (
             <Alerte>{d.erreur}</Alerte>
@@ -1048,9 +1235,10 @@ function Retrouves({
 }
 
 /**
- * Les opérations du volet, les plus récentes d'abord. Le compte qui pointe voit ce qui a été fait
- * (par type) et peut défaire sa propre opération. Le compte du contrôle les revoit : confirmer, ou
- * annuler (la personne redevient comme avant).
+ * Les opérations du volet, les plus récentes d'abord, un onglet par type (DGRHAS, 04/12/2026 : les
+ * sorties au bottin sont des retraits, motif « recruté à la Fonction publique » ; chaque onglet
+ * s'imprime en Excel et en PDF). Le compte qui pointe peut défaire sa propre opération. Le compte
+ * du contrôle les revoit : confirmer, ou annuler (la personne redevient comme avant).
  */
 function Operations({
   population,
@@ -1069,9 +1257,10 @@ function Operations({
 }) {
   const V = VOLETS[population];
   const controle = !!donnees?.peutValider && !lectureSeule;
-  // Contrôle : par état de revue ; compte qui pointe : par type d'opération
-  const [choix, setChoix] = useState<string | null>(null);
-  const filtre = choix ?? (controle ? "A_REVOIR" : "TOUT");
+  // Par type d'opération ; le contrôle choisit aussi l'état de revue
+  const [type, setType] = useState<"TOUT" | "RETRAIT" | "TRANSFERT" | "REINTEGRATION" | "AJOUT">("TOUT");
+  const [choixEtat, setChoixEtat] = useState<"A_REVOIR" | "VALIDEE" | "ANNULEES" | "TOUT" | null>(null);
+  const etat = controle ? (choixEtat ?? "A_REVOIR") : "TOUT";
   const [cherche, setCherche] = useState("");
   const [coches, setCoches] = useState<Set<number>>(new Set());
   const [annulation, setAnnulation] = useState(false);
@@ -1080,36 +1269,32 @@ function Operations({
   const [probleme, setProbleme] = useState<string | null>(null);
   const [confirmation, demander] = useConfirmation();
   const toutes = donnees?.demandes ?? [];
-  const GROUPES: Record<string, (d: Demande) => boolean> = {
+  const DE_TYPE: Record<typeof type, (d: Demande) => boolean> = {
     TOUT: () => true,
-    A_REVOIR: (d) => A_REVOIR.includes(d.etat),
-    VALIDEE: (d) => d.etat === "VALIDEE",
-    ANNULEES: (d) => ANNULEE.includes(d.etat),
-    SORTIE: (d) => d.type === "SORTIE",
-    RETRAIT: (d) => d.type === "RETRAIT",
+    // Une sortie au bottin est un retrait (motif : recruté à la Fonction publique)
+    RETRAIT: (d) => d.type === "RETRAIT" || d.type === "SORTIE",
     TRANSFERT: (d) => d.type === "TRANSFERT",
     REINTEGRATION: (d) => d.type === "REINTEGRATION",
     AJOUT: (d) => d.type === "AJOUT",
   };
-  const options = controle
-    ? [
-        { valeur: "A_REVOIR", libelle: "À revoir" },
-        { valeur: "VALIDEE", libelle: "Confirmées" },
-        { valeur: "ANNULEES", libelle: "Annulées" },
-        { valeur: "TOUT", libelle: "Toutes" },
-      ]
-    : [
-        { valeur: "TOUT", libelle: "Toutes" },
-        { valeur: "SORTIE", libelle: "Sorties" },
-        { valeur: "RETRAIT", libelle: "Retraits" },
-        { valeur: "TRANSFERT", libelle: "Changements de département" },
-        { valeur: "REINTEGRATION", libelle: "Réintégrations" },
-        ...(population === "VOLONTAIRE" ? [{ valeur: "AJOUT", libelle: "Ajouts" }] : []),
-      ];
+  const D_ETAT: Record<string, (d: Demande) => boolean> = {
+    TOUT: () => true,
+    A_REVOIR: (d) => A_REVOIR.includes(d.etat),
+    VALIDEE: (d) => d.etat === "VALIDEE",
+    ANNULEES: (d) => ANNULEE.includes(d.etat),
+  };
+  const types: { valeur: typeof type; libelle: string; liste: string }[] = [
+    { valeur: "TOUT", libelle: "Toutes", liste: "operations" },
+    { valeur: "RETRAIT", libelle: "Retraits", liste: "sortis" },
+    { valeur: "TRANSFERT", libelle: "Changements de département", liste: "transferts" },
+    { valeur: "REINTEGRATION", libelle: "Réintégrations", liste: "reintegrations" },
+    ...(population === "VOLONTAIRE" ? [{ valeur: "AJOUT" as const, libelle: "Ajouts", liste: "ajoutes" }] : []),
+  ];
   const requete = useMemo(() => (cherche.trim() ? preparer(cherche) : null), [cherche]);
-  const visibles = toutes.filter((d) => GROUPES[filtre]?.(d) && (!requete?.sons.length || noter(requete, preparer(d.nomComplet)) >= 0.6));
+  const dansEtat = toutes.filter((d) => D_ETAT[etat](d));
+  const visibles = dansEtat.filter((d) => DE_TYPE[type](d) && (!requete?.sons.length || noter(requete, preparer(d.nomComplet)) >= 0.6));
   const AFFICHEES = 200;
-  const cocher = controle && filtre === "A_REVOIR";
+  const cocher = controle && etat === "A_REVOIR";
 
   async function decider(decision: "VALIDER" | "REFUSER", note = "") {
     setProbleme(null);
@@ -1142,24 +1327,44 @@ function Operations({
   }
 
   return (
-    <Carte>
+    <Carte
+      titre="Opérations faites"
+      actions={<Impressions liste={types.find((t) => t.valeur === type)?.liste ?? "operations"} population={population} params={{ q: cherche.trim() || undefined }} nomFichier={`${types.find((t) => t.valeur === type)?.libelle ?? "Opérations"} - ${V.pluriel.toLowerCase()}`} />}
+    >
+      {controle && (
+        <div className="mb-3">
+          <Segments
+            valeur={etat}
+            changer={(v) => {
+              setChoixEtat(v);
+              setCoches(new Set());
+            }}
+            options={[
+              { valeur: "A_REVOIR" as const, libelle: "À revoir" },
+              { valeur: "VALIDEE" as const, libelle: "Confirmées" },
+              { valeur: "ANNULEES" as const, libelle: "Annulées" },
+              { valeur: "TOUT" as const, libelle: "Toutes" },
+            ].map((o) => ({ ...o, libelle: `${o.libelle} (${toutes.filter((d) => D_ETAT[o.valeur](d)).length})` }))}
+          />
+        </div>
+      )}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
         <Segments
-          valeur={filtre}
+          valeur={type}
           changer={(v) => {
-            setChoix(v);
+            setType(v);
             setCoches(new Set());
           }}
-          options={options.map((o) => ({ ...o, libelle: `${o.libelle} (${toutes.filter((d) => GROUPES[o.valeur](d)).length})` }))}
+          options={types.map((t) => ({ valeur: t.valeur, libelle: `${t.libelle} (${dansEtat.filter((d) => DE_TYPE[t.valeur](d)).length})` }))}
         />
         <div className="w-full max-w-xs">
-          <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Chercher un nom" aria-label="Chercher un nom" />
+          <Saisie value={cherche} onChange={(e) => setCherche(e.target.value)} placeholder="Filtrer par nom" aria-label="Filtrer par nom" />
         </div>
       </div>
       <p className="mb-3 text-[12px] text-zinc-500">
         {controle
           ? "Ces opérations ont déjà pris effet. Confirmez-les, ou annulez-les : la personne redevient comme avant (registre, bourse, fiche du personnel). Vous ne revoyez pas vos propres opérations."
-          : "Tout ce qui a été fait dans ce volet, le plus récent d’abord. « Défaire » remet la personne comme avant."}
+          : "Le plus récent d’abord. « Défaire » remet la personne comme avant. Excel et PDF : la liste de l’onglet ouvert."}
       </p>
       {probleme && (
         <div className="mb-3">
@@ -1171,7 +1376,7 @@ function Operations({
       ) : !donnees ? (
         <Chargement texte="Chargement des opérations…" />
       ) : !visibles.length ? (
-        <Vide>{filtre === "A_REVOIR" ? "Rien à revoir." : "Aucune opération ici."}</Vide>
+        <Vide>{etat === "A_REVOIR" && controle ? "Rien à revoir." : "Aucune opération ici."}</Vide>
       ) : (
         <>
           {visibles.length > AFFICHEES && <p className="mb-2 text-[12px] text-zinc-500">Les {AFFICHEES} plus récentes sur {nf.format(visibles.length)} : cherchez un nom pour trouver les autres.</p>}
@@ -1251,7 +1456,7 @@ function Operations({
                         </>
                       ) : d.type === "SORTIE" ? (
                         <>
-                          Au bottin : <strong>{String(x.nomBottin ?? "")}</strong>
+                          Motif : <strong>recruté à la Fonction publique</strong> · au bottin : <strong>{String(x.nomBottin ?? "")}</strong>
                           {x.matricule ? `, matricule ${x.matricule}` : ", sans matricule"}
                           <div className="text-[11px] text-zinc-500">
                             Premier salaire {moisFr(String(x.mois ?? ""))} · devient {d.statut === "CONTRACTUEL" ? "contractuel" : "fonctionnaire"}
@@ -1326,174 +1531,26 @@ function Operations({
   );
 }
 
-/**
- * Ajoutés, retraits, payés aujourd'hui : à l'écran (avec le RECAP), en Excel et en PDF au modèle de
- * la bourse. Filtres : département, cycle, motif, état, nom ; l'Excel et le PDF sortent ce qui est filtré.
- */
-function Listes({ population, mois, controle }: { population: Population; mois?: string; controle: boolean }) {
-  const V = VOLETS[population];
-  const { refs } = useSession();
-  const config = useConfigEnrolement();
-  const choix = LISTES_IMPRIMABLES.filter((l) => population === "VOLONTAIRE" || l.valeur !== "ajoutes");
-  const [liste, setListe] = useState<(typeof LISTES_IMPRIMABLES)[number]["valeur"] | null>(null);
-  const vide: Record<(typeof PARAMS_FILTRE)[number], string> = { departement: "", cycle: "", motif: "", etat: "", q: "" };
-  const [filtre, setFiltre] = useState(vide);
-  // Le nom tapé part au serveur après une courte pause
-  const [nom, setNom] = useState("");
-  useEffect(() => {
-    const t = setTimeout(() => setFiltre((f) => (f.q === nom.trim() ? f : { ...f, q: nom.trim() })), 400);
-    return () => clearTimeout(t);
-  }, [nom]);
-  // Le motif ne sert qu'aux retraits, l'état qu'aux opérations (retraits, ajoutés) et au contrôle
-  const params = {
-    mois,
-    departement: filtre.departement,
-    cycle: filtre.cycle,
-    motif: liste === "sortis" ? filtre.motif : "",
-    etat: liste === "payes" || !controle ? "" : filtre.etat,
-    q: filtre.q,
-  };
-  const r = useApi<Classeur>(liste ? `${V.base}/listes/${liste}${qs({ format: "modele", apercu: 1, ...params })}` : null);
-  const [erreur, setErreur] = useState<string | null>(null);
-  const [telechargement, setTelechargement] = useState(false);
-  const filtres = Object.entries(params).filter(([k, v]) => k !== "mois" && v).length;
-  const changer = (k: keyof typeof vide, v: string) => setFiltre({ ...filtre, [k]: v });
-  const motifs = (config.donnees?.configuration.motifsSortie ?? []).filter((m) => m.actif);
-  const personnes = (r.donnees?.feuilles ?? []).reduce((s, f) => s + (f.type === "RETRAITS" ? f.lignes.length : f.type === "LISTE" ? f.blocs.reduce((t, b) => t + b.lignes.length, 0) : 0), 0);
-
-  async function excel() {
-    setErreur(null);
-    setTelechargement(true);
-    try {
-      await api.telecharger(`${V.base}/listes/${liste}${qs({ format: "xlsx", ...params })}`, `${r.donnees?.nomFichier ?? "Liste"}.xlsx`);
-    } catch (e) {
-      setErreur((e as Error).message);
-    } finally {
-      setTelechargement(false);
-    }
-  }
-
-  return (
-    <Carte titre={mois ? `Listes de ce bottin (${moisFr(mois)})` : "Listes à imprimer"}>
-      <p className="-mt-2 mb-4 text-[12px] text-zinc-500">
-        {mois
-          ? `Période ${moisFr(mois)} : les payés (avec les retraits de ce bottin et le RECAP), les retraits et les ajouts faits pendant ce bottin. Filtrez : l’écran, l’Excel et le PDF montrent la même chose.`
-          : "Période : le dernier bottin importé. Choisissez une liste, filtrez-la : l’écran, l’Excel et le PDF montrent la même chose."}
-      </p>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segments
-          valeur={liste ?? ("" as never)}
-          changer={(v) => setListe(v)}
-          options={choix.map((l) => ({ valeur: l.valeur, libelle: l.valeur === "payes" ? `${V.pluriel} payés aujourd’hui` : l.valeur === "sortis" ? (mois ? "Retraits de ce bottin" : `Retraits des ${V.pluriel.toLowerCase()}`) : mois ? "Ajoutés pendant ce bottin" : l.libelle }))}
-        />
-        {liste && r.donnees && (
-          <div className="flex flex-wrap gap-2">
-            <Bouton disabled={!personnes || telechargement} onClick={excel}>
-              {telechargement ? <Loader2 className="animate-spin" /> : <Download />} Excel
-            </Bouton>
-            <Bouton variante="principal" disabled={!personnes} onClick={() => window.open(`/impression/bottin-listes${qs({ liste, population, ...params })}`, "_blank")}>
-              <Printer /> PDF / Imprimer
-            </Bouton>
-          </div>
-        )}
-      </div>
-      {liste && (
-        <div className="mb-4 grid gap-3 rounded-xl bg-zinc-50 p-3 ring-1 ring-zinc-200 sm:grid-cols-2 lg:grid-cols-5">
-          <Champ libelle="Département">
-            <Liste value={filtre.departement} onChange={(e) => changer("departement", e.target.value)} vide="Tous" options={refs.departements.map((d) => ({ valeur: String(d.id), libelle: d.nom }))} />
-          </Champ>
-          <Champ libelle="Cycle">
-            <Liste
-              value={filtre.cycle}
-              onChange={(e) => changer("cycle", e.target.value)}
-              vide="Tous"
-              options={categoriesDe(config.donnees?.configuration, population).map((c) => ({ valeur: c.code, libelle: c.libelle }))}
-            />
-          </Champ>
-          {liste === "sortis" && (
-            <Champ libelle="Motif">
-              <Liste value={filtre.motif} onChange={(e) => changer("motif", e.target.value)} vide="Tous" options={motifs.map((m) => ({ valeur: m.code, libelle: m.libelle }))} />
-            </Champ>
-          )}
-          {liste !== "payes" && controle && (
-            <Champ libelle="État">
-              <Liste
-                value={filtre.etat}
-                onChange={(e) => changer("etat", e.target.value)}
-                vide="Tous"
-                options={[
-                  { valeur: "VALIDEE", libelle: "Faits" },
-                  { valeur: "A_CONTROLER", libelle: "Pas encore appliqués" },
-                  { valeur: "REJETEE", libelle: "Annulés ou refusés" },
-                ]}
-              />
-            </Champ>
-          )}
-          <Champ libelle="Nom">
-            <Saisie value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Nom ou prénom" />
-          </Champ>
-          {filtres > 0 && (
-            <div className="flex items-end sm:col-span-2 lg:col-span-5">
-              <Bouton
-                variante="discret"
-                onClick={() => {
-                  setFiltre(vide);
-                  setNom("");
-                }}
-              >
-                <XCircle /> Retirer les filtres ({filtres})
-              </Bouton>
-            </div>
-          )}
-        </div>
-      )}
-      {erreur && (
-        <div className="mb-3">
-          <Alerte>{erreur}</Alerte>
-        </div>
-      )}
-      {!liste ? null : r.erreur && !r.donnees ? (
-        <Alerte>{r.erreur}</Alerte>
-      ) : !r.donnees ? (
-        <Chargement texte="Préparation de la liste…" />
-      ) : (
-        <ApercuClasseur classeur={r.donnees} />
-      )}
-    </Carte>
-  );
-}
-
-/** Le classeur à l'écran : RECAP d'abord (sans ouvrir l'Excel), puis les listes (100 premières lignes). */
-function ApercuClasseur({ classeur }: { classeur: Classeur }) {
-  const recap = classeur.feuilles.find((f): f is FeuilleRecap => f.type === "RECAP");
-  const autres = classeur.feuilles.filter((f): f is FeuilleListe | FeuilleRetraits => f.type !== "RECAP");
-  // Sans cycle au registre : dans la liste, mais pas dans le RECAP (pas de montant)
-  const sansCycle = recap ? autres.flatMap((f) => (f.type === "LISTE" ? f.blocs.flatMap((b) => b.lignes) : [])).filter((l) => !l.cycle) : [];
-  return (
-    <div className="space-y-6">
-      {sansCycle.length > 0 && (
-        <Alerte ton="jaune">
-          {nf.format(sansCycle.length)} personne(s) sans cycle au registre ({sansCycle.slice(0, 3).map((l) => l.nom).join(", ")}
-          {sansCycle.length > 3 ? "…" : ""}) : dans la liste, mais hors du RECAP (pas de montant). Indiquez leur cycle dans le registre des volontaires.
-        </Alerte>
-      )}
-      {recap && <RecapEcran recap={recap} />}
-      {autres.map((f) => (f.type === "RETRAITS" ? <RetraitsEcran key={f.nom} feuille={f} /> : <ListeEcran key={f.nom} feuille={f} />))}
-    </div>
-  );
-}
-
 const AFFICHEES = 100;
 const Plus = ({ n }: { n: number }) => (n > AFFICHEES ? <span className="text-zinc-500"> · les {AFFICHEES} premières ici, toutes dans l’Excel et le PDF</span> : null);
 
-function RecapEcran({ recap }: { recap: FeuilleRecap }) {
+function RecapEcran({ recap, personnes }: { recap: FeuilleRecap; personnes?: number }) {
   const tous = recap.departements.flatMap((d) => d.cycles);
   const total = tous.reduce((s, c) => s + c.effectif * c.montant, 0);
+  const comptes = tous.reduce((s, c) => s + c.effectif, 0);
+  const horsRecap = personnes ? personnes - comptes : 0;
   return (
     <section>
       <h3 className="mb-2 text-[13px] font-semibold">
-        RECAP · {recap.periode.trim()} : {nf.format(tous.reduce((s, c) => s + c.effectif, 0))} personne(s), {fcfa(total)}
+        RECAP · {recap.periode.trim()} : {nf.format(comptes)} personne(s), {fcfa(total)}
       </h3>
+      {horsRecap > 0 && (
+        <div className="mb-3">
+          <Alerte ton="jaune">
+            {nf.format(horsRecap)} personne(s) de la liste sans cycle renseigné : le RECAP ne les compte pas. Dans « La liste », leur colonne Cycle est vide : corrigez leur cycle au registre des volontaires.
+          </Alerte>
+        </div>
+      )}
       <Tableau>
         <thead>
           <tr>
@@ -1593,59 +1650,7 @@ function ListeEcran({ feuille }: { feuille: FeuilleListe }) {
   );
 }
 
-function RetraitsEcran({ feuille }: { feuille: FeuilleRetraits }) {
-  const total = feuille.lignes.reduce((s, l) => s + l.montant * l.mois, 0);
-  return (
-    <section>
-      <h3 className="mb-2 text-[13px] font-semibold">
-        {feuille.nom === "RETRAITS" ? "Retraits" : feuille.nom === "A VALIDER" ? "Retraits pas encore appliqués" : "Retraits annulés ou refusés"} : {nf.format(feuille.lignes.length)} personne(s)
-        {total > 0 && <span className="font-normal text-zinc-500"> · {fcfa(total)} payés après la date d’effet</span>}
-        {feuille.sousTitre && <span className="font-normal text-zinc-500"> · {feuille.sousTitre}</span>}
-      </h3>
-      {!feuille.lignes.length ? (
-        <Vide>Personne dans cette liste.</Vide>
-      ) : (
-        <>
-          <div className="mb-1 text-[12px]">
-            <Plus n={feuille.lignes.length} />
-          </div>
-          <Tableau>
-            <thead>
-              <tr>
-                <th>N°</th>
-                <th>Nom et prénoms</th>
-                <th>Cycle</th>
-                <th>Département</th>
-                <th className="text-right">Montant / mois</th>
-                <th className="text-right">Nombre de mois</th>
-                <th className="text-right">Total</th>
-                <th>Obs.</th>
-                <th>Date</th>
-              </tr>
-            </thead>
-            <tbody>
-              {feuille.lignes.slice(0, AFFICHEES).map((l, i) => (
-                <tr key={i}>
-                  <td className="tabular-nums text-zinc-500">{i + 1}</td>
-                  <td className="font-medium">{l.nom}</td>
-                  <td className="text-[12px]">{l.cycle || "—"}</td>
-                  <td className="text-[12px]">{l.departement || "—"}</td>
-                  <td className="text-right tabular-nums">{fcfa(l.montant)}</td>
-                  <td className="text-right tabular-nums">{l.mois}</td>
-                  <td className="text-right tabular-nums">{l.mois ? fcfa(l.montant * l.mois) : "—"}</td>
-                  <td className="text-[12px]">{l.obs}</td>
-                  <td className="text-[12px] whitespace-nowrap">{l.date}</td>
-                </tr>
-              ))}
-            </tbody>
-          </Tableau>
-        </>
-      )}
-    </section>
-  );
-}
-
-/** Une personne d'un volet retrouvée par son nom (pour une demande). */
+/** Une personne d'un volet retrouvée par son nom (pour une opération). */
 interface Trouve {
   id: string;
   nomComplet: string;
@@ -1914,12 +1919,12 @@ interface Situation {
 const LIBELLE_ATTENTE: Record<string, string> = { RETRAIT: "Retrait", SORTIE: "Sortie (premier salaire au bottin)", TRANSFERT: "Changement de département", REINTEGRATION: "Réintégration" };
 
 /**
- * « Où en est un nom ? » (DGRHAS, 03/12/2026) : on vient demander au pointage la situation d'une
+ * « Rechercher un nom » (DGRHAS, 03/12/2026 ; barre bien en vue le 04/12/2026) : on vient demander au pointage la situation d'une
  * personne. Volontaires et communautaires, en bourse ou retirés (motif, date). Recherche souple :
  * sons, ordre des mots, accents, début de mot, faute de frappe. Depuis chaque personne : retirer,
  * changer de département ou réintégrer (si le compte gère ce volet).
  */
-function RechercheSituation({
+function RechercheNom({
   agir,
   peutAgir,
   version = 0,
@@ -1969,12 +1974,27 @@ function RechercheSituation({
     enAttente: null,
   });
   return (
-    <Carte titre="Où en est un nom ?" actions={actions}>
-      <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Volontaires et communautaires, en bourse ou retirés. Tapez le nom comme vous l’entendez : l’ordre des mots, les accents et une faute ne gênent pas.</p>
-      <div className="relative">
-        <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ex. MOUANDA Jean Paul" aria-label="Nom à chercher" />
-        {enCours && <Loader2 className="absolute top-1/2 right-3 size-4 -translate-y-1/2 animate-spin text-zinc-400" />}
+    <section className="rounded-3xl bg-white p-5 shadow-doux ring-2 ring-marque-200">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <label htmlFor="rechercher-un-nom" className="flex items-center gap-2 text-base font-semibold text-encre">
+          <Search className="size-5 text-marque-700" /> Rechercher un nom
+        </label>
+        {actions}
       </div>
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-zinc-400" />
+        <input
+          id="rechercher-un-nom"
+          type="search"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          placeholder="Tapez un nom : volontaires et communautaires, en bourse ou retirés"
+          autoComplete="off"
+          className="h-14 w-full rounded-2xl border-2 border-marque-300 bg-white pr-12 pl-12 text-base text-encre placeholder:text-zinc-400 focus:border-marque-600 focus:outline-none"
+        />
+        {enCours && <Loader2 className="absolute top-1/2 right-4 size-5 -translate-y-1/2 animate-spin text-zinc-400" />}
+      </div>
+      <p className="mt-2 text-[12px] text-zinc-500">L’ordre des mots, les accents et une faute ne gênent pas.</p>
       {erreur && (
         <div className="mt-3">
           <Alerte>{erreur}</Alerte>
@@ -1996,7 +2016,7 @@ function RechercheSituation({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold">{p.nom}</span>
                         <Badge ton={p.population === "COMMUNAUTAIRE" ? "jaune" : "bleu"}>{p.population === "COMMUNAUTAIRE" ? "Communautaire" : "Volontaire"}</Badge>
-                        {p.enBourse ? <Badge ton="vert">En bourse</Badge> : <Badge ton="rouge">Retiré{p.motif ? ` : ${p.motif}` : ""}</Badge>}
+                        {p.enBourse ? <Badge ton="vert">En bourse</Badge> : <Badge ton="rouge">{!p.motif ? "Retiré" : /^retir/i.test(p.motif) ? p.motif : `Retiré : ${p.motif}`}</Badge>}
                       </div>
                       <div className="mt-0.5 text-[12px] text-zinc-600">
                         né(e) le {dateFr(p.naissance)}
@@ -2047,7 +2067,7 @@ function RechercheSituation({
           </ul>
         </>
       )}
-    </Carte>
+    </section>
   );
 }
 

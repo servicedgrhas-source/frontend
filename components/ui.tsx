@@ -571,6 +571,7 @@ export function Chiffre({
   detail,
   icone,
   href,
+  onClick,
 }: {
   libelle: string;
   valeur: ReactNode;
@@ -579,6 +580,8 @@ export function Chiffre({
   icone?: ReactNode;
   /** Rend la carte cliquable vers la page des données correspondantes. */
   href?: string;
+  /** Ou une action au clic (ouvrir une vue de la même page). */
+  onClick?: () => void;
 }) {
   const contenu = (
     <>
@@ -596,7 +599,7 @@ export function Chiffre({
           <div className="mt-1 text-[11px] text-zinc-400">{detail}</div>
         )}
       </div>
-      {href && (
+      {(href || onClick) && (
         <ChevronRight
           className="mt-1 size-4 shrink-0 text-zinc-300 transition-colors group-hover:text-marque-600"
           aria-hidden
@@ -605,6 +608,13 @@ export function Chiffre({
     </>
   );
   const classe = "flex items-start gap-3 rounded-3xl bg-white p-5 shadow-doux";
+  const survol = "group transition-all duration-300 hover:-translate-y-0.5 hover:shadow-lg hover:ring-1 hover:ring-marque-200";
+  if (onClick)
+    return (
+      <button type="button" onClick={onClick} className={cx(classe, survol, "w-full cursor-pointer text-left")}>
+        {contenu}
+      </button>
+    );
   if (!href) return <div className={classe}>{contenu}</div>;
   return (
     <Link

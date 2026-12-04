@@ -585,6 +585,11 @@ const TITRES: Record<string, [string, string, Ton]> = {
     "RotateCcw",
     "jaune"
   ],
+  "BOTTIN_ANCIENNES_APPLIQUEES": [
+    "Bottin : anciennes demandes appliquées",
+    "Stamp",
+    "vert"
+  ],
   "BOTTIN_DEMANDE_RETIREE": [
     "Bottin : ancienne demande retirée",
     "Trash2",

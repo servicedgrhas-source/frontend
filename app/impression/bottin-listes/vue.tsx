@@ -43,17 +43,20 @@ const Titre = ({ children, petit = false }: { children: ReactNode; petit?: boole
 /**
  * Listes du pointage du bottin imprimées ou enregistrées en PDF (DGRHAS, 03/12/2026), au modèle de
  * « Bourse Octobre 2026 Final.xlsx » comme l'Excel : liste générale, feuilles des départements par
- * cycle, RECAP, RETRAITS. ?liste= (ajoutes, sortis, payes) ou ?mois= (ce qu'a donné un bottin).
+ * cycle, RECAP, RETRAITS. ?liste= (ajoutes, sortis, payes, transferts, reintegrations, operations)
+ * ou ?mois= (ce qu'a donné un bottin ; &sorties=1 : ses sorties au premier salaire seulement).
  */
 export function ImpressionListeBottin() {
   const params = useSearchParams();
   const base = params.get("population") === "COMMUNAUTAIRE" ? "/enrolement/bottin/communautaires" : "/enrolement/bottin";
   const mois = /^\d{4}-\d{2}$/.test(params.get("mois") ?? "") ? params.get("mois") : null;
   // ?liste= : une liste (période : ?mois= si c'est la liste d'un bottin) ; sinon ?mois= : les retraits de ce bottin
-  const liste = ["ajoutes", "sortis", "payes"].includes(params.get("liste") ?? "") ? params.get("liste") : null;
+  const liste = ["ajoutes", "sortis", "payes", "transferts", "reintegrations", "operations"].includes(params.get("liste") ?? "") ? params.get("liste") : null;
+  // Dans un bottin : seulement ses sorties au premier salaire
+  const sorties = params.get("sorties") === "1" ? "1" : undefined;
   // Les filtres choisis à l'écran (département, cycle, motif, état, nom) : le PDF montre ce qui est filtré
   const filtres = Object.fromEntries(PARAMS_FILTRE.map((k) => [k, params.get(k)]));
-  const r = useApi<Classeur>(liste || !mois ? `${base}/listes/${liste ?? "sortis"}${qs({ format: "modele", mois, ...filtres })}` : `${base}/mois/${mois}${qs({ format: "modele", ...filtres })}`);
+  const r = useApi<Classeur>(liste || !mois ? `${base}/listes/${liste ?? "sortis"}${qs({ format: "modele", mois, ...filtres })}` : `${base}/mois/${mois}${qs({ format: "modele", sorties, ...filtres })}`);
   const titre = r.donnees?.nomFichier ?? "Pointage du bottin";
   useEffect(() => {
     if (!lireSession().jeton) window.location.href = "/connexion";
