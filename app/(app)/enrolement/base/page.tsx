@@ -130,6 +130,10 @@ export default function BaseEnroles() {
             <Bouton onClick={() => api.telecharger(`/enrolement/dossiers/excel${qs({ campagne: campagne.id, etat: "RETENU" })}`, `Enrolement ${campagne.annee} - base des enroles.xlsx`)}>
               Télécharger en Excel
             </Bouton>
+            <Bouton onClick={() => api.telecharger(`/enrolement/dossiers/excel${qs({ campagne: campagne.id, etat: "NON_RETENU" })}`, `Enrolement ${campagne.annee} - non retenus.xlsx`)}>
+              Télécharger les non retenus
+              <Aide>Tous les non retenus de la campagne, avec toutes leurs informations et le motif de chacun.</Aide>
+            </Bouton>
             <BoutonComparer onClick={() => setComparer(true)} libelle="Comparer avec un fichier" />
             {voitOrigine && (
               <Bouton onClick={() => setVoirOrigines(true)} title="Qui a recommandé les enrôlés : chiffres et incidence par origine, regroupements, récupération depuis les fichiers">
