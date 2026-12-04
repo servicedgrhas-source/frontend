@@ -11,6 +11,7 @@ import { SqueletteAccueil } from "@/components/squelette";
 import { Alerte, Carte, Chiffre } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import { ESPACES, rubriquesVisibles } from "@/lib/espaces";
+import { TYPES_PERSONNEL } from "@/lib/criteres-agents";
 import { peut } from "@/lib/libelles";
 
 const nf = new Intl.NumberFormat("fr-FR");
@@ -45,15 +46,21 @@ const CYCLES_ORDRE: [string, string, string][] = [
   ["ALPHABETISATION", "Alphabétisation", "Alpha."],
   ["SANS_CYCLE", "Sans cycle", "Sans cycle"],
 ];
+// Ordre de préséance (DG, 04/12/2026) : ministère, cabinet, inspection générale, directions générales,
+// organismes sous tutelle (à part, réunion du 26/10), directions centrales, directions départementales
+// (rang de chef de service), inspections, services, bureaux
 const TYPES_ORDRE: [string, string, string][] = [
-  ["INSPECTIONS", "Inspections", "Inspect."],
-  ["DDEPPSA", "Directions départementales (DDEPPSA)", "DDEPPSA"],
+  ["MINISTERE", "Ministère", "Min."],
   ["CABINET", "Cabinet", "Cabinet"],
+  ["INSPECTION_GENERALE", "Inspection générale", "IG"],
   ["DIRECTIONS_GENERALES", "Directions générales", "Dir. gén."],
-  ["DIRECTIONS_CENTRALES", "Directions centrales", "Dir. centr."],
-  ["AUTRES", "Ministère, inspection générale, organismes sous tutelle", "Autres"],
+  ["ORGANISMES", "Organismes sous tutelle", "Organ."],
+  ["DIRECTIONS_CENTRALES", "Directions centrales", "Dir. c."],
+  ["DDEPPSA", "Directions départementales (DDEPPSA)", "DD"],
+  ["INSPECTIONS", "Inspections", "Inspect."],
   ["SERVICES", "Services", "Services"],
   ["BUREAUX", "Bureaux", "Bureaux"],
+  ["AUTRES", "Autres structures", "Autres"],
 ];
 
 /**
@@ -105,12 +112,12 @@ function TableauDeBordDgrhas() {
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
   // Les structures sans les écoles (DG, 01/12/2026 : les écoles ont leur carte, celle-ci compte les administrations)
-  // (un serveur pas encore mis à jour renvoie encore une seule ligne « DIRECTIONS » : on l'affiche telle quelle)
-  const ancien = t.structuresParType?.DIRECTIONS;
-  const ordre: [string, string, string][] = ancien
-    ? [...TYPES_ORDRE.slice(0, 2), ["DIRECTIONS", "Directions centrales et générales, cabinet, organismes", "Directions"], ...TYPES_ORDRE.slice(-2)]
-    : TYPES_ORDRE;
-  const types = ordre.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" })).filter((x) => x.n || x.cle !== "AUTRES");
+  const types = TYPES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.structuresParType?.[cle] ?? 0, href: "/administration/organigramme" })).filter((x) => x.n || !["AUTRES", "MINISTERE", "ORGANISMES"].includes(x.cle));
+  // Types de personnel (DG, 04/12/2026) : les mêmes agents que les cartes, chacun dans le type de sa fonction
+  const typesPersonnel: Part[] = t.typesPersonnel
+    ? TYPES_PERSONNEL.map((x) => ({ cle: x.valeur, libelle: x.libelle, court: x.court, n: t.typesPersonnel?.[x.valeur] ?? 0, href: `/personnel/agents?typePersonnel=${x.valeur}&bourse=CONTROLES&admis=1` }))
+    : [];
+  const totalTypes = typesPersonnel.reduce((n, x) => n + x.n, 0);
   const totalStructures = types.reduce((n, x) => n + x.n, 0);
   const part = (n: number, total: number) => `${pc.format(total ? (100 * n) / total : 0)} %`;
 
@@ -148,6 +155,7 @@ function TableauDeBordDgrhas() {
         ))}
       </div>
       <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={statuts} />
+      {totalTypes > 0 && <Repartition titre="Les agents, par type de personnel" icone={<UserRound className="size-4" />} total={totalTypes} unite="agents" parts={typesPersonnel} />}
 
       {/* Chaque carte verte suivie de son histogramme (chef, 01/12/2026) */}
       <CarteVerte href="/ecoles" icone={<School className="size-7" />} libelle="Établissements scolaires" nombre={totalEcoles} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />
@@ -158,7 +166,7 @@ function TableauDeBordDgrhas() {
         icone={<Network className="size-7" />}
         libelle="Structures administratives (hors écoles)"
         nombre={totalStructures}
-        detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? x.court : x.cle === "AUTRES" ? "autres" : x.libelle.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")}
+        detail={types.filter((x) => x.n).map((x) => `${x.cle === "DDEPPSA" ? "DDEPPSA" : x.cle === "AUTRES" ? "autres" : x.libelle.toLowerCase()} ${part(x.n, totalStructures)}`).join(" · ")}
       />
       <Repartition titre="Les structures administratives, par type" icone={<Building2 className="size-4" />} total={totalStructures} unite="structures" parts={types} />
 

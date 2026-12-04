@@ -50,6 +50,7 @@ const LIBELLES_BOURSE: Record<string, string> = {
   COMMUNAUTAIRE: "payés par la bourse des communautaires",
   PAYE: "payés en bourse",
   NON_PAYE: "non payés en bourse",
+  CONTROLES: "agents contrôlés (sans les volontaires et communautaires non payés en bourse)",
 };
 
 /** Base du personnel, par ordre alphabétique : recherche, filtres (ce qui manque, contrôles), accès aux fiches, export et bottin. */
@@ -160,10 +161,11 @@ export function VueAgents() {
             <Liste value={f.lieu} onChange={(e) => aller({ lieu: e.target.value })} vide="Tous les lieux de service" options={CHOIX_CRITERES.lieu} />
             <Liste value={f.cycle} onChange={(e) => aller({ cycle: e.target.value })} vide="Tous les cycles" options={CHOIX_CRITERES.cycle} />
             <Liste value={f.matricule} onChange={(e) => aller({ matricule: e.target.value })} vide="Avec ou sans matricule" options={CHOIX_CRITERES.matricule} />
+            <Liste value={f.typePersonnel} onChange={(e) => aller({ typePersonnel: e.target.value })} vide="Tous les types de personnel" options={CHOIX_CRITERES.typePersonnel} />
           </div>
         ) : (
           <button type="button" className="mt-3 text-[12px] font-medium text-marque-700 hover:underline" onClick={() => setPlus(true)}>
-            Plus de filtres (genre, catégorie, lieu, cycle, matricule)
+            Plus de filtres (genre, catégorie, lieu, cycle, matricule, type de personnel)
           </button>
         )}
         {(!!criteres.length || !!f.admis) && (

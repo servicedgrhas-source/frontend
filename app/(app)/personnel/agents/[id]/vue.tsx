@@ -37,6 +37,8 @@ interface Fiche {
   agent: AgentRecense;
   volontaire: { id: string; statut: string; motifSortie: string | null; dateSortie: string | null; categorie: string | null; etablissement: string | null } | null;
   structure: { id: number; nom: string; sigle: string } | null;
+  /** Type de personnel (DG, 04/12/2026), déduit de la fonction, du grade ou du registre ; source vide : à préciser. */
+  typePersonnel?: { code: string; libelle: string; source: string | null };
   pieces: { id: string; type: string; nomOrigine: string; mime: string; taille: number; ligne: number | null; ajoutePar: string | null; creeLe: string }[];
   historique: { date: string; utilisateurNom: string | null; action: string; details: Record<string, unknown> | null }[];
 }
@@ -266,6 +268,12 @@ function Formulaire({
           )
         }
       />
+      {a && fiche?.typePersonnel && (
+        <p className="-mt-3 text-[12px] text-zinc-500">
+          Type de personnel : <strong className="text-encre">{fiche.typePersonnel.libelle}</strong>
+          {fiche.typePersonnel.source ? `, d’après ${fiche.typePersonnel.source}` : " : remplissez « Fonction / profession » et le type se mettra tout seul"}.
+        </p>
+      )}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {precedente && <Alerte ton="vert">Fiche de {precedente} enregistrée. Saisissez l’agent suivant.</Alerte>}
       {a?.retrait && (

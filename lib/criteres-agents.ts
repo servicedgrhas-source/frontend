@@ -2,10 +2,27 @@
  * Critères de la base du personnel venus des « Questions et chiffres » (01/12/2026), les mêmes que
  * sur le serveur (recensement/criteres-agents.ts) : noms affichés au-dessus de la liste des agents.
  */
-export const CRITERES_LISTE = ["genre", "categorie", "cycle", "lieu", "ageMin", "ageMax", "age", "matricule", "retraite", "specialite"] as const;
+export const CRITERES_LISTE = ["genre", "categorie", "cycle", "lieu", "ageMin", "ageMax", "age", "matricule", "retraite", "specialite", "typePersonnel"] as const;
 export type CritereListe = (typeof CRITERES_LISTE)[number];
 
-export const CHOIX_CRITERES: Record<"genre" | "categorie" | "cycle" | "lieu" | "matricule", { valeur: string; libelle: string }[]> = {
+/**
+ * Types de personnel du projet de loi (DG, 04/12/2026), dans l'ordre de la loi : déduits de la fiche
+ * (fonction, fonction dans la structure, grade, catégorie du registre) par le serveur
+ * (recensement/types-personnel.ts). « À préciser » : rien d'écrit qui permette de le dire.
+ */
+export const TYPES_PERSONNEL: { valeur: string; libelle: string; court: string }[] = [
+  { valeur: "ENSEIGNANT", libelle: "Personnel enseignant", court: "Enseign." },
+  { valeur: "ADMINISTRATIF", libelle: "Personnel administratif et économique", court: "Admin." },
+  { valeur: "RECHERCHE", libelle: "Personnel de recherche pédagogique", court: "Rech." },
+  { valeur: "INSPECTION", libelle: "Personnel d’inspection", court: "Inspect." },
+  { valeur: "ORIENTATION", libelle: "Personnel d’orientation scolaire et professionnelle", court: "Orient." },
+  { valeur: "SANTE_SOCIAL", libelle: "Personnel de santé et social en milieu scolaire", court: "Santé" },
+  { valeur: "TECHNIQUE", libelle: "Personnel technique", court: "Techn." },
+  { valeur: "A_PRECISER", libelle: "Type à préciser", court: "À préc." },
+];
+
+export const CHOIX_CRITERES: Record<"genre" | "categorie" | "cycle" | "lieu" | "matricule" | "typePersonnel", { valeur: string; libelle: string }[]> = {
+  typePersonnel: TYPES_PERSONNEL,
   genre: [
     { valeur: "M", libelle: "Hommes" },
     { valeur: "F", libelle: "Femmes" },
