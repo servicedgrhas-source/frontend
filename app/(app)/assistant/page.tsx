@@ -1,12 +1,12 @@
 "use client";
 
-import { ArrowLeftRight, ArrowRight, ArrowUp, Banknote, CalendarClock, ClipboardCheck, FileText, HandHeart, KeyRound, ListChecks, Plus, School, ShieldCheck, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ArrowUp, Banknote, CalendarClock, ClipboardCheck, FileText, HandHeart, KeyRound, ListChecks, Minus, Plus, School, ShieldCheck, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { VueReponse, type Calcul, type Catalogue, type Reponse } from "@/components/assistant/reponse";
 import { PhotoSirhas, SIRHAS, SIRHAS_EN_ENTIER, useEtatAssistant, type EtatAssistant } from "@/components/assistant/icone";
 import { useSession } from "@/components/session";
-import { Alerte, Chargement, cx } from "@/components/ui";
+import { Alerte, Bouton, Chargement, Modale, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 
 /*
@@ -187,7 +187,10 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         fil.echanges.map((y) => (y.id === id ? { ...y, ...x } : y)),
       );
     try {
-      finir({ r: await api.post<ReponseQuestion>("/assistant/question", { texte: question }) });
+      // La dernière réponse comprise (calcul et critères, aucun chiffre) : « fais ça par département » en est la suite
+      const avant = [...(fil.compte === compte ? fil.echanges : [])].reverse().find((x) => x.r?.statut === "COMPRISE" && x.r.calcul)?.r;
+      const suite = avant ? { calcul: avant.calcul, valeurs: avant.valeurs ?? {}, par: avant.par ?? null } : undefined;
+      finir({ r: await api.post<ReponseQuestion>("/assistant/question", { texte: question, suite }) });
       etat.recharger();
     } catch (x) {
       finir({ erreur: (x as Error).message });
@@ -570,15 +573,20 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
  * le compte créateur. Atteinte, l'IA est en pause jusqu'au lendemain.
  */
 function LimiteDuJour({ e, change, surFonce }: { e: EtatAssistant; change: (e: EtatAssistant) => void; surFonce?: boolean }) {
-  const [valeur, setValeur] = useState<string | null>(null);
+  const [valeur, setValeur] = useState<number | null>(null);
   const [encours, setEncours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const discret = surFonce ? "text-white/80" : "text-zinc-500";
+  const fermer = () => {
+    setValeur(null);
+    setErreur(null);
+  };
   const enregistrer = async () => {
+    if (valeur === null) return;
     setEncours(true);
     setErreur(null);
     try {
-      change(await api.post<EtatAssistant>("/assistant/ia/limite", { limite: Number(valeur) }));
+      change(await api.post<EtatAssistant>("/assistant/ia/limite", { limite: valeur }));
       setValeur(null);
     } catch (x) {
       setErreur((x as Error).message);
@@ -586,41 +594,83 @@ function LimiteDuJour({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
       setEncours(false);
     }
   };
-  if (valeur === null)
-    return (
+  const n = valeur ?? e.limite;
+  const valide = Number.isInteger(n) && n >= 1 && n <= 500;
+  const sens = n > e.limite ? "hausse" : n < e.limite ? "baisse" : null;
+  return (
+    <>
       <span className={cx("text-[12px]", discret)}>
         {e.active ? `${e.envoyees} sur ${e.limite} questions aujourd’hui` : `Limite : ${e.limite} questions par jour`} ·{" "}
-        <button type="button" onClick={() => setValeur(String(e.limite))} className={cx("cursor-pointer font-medium underline-offset-2 hover:underline", surFonce ? "text-white" : "text-marque-700")}>
+        <button type="button" onClick={() => setValeur(e.limite)} className={cx("cursor-pointer font-medium underline-offset-2 hover:underline", surFonce ? "text-white" : "text-marque-700")}>
           Changer la limite
         </button>
       </span>
-    );
-  return (
-    <div className="flex flex-col items-end gap-1">
-      <div className={cx("flex items-center gap-1.5 rounded-full px-2 py-1 text-[12px]", surFonce ? "bg-white/15 ring-1 ring-white/20" : "bg-white shadow-doux")}>
-        <input
-          type="number"
-          min={1}
-          max={500}
-          autoFocus
-          value={valeur}
-          onChange={(x) => setValeur(x.target.value)}
-          onKeyDown={(x) => {
-            if (x.key === "Enter") void enregistrer();
-            if (x.key === "Escape") setValeur(null);
-          }}
-          aria-label="Questions par jour"
-          className="w-16 rounded-full bg-white px-2.5 py-1 text-right text-[13px] text-encre outline-none"
-        />
-        <span>questions par jour</span>
-        <button type="button" disabled={encours || !Number(valeur)} onClick={() => void enregistrer()} className="cursor-pointer rounded-full bg-or-400 px-3 py-1 font-semibold text-nuit disabled:opacity-50">
-          OK
-        </button>
-        <button type="button" onClick={() => setValeur(null)} className={cx("cursor-pointer px-1", discret)}>
-          Annuler
-        </button>
-      </div>
-      {erreur && <span className={cx("text-[11px]", surFonce ? "text-white" : "text-rouge-600")}>{erreur}</span>}
-    </div>
+      {/* (05/12/2026) Une fenêtre qui prévient : la limite décide de la dépense possible */}
+      <Modale titre="Limite de questions de SIRHAS" ouverte={valeur !== null} fermer={fermer}>
+        <div className="space-y-5 text-[13px] text-zinc-600">
+          <p>
+            Questions écrites avec vos mots et envoyées à l’IA, <b className="text-encre">tous comptes ensemble</b>. Aujourd’hui : {e.envoyees} sur {e.limite}.
+          </p>
+          <div className="flex items-center justify-center gap-3">
+            <button
+              type="button"
+              aria-label="Une de moins"
+              disabled={n <= 1}
+              onClick={() => setValeur(Math.max(1, n - 1))}
+              className="flex size-11 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-encre transition hover:bg-zinc-200 disabled:opacity-40"
+            >
+              <Minus className="size-5" />
+            </button>
+            <div className="text-center">
+              <input
+                type="number"
+                min={1}
+                max={500}
+                value={Number.isFinite(n) ? n : ""}
+                onChange={(x) => setValeur(Math.floor(Number(x.target.value)))}
+                onKeyDown={(x) => x.key === "Enter" && valide && sens && void enregistrer()}
+                aria-label="Questions par jour"
+                className="w-28 [appearance:textfield] rounded-2xl border border-zinc-200 bg-white py-2 text-center text-[32px] font-semibold text-encre outline-none focus:border-marque-400 [&::-webkit-inner-spin-button]:appearance-none"
+              />
+              <div className="mt-1 text-[12px] text-zinc-500">questions par jour</div>
+            </div>
+            <button
+              type="button"
+              aria-label="Une de plus"
+              disabled={n >= 500}
+              onClick={() => setValeur(Math.min(500, n + 1))}
+              className="flex size-11 cursor-pointer items-center justify-center rounded-full bg-zinc-100 text-encre transition hover:bg-zinc-200 disabled:opacity-40"
+            >
+              <Plus className="size-5" />
+            </button>
+          </div>
+          <div className={cx("flex gap-3 rounded-2xl p-4", sens === "hausse" ? "bg-or-100 text-or-700" : sens === "baisse" ? "bg-marque-50 text-marque-700" : "bg-zinc-50 text-zinc-600")}>
+            <Banknote className="mt-0.5 size-5 shrink-0" />
+            <div className="space-y-1.5">
+              <p className="font-semibold">
+                {sens === "hausse"
+                  ? `La dépense possible augmente : de ${e.limite} à ${n} questions par jour.`
+                  : sens === "baisse"
+                    ? `La dépense possible diminue : de ${e.limite} à ${n} questions par jour.`
+                    : "Chaque question envoyée à l’IA est payée."}
+              </p>
+              <p>
+                Elle est facturée sur le compte de la DGRHAS (console Claude). Avec {valide ? n : "…"} par jour, jusqu’à {valide ? (n * 30).toLocaleString("fr-FR") : "…"} questions par mois.
+              </p>
+              <p className="text-[12px] opacity-80">Gratuites : les questions toutes prêtes, les salutations, une même question reposée le même jour. Le plafond mensuel du compte reste la dernière protection.</p>
+            </div>
+          </div>
+          {erreur && <Alerte>{erreur}</Alerte>}
+          <div className="flex justify-end gap-2">
+            <Bouton variante="discret" onClick={fermer}>
+              Annuler
+            </Bouton>
+            <Bouton variante="principal" disabled={!valide || !sens} chargement={encours} onClick={() => void enregistrer()}>
+              {sens ? `Confirmer : ${n} par jour` : "Rien n’a changé"}
+            </Bouton>
+          </div>
+        </div>
+      </Modale>
+    </>
   );
 }

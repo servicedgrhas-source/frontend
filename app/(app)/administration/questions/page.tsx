@@ -147,6 +147,17 @@ function Criteres({ calcul, cat, valeurs, par, changer }: { calcul: Calcul; cat:
   const [ages, setAges] = useState<Record<string, string>>({ ageMin: valeurs.ageMin ?? "", ageMax: valeurs.ageMax ?? "" });
   const annee = new Date().getFullYear();
   const options = (c: Critere): { valeur: string | number; libelle: string }[] => {
+    const simples = optionsSimples(c);
+    // Plusieurs valeurs venues de SIRHAS (« 1,7 ») : une ligne « Bouenza ou Kouilou » en tête (05/12/2026)
+    const v = valeurs[c.code];
+    if (!v?.includes(",")) return simples;
+    const libelle = v
+      .split(",")
+      .map((x) => simples.find((o) => String(o.valeur) === x)?.libelle ?? x)
+      .join(" ou ");
+    return [{ valeur: v, libelle }, ...simples];
+  };
+  const optionsSimples = (c: Critere): { valeur: string | number; libelle: string }[] => {
     if (c.type === "choix") return (c.choix ?? []).map((x) => ({ valeur: x.code, libelle: x.libelle }));
     if (c.type === "departement") return cat.departements.map((d) => ({ valeur: d.id, libelle: d.nom }));
     if (c.type === "mois") return cat.mois.map((m) => ({ valeur: m.code, libelle: m.libelle }));
