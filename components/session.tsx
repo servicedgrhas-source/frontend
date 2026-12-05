@@ -516,7 +516,7 @@ export function Coquille({ children }: { children: ReactNode }) {
                   <Link href="/administration" className="font-semibold underline">
                     Créez-le dans Administration › Utilisateurs
                   </Link>{" "}
-                  (bouton « Créer le code » sur votre ligne), puis gardez-le en lieu sûr.
+                  (menu « … » de votre carte, « Créer le code »), puis gardez-le en lieu sûr.
                 </Alerte>
               </div>
             )}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, KeyRound, MoreHorizontal, Search, ShieldCheck, UserPlus, X } from "lucide-react";
+import { Building2, ChevronDown, KeyRound, MoreHorizontal, Search, ShieldCheck, UserPlus, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useCodesPersonnels } from "@/components/codes-personnels";
@@ -142,6 +142,49 @@ export default function Utilisateurs() {
               >
                 <Building2 /> Comptes des structures
               </Link>
+              {/* Les codes de tous les comptes : en haut, sans défiler toute la liste (05/12/2026) */}
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={menu === "codes"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenu(menu === "codes" ? null : "codes");
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-4 py-2 text-[13px] font-medium text-encre hover:border-marque-300 [&>svg]:size-4"
+                >
+                  <KeyRound /> Codes personnels <ChevronDown className="text-zinc-400" />
+                </button>
+                {menu === "codes" && (
+                  <div role="menu" className="absolute top-11 right-0 z-30 w-72 overflow-hidden rounded-xl bg-white py-1 shadow-lg ring-1 ring-zinc-200" onClick={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenu(null);
+                        codes.demander({ action: "voir", libelle: "Les codes de tous les comptes (sauf le vôtre) vont s’afficher." });
+                      }}
+                      className="block w-full cursor-pointer px-3.5 py-2 text-left hover:bg-zinc-50"
+                    >
+                      <span className="block text-[13px] font-medium text-encre">Voir tous les codes</span>
+                      <span className="block text-[11px] text-zinc-500">Pour les remettre aux personnes</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenu(null);
+                        codes.demander({ action: "regenerer", libelle: "Un nouveau code de 12 caractères sera créé pour tous les comptes, sauf le vôtre." });
+                      }}
+                      className="block w-full cursor-pointer px-3.5 py-2 text-left hover:bg-zinc-50"
+                    >
+                      <span className="block text-[13px] font-medium text-rouge-600">Régénérer les codes de tous les comptes</span>
+                      <span className="block text-[11px] text-zinc-500">Les anciens codes ne marchent plus</span>
+                    </button>
+                  </div>
+                )}
+              </div>
               <Bouton variante="principal" onClick={() => setEdition("nouveau")}>
                 <UserPlus /> Ajouter un utilisateur
               </Bouton>
@@ -348,17 +391,6 @@ export default function Utilisateurs() {
               </article>
             );
           })}
-        </div>
-      )}
-
-      {gere && (
-        <div className="flex flex-wrap gap-2 border-t border-zinc-100 pt-4">
-          <Bouton variante="discret" onClick={() => codes.demander({ action: "voir", libelle: "Les codes de tous les comptes (sauf le vôtre) vont s’afficher." })}>
-            Voir tous les codes
-          </Bouton>
-          <Bouton variante="discret" onClick={() => codes.demander({ action: "regenerer", libelle: "Un nouveau code de 12 caractères sera créé pour tous les comptes, sauf le vôtre." })}>
-            <KeyRound /> Régénérer les codes de tous les comptes
-          </Bouton>
         </div>
       )}
 

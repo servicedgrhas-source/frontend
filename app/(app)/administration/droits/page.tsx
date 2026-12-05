@@ -327,10 +327,8 @@ export default function Droits() {
         titre="Droits par rubrique"
         sousTitre="Qui voit quoi, qui fait quoi. Pour un rôle, ou pour une personne, choisissez pour chaque rubrique du menu : masquée (ni vue, ni lue, ni modifiée, même par une autre adresse), en lecture seule, ou ouverte. Sans choix, la rubrique reste comme d’origine. En vert : ce que la personne voit et où elle travaille."
         actions={
+          // Pas de création de compte ici (DG, 05/12/2026) : elle se fait dans Utilisateurs ou sur l'organigramme
           <div className="flex flex-wrap gap-2">
-            <Link href="/administration?nouveau=1" className={LIEN}>
-              <UserPlus /> Créer un utilisateur
-            </Link>
             <Link href="/administration" className={LIEN}>
               <Users /> Voir les utilisateurs
             </Link>
