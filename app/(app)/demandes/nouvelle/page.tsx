@@ -217,10 +217,11 @@ function Formulaire() {
                 }}
               >
                 <option value="">— Choisir —</option>
-                {(Object.keys(FAMILLES) as (keyof typeof FAMILLES)[]).map((f) => (
+                {/* Seules les prestations « ouvertes » (DGRHAS › Circuits des prestations) */}
+                {(Object.keys(FAMILLES) as (keyof typeof FAMILLES)[]).filter((f) => catalogue.donnees!.some((p) => p.famille === f && p.ouverte !== false)).map((f) => (
                   <optgroup key={f} label={FAMILLES[f]}>
                     {catalogue.donnees!
-                      .filter((p) => p.famille === f)
+                      .filter((p) => p.famille === f && p.ouverte !== false)
                       .map((p) => (
                         <option key={p.code} value={`${MODULE}${p.code}`}>
                           {p.libelle}

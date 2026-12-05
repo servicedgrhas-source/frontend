@@ -19,6 +19,8 @@ export interface DefinitionPrestation {
   code: string;
   numero: number;
   libelle: string;
+  /** Ouverte aux demandes (DGRHAS › Circuits des prestations) ; le portail ne reçoit que celles-là. */
+  ouverte?: boolean;
   famille: "AFFECTATION" | "NOMINATION" | "RECTIFICATIF" | "CERTIFICAT" | "ATTESTATION" | "AUTORISATION" | "CONGE" | "CESSATION" | "POSITION" | "CARRIERE" | "SOLDE" | "PRIME" | "RAPPEL" | "SOCIAL";
   /** Réservée aux femmes ou aux hommes (congé de maternité, de paternité). */
   pour?: "F" | "M";

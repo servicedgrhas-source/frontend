@@ -1,10 +1,12 @@
 "use client";
 
-import { ArrowRight, Clock3, FilePlus2, Printer, Search } from "lucide-react";
+import { ArrowRight, Clock3, FilePlus2, Printer, Route, Search } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Alerte, Badge, Bouton, Chargement, EnTete, Liste, Saisie, Segments, Vide } from "@/components/ui";
+import { useSession } from "@/components/session";
 import { qs, useApi } from "@/lib/api";
+import { ESPACES, rubriquesVisibles } from "@/lib/espaces";
 import { ETAT_PRESTATION, ETAT_RETOUR, type DefinitionPrestation, type EtatPrestation, type RetourPrestation } from "@/lib/prestations";
 
 type Onglet = "aTraiter" | "aSuivre" | "toutes" | "transmissions";
@@ -52,6 +54,8 @@ const ONGLETS: { valeur: Onglet; libelle: string; aide: string }[] = [
  * suit, et toutes les demandes de son périmètre, avec la position de chacune dans le circuit.
  */
 export default function Prestations() {
+  const { profil } = useSession();
+  const voitCircuits = ESPACES.some((e) => rubriquesVisibles(e, profil).some((r) => r.href === "/administration/prestations"));
   const [onglet, setOnglet] = useState<Onglet>("aTraiter");
   const [type, setType] = useState("");
   const [etat, setEtat] = useState("");
@@ -84,11 +88,21 @@ export default function Prestations() {
         titre="Demandes de prestations"
         sousTitre="Affectations, nominations… : chaque demande suit le circuit du formulaire de la DGRHAS. Chaque niveau vise et donne un avis motivé, favorable ou non, et le dossier monte toujours jusqu’à la décision. Les mutations ont leur propre module."
         actions={
-          <Link href="/demandes/nouvelle">
-            <Bouton variante="principal">
-              <FilePlus2 /> Déposer une demande
-            </Bouton>
-          </Link>
+          <>
+            {/* Réglages : par où passe chaque prestation, qui décide, ouverte ou non (05/12/2026) */}
+            {voitCircuits && (
+              <Link href="/administration/prestations">
+                <Bouton>
+                  <Route /> Circuits
+                </Bouton>
+              </Link>
+            )}
+            <Link href="/demandes/nouvelle">
+              <Bouton variante="principal">
+                <FilePlus2 /> Déposer une demande
+              </Bouton>
+            </Link>
+          </>
         }
       />
 

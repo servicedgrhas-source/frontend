@@ -9,6 +9,7 @@ import {
   Folder,
   Landmark,
   Repeat,
+  Route,
   Search,
   Building2,
   Banknote,
@@ -607,6 +608,14 @@ export const ESPACES: Espace[] = [
         visible: recenser,
         explication: "Les demandes de prestations à viser (« à traiter »), à suivre et décidées : où en est chacune, qui doit donner son avis, le formulaire et l’acte.",
       },
+      {
+        // Même adresse qu'avant (droits par rubrique et menus enregistrés gardés), rangée ici le 05/12/2026
+        href: "/administration/prestations",
+        libelle: "Circuits des prestations",
+        icone: Route,
+        visible: traiter,
+        explication: "Pour chaque prestation : par où passe la demande (voie hiérarchique, bureaux de la DGRHAS), qui décide, et si elle est ouverte aux demandes (au bureau et sur le portail).",
+      },
     ],
   },
   {
@@ -853,13 +862,6 @@ export const ESPACES: Espace[] = [
         icone: Layers,
         visible: traiter,
         explication: "Les listes où l’on choisit une valeur avec une recherche (localités, matières, postes…) et la carte scolaire : cycles, niveaux, matières et programmes (heures par semaine, coefficient). Reprise de l’ancien système.",
-      },
-      {
-        href: "/administration/prestations",
-        libelle: "Catalogue des prestations",
-        icone: ListChecks,
-        visible: traiter,
-        explication: "Pour chaque type de demande : pièces exigées, circuit d’approbation et décideur final.",
       },
       {
         href: "/administration/origines",

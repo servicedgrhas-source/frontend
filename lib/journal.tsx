@@ -297,7 +297,7 @@ function decrireBase(e: Entree, refs: Referentiels, parametres: Record<string, s
     case "STRUCTURE_SUPPRIMEE":
       return { titre: "Organigramme : structure supprimée", icone: Trash2, ton: "rouge", texte: String(d.sigle ?? "") };
     case "TYPE_PRESTATION_MODIFIE":
-      return { titre: "Catalogue des prestations modifié", icone: Settings, ton: "jaune" };
+      return { titre: "Circuit d’une prestation modifié", icone: Settings, ton: "jaune" };
     case "DELEGATION_DONNEE":
       return { titre: `Délégation à ${String(d.delegue ?? "")} pendant une absence`, icone: UserPen, ton: "jaune", texte: d.fin ? `Jusqu’au ${String(d.fin)}` : undefined };
     case "DELEGATION_ARRETEE":
