@@ -2,7 +2,7 @@
 
 import { BookOpenText, Briefcase, Check, Eye, KeyRound, LayoutList, Pencil, ShieldCheck, TriangleAlert, UserPlus, Wand2 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useSession } from "@/components/session";
 import { Alerte, Bouton, Modale, cx } from "@/components/ui";
 import { useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
@@ -144,6 +144,7 @@ export function ApercuMenu({ titre, base, droits, vide, fermer, horsDgrhas }: { 
  * n° 8271, ses attributions, le rôle proposé d'après elles, et le compte du poste.
  */
 export function PostesDgrhas({
+  initial,
   brouillon,
   enregistre,
   changer,
@@ -152,6 +153,8 @@ export function PostesDgrhas({
   nonOuvrables,
   reglerALaMain,
 }: {
+  /** Structure du poste à montrer d'emblée (lien « Voir ses rubriques » de l'organigramme). */
+  initial?: number | null;
   brouillon: ReglagesDroits;
   enregistre: ReglagesDroits;
   changer: (f: (n: ReglagesDroits) => void) => void;
@@ -162,7 +165,17 @@ export function PostesDgrhas({
 }) {
   const { profil } = useSession();
   const postes = useApi<Poste[]>("/droits/postes");
-  const [choisi, setChoisi] = useState<number | null>(null);
+  const [choisi, setChoisi] = useState<number | null>(initial ?? null);
+  // Le poste demandé par le lien : amené sous les yeux dans la liste, une fois les postes lus
+  const [amene, setAmene] = useState(false);
+  useEffect(() => {
+    if (amene || !initial || !postes.donnees) return;
+    const t = setTimeout(() => {
+      document.querySelector(`[data-poste="${initial}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      setAmene(true);
+    }, 100);
+    return () => clearTimeout(t);
+  }, [amene, initial, postes.donnees]);
   const [apercu, setApercu] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
 
@@ -229,6 +242,7 @@ export function PostesDgrhas({
             return (
               <button
                 key={p.structureId}
+                data-poste={p.structureId}
                 type="button"
                 onClick={() => setChoisi(p.structureId)}
                 className={cx(

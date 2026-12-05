@@ -7,11 +7,13 @@ import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PropositionsEcoles } from "@/components/banque-mondiale/propositions";
 import { CodeDuNouveauCompte, EditionUtilisateur, roleCourt, type CompteImpose, type Utilisateur } from "@/components/comptes/edition-utilisateur";
 import type { Poste } from "@/components/droits/postes";
+import { filtrerSouple, texteCherchable } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, Segments, ZoneFichier, cx, useConfirmation } from "@/components/ui";
 import { api, useApi, type Role } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
+import { preparer } from "@/lib/recherche-souple";
 import { CATEGORIES_STRUCTURES, categorieStructure, typeStructure } from "@/lib/structures";
 
 interface Structure {
@@ -127,6 +129,9 @@ export default function Organigramme() {
   // Postes de la DGRHAS (arrêté 8271) et rôles enregistrés : le compte d'un poste reçoit le rôle du poste
   const postes = useApi<Poste[]>(peut.modifierConfiguration(profil.role) && vue === "dgrhas" ? "/droits/postes" : null);
   const droits = useApi<{ rolesPerso?: Record<string, { libelle: string; base: Role }> }>(peut.modifierConfiguration(profil.role) ? "/droits" : null);
+  // Postes vacants dont une fiche porte déjà la fonction du chef (05/12/2026)
+  const proposes = useApi<Propose[]>(profil.role === "DG" ? "/structures/responsables-proposes" : null);
+  const proposeDe = useMemo(() => new Map((proposes.donnees ?? []).map((p) => [p.structureId, p])), [proposes.donnees]);
   // Création d'un compte depuis une structure (id), modification d'un compte, code du compte créé
   const [aCreer, setACreer] = useState<number | null>(null);
   const [compteEdite, setCompteEdite] = useState<Utilisateur | null>(null);
@@ -428,6 +433,18 @@ export default function Organigramme() {
                 ) : (
                   <span className="text-or-700">poste vacant</span>
                 )}
+                {/* La fiche d'une personne de la structure porte déjà la fonction : la proposer */}
+                {!s.responsable && proposeDe.get(s.id) && (
+                  <button
+                    type="button"
+                    onClick={() => setNomination(s)}
+                    title="Sa fiche du personnel porte déjà la fonction de ce poste : cliquer pour la nommer"
+                    className="ml-1.5 inline-flex cursor-pointer items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 font-medium text-sky-800 ring-1 ring-sky-200 hover:bg-sky-100"
+                  >
+                    <UserRound className="size-3" />
+                    {proposeDe.get(s.id)!.candidats.length === 1 ? `proposé : ${proposeDe.get(s.id)!.candidats[0].nom}` : `${proposeDe.get(s.id)!.candidats.length} fiches proposées`}
+                  </button>
+                )}
               </span>
               {comptes.donnees &&
                 (() => {
@@ -625,6 +642,20 @@ export default function Organigramme() {
           </Bouton>
         </div>
       )}
+      {profil.role === "DG" && !!proposes.donnees?.length && (
+        <ResponsablesProposes
+          proposes={proposes.donnees}
+          voir={(id) => {
+            const s = parId.get(id);
+            if (s) setNomination(s);
+          }}
+          apres={(texte) => {
+            setMessage({ ton: "vert", texte });
+            structures.recharger();
+            proposes.recharger();
+          }}
+        />
+      )}
       {dg && (
         <Suspense fallback={null}>
           <StructuresACompleter
@@ -738,11 +769,13 @@ export default function Organigramme() {
       {nomination && (
         <Responsable
           s={nomination}
+          propose={proposeDe.get(nomination.id)}
           fermer={() => setNomination(null)}
           apres={(texte) => {
             setNomination(null);
             setMessage({ ton: "vert", texte });
             structures.recharger();
+            proposes.recharger();
           }}
         />
       )}
@@ -820,7 +853,15 @@ function Attributions({ s, fermer }: { s: Structure; fermer: () => void }) {
           {a.donnees.code && peut.parametrer(profil.role) && (
             <p className="rounded-xl bg-marque-50 px-3 py-2 text-marque-800">
               Ce qu’il fait dans le système : rôle « {a.donnees.libelle} ».{" "}
-              <Link href="/administration/droits" className="font-medium underline">
+              {/* La page des droits s'ouvre déjà sur ce poste (ou ce rôle), pas à chercher de nouveau */}
+              <Link
+                href={
+                  ["DIRECTION_DGRHAS", "SERVICE_DGRHAS", "BUREAU_DGRHAS"].includes(s.type)
+                    ? `/administration/droits?poste=${s.id}`
+                    : `/administration/droits?role=${encodeURIComponent(a.donnees.code)}`
+                }
+                className="font-medium underline"
+              >
                 Voir ses rubriques
               </Link>
             </p>
@@ -832,10 +873,13 @@ function Attributions({ s, fermer }: { s: Structure; fermer: () => void }) {
 }
 
 /** Responsable en poste d'une structure (agent de la base du personnel), ou intérim ; vide : vacant. */
-function Responsable({ s, fermer, apres }: { s: Structure; fermer: () => void; apres: (t: string) => void }) {
+function Responsable({ s, propose, fermer, apres }: { s: Structure; propose?: Propose; fermer: () => void; apres: (t: string) => void }) {
   const [q, setQ] = useState("");
   const [recherche, setRecherche] = useState("");
-  const [choisi, setChoisi] = useState<{ id: number; nom: string } | null>(s.responsable);
+  // Une seule fiche porte la fonction du poste : déjà choisie
+  const [choisi, setChoisi] = useState<{ id: number; nom: string } | null>(
+    () => s.responsable ?? (propose?.candidats.length === 1 ? { id: propose.candidats[0].agentId, nom: propose.candidats[0].nom } : null),
+  );
   const [interim, setInterim] = useState(s.responsableInterim);
   const [erreur, setErreur] = useState<string | null>(null);
   const agents = useApi<{ lignes: { id: number; nomComplet: string; numeroFiche: string; structureNom: string | null; lieuService: string | null }[] }>(
@@ -848,8 +892,18 @@ function Responsable({ s, fermer, apres }: { s: Structure; fermer: () => void; a
   const enregistrer = async (agentId: number | null) => {
     setErreur(null);
     try {
-      await api.put(`/structures/${s.id}/responsable`, { agentId, interim });
-      apres(agentId ? `${s.posteResponsable} de « ${s.sigle} » : ${choisi?.nom}${interim ? " (intérim)" : ""}.` : `« ${s.sigle} » : poste de ${s.posteResponsable.toLowerCase()} vacant.`);
+      const r = await api.put<{ poste?: string; fiche?: { fonction?: string; rattachee?: boolean; retiree?: string } }>(`/structures/${s.id}/responsable`, { agentId, interim });
+      const f = r?.fiche ?? {};
+      // Ce que la fiche du personnel a reçu, en une phrase
+      const suite = [
+        f.fonction && `sa fiche porte maintenant « ${f.fonction} »`,
+        f.rattachee && `elle est rattachée à « ${s.sigle} »`,
+        f.retiree && `la fiche de ${f.retiree} ne porte plus cette fonction`,
+      ].filter(Boolean);
+      apres(
+        (agentId ? `${r?.poste ?? s.posteResponsable} de « ${s.sigle} » : ${choisi?.nom}${interim ? " (intérim)" : ""}.` : `« ${s.sigle} » : poste de ${s.posteResponsable.toLowerCase()} vacant.`) +
+          (suite.length ? ` ${suite.join(" ; ").replace(/^./, (c) => c.toUpperCase())}.` : ""),
+      );
     } catch (e) {
       setErreur((e as Error).message);
     }
@@ -858,6 +912,28 @@ function Responsable({ s, fermer, apres }: { s: Structure; fermer: () => void; a
     <Modale titre={`${s.posteResponsable} — ${s.sigle}`} ouverte fermer={fermer}>
       <div className="space-y-3">
         <p className="text-[12px] text-zinc-500">Choisissez l’agent qui occupe le poste, dans la base du personnel.{s.type === "ETABLISSEMENT" ? " La recherche se limite aux agents rattachés à cette école." : ""}</p>
+        {/* Fiches de la structure qui portent déjà la fonction du poste */}
+        {!s.responsable && !!propose?.candidats.length && (
+          <div className="rounded-xl bg-sky-50 px-3 py-2 text-[12px] text-sky-900 ring-1 ring-sky-100">
+            <p className="mb-1 font-medium">{propose.candidats.length === 1 ? "Sa fiche du personnel porte déjà cette fonction :" : `${propose.candidats.length} fiches de « ${s.sigle} » portent cette fonction, choisissez :`}</p>
+            <div className="flex flex-wrap gap-1.5">
+              {propose.candidats.map((c) => (
+                <button
+                  key={c.agentId}
+                  type="button"
+                  onClick={() => setChoisi({ id: c.agentId, nom: c.nom })}
+                  className={cx(
+                    "cursor-pointer rounded-full px-2.5 py-1 text-left ring-1",
+                    choisi?.id === c.agentId ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-encre ring-sky-200 hover:ring-sky-400",
+                  )}
+                >
+                  <span className="font-medium">{c.nom}</span>
+                  <span className={cx("ml-1.5", choisi?.id === c.agentId ? "text-marque-100" : "text-zinc-500")}>« {c.fonction} »</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         {choisi && (
           <div className="flex items-center gap-2 rounded-xl bg-marque-50 px-3 py-2 text-[13px]">
             <UserRound className="size-4 text-marque-700" />
@@ -886,7 +962,14 @@ function Responsable({ s, fermer, apres }: { s: Structure; fermer: () => void; a
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" checked={interim} onChange={(e) => setInterim(e.target.checked)} /> Il n’assure qu’un intérim
         </label>
-        <p className="text-[12px] text-zinc-500">Son compte se crée avec le bouton « Créer le compte » de la ligne de la structure.</p>
+        <p className="text-[12px] text-zinc-500">
+          {interim
+            ? "Un intérim garde sa fiche telle quelle : il a son propre poste."
+            : propose?.candidats.some((c) => c.agentId === choisi?.id)
+              ? "Sa fiche porte déjà cette fonction : elle est gardée telle quelle."
+              : `Sa fiche du personnel suit : « ${s.posteResponsable} » dans « Fonction dans la structure », rattachée à « ${s.sigle} ».`}{" "}
+          Son compte se crée avec le bouton « Créer le compte » de la ligne de la structure.
+        </p>
         {erreur && <Alerte>{erreur}</Alerte>}
       </div>
       <div className="mt-5 flex justify-end gap-2">
@@ -1006,6 +1089,135 @@ function EditionStructure({ s, liste, fermer, apres }: { s: Edition; liste: Stru
  * Import des établissements et des inspections (fichier remis par le DG) : chaque école est rangée
  * dans son inspection et son département. Ensuite, on choisit l'école dans une liste au lieu de la taper.
  */
+/** Poste vacant dont des fiches de la structure portent déjà la fonction du chef. */
+interface Propose {
+  structureId: number;
+  type: string;
+  sigle: string;
+  nom: string;
+  departementId: number | null;
+  poste: string;
+  candidats: { agentId: number; nom: string; matricule: string | null; fonction: string }[];
+}
+
+/**
+ * La fiche du personnel dit déjà qui tient le poste (« Directrice de cabinet » au Cabinet) alors que
+ * l'organigramme le dit vacant (utilisateur, 05/12/2026) : une ligne, et la liste pour les nommer,
+ * un par un ou les sûrs (une seule fiche) en une fois.
+ */
+function ResponsablesProposes({ proposes, voir, apres }: { proposes: Propose[]; voir: (id: number) => void; apres: (t: string) => void }) {
+  const { refs } = useSession();
+  const [ouvert, setOuvert] = useState(false);
+  const [q, setQ] = useState("");
+  const [enCours, setEnCours] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [confirmation, demander] = useConfirmation();
+  const surs = proposes.filter((p) => p.candidats.length === 1);
+  const dep = (id: number | null) => refs.departements.find((d) => d.id === id)?.nom ?? "";
+  const prepares = useMemo(
+    () =>
+      proposes.map((p) => {
+        const texte = texteCherchable([p.sigle, p.nom, p.poste, dep(p.departementId), ...p.candidats.map((c) => `${c.nom} ${c.fonction}`)].join(" "));
+        return { item: p, prepare: preparer(texte), texte };
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [proposes, refs.departements],
+  );
+  const trouves = filtrerSouple(q, prepares, 300);
+  const nommer = async (structures: number[] | null, n: number) => {
+    if (!(await demander(`Nommer ${n} responsable(s) ? Chacun reçoit la fonction du poste sur sa fiche et y est rattaché.`, "Oui, nommer"))) return;
+    setEnCours(true);
+    setErreur(null);
+    try {
+      const r = await api.post<{ nommes: number; aChoisir: number }>("/structures/responsables-proposes/nommer", { structures });
+      apres(`${r.nommes} responsable(s) nommé(s).${r.aChoisir ? ` ${r.aChoisir} poste(s) ont plusieurs fiches : à choisir un par un.` : ""}`);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnCours(false);
+    }
+  };
+  return (
+    <>
+      <button
+        type="button"
+        onClick={() => setOuvert(true)}
+        className="flex w-full cursor-pointer flex-wrap items-center gap-2 rounded-2xl bg-sky-50 px-4 py-3 text-left text-[13px] text-sky-900 ring-1 ring-sky-100 hover:bg-sky-100"
+      >
+        <UserRound className="size-4 shrink-0" />
+        <span>
+          <b>{proposes.length} poste(s) vacant(s)</b> ont déjà leur titulaire dans les fiches du personnel (sa fonction y est écrite). Les nommer →
+        </span>
+      </button>
+      {ouvert && (
+        <Modale titre="Responsables trouvés dans les fiches" ouverte fermer={() => setOuvert(false)} large>
+          <div className="space-y-3 text-[13px]">
+            <p className="text-zinc-600">
+              La fiche de ces personnes porte la fonction du chef de leur structure, mais l’organigramme dit le poste vacant. Nommez-les : la structure aura son
+              responsable, et la fiche gardera sa fonction.
+            </p>
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" />
+              <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher une structure, un nom, un département…" className="w-full pl-9" />
+            </div>
+            <ul className="max-h-[55vh] divide-y divide-zinc-100 overflow-y-auto rounded-xl ring-1 ring-zinc-200">
+              {trouves.map((p) => (
+                <li key={p.structureId} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+                  <div className="min-w-0 flex-1 basis-56">
+                    <p className="truncate font-medium text-encre">
+                      {p.sigle}
+                      {p.nom !== p.sigle && <span className="ml-1.5 font-normal text-zinc-500">{p.nom}</span>}
+                    </p>
+                    <p className="text-[11px] text-zinc-500">
+                      {p.poste}
+                      {p.departementId ? ` · ${dep(p.departementId)}` : ""}
+                    </p>
+                  </div>
+                  <div className="min-w-0 flex-1 basis-56 text-[12px]">
+                    {p.candidats.map((c) => (
+                      <p key={c.agentId} className="truncate">
+                        <span className="font-medium">{c.nom}</span> <span className="text-zinc-500">« {c.fonction} »</span>
+                      </p>
+                    ))}
+                  </div>
+                  {p.candidats.length === 1 ? (
+                    <Bouton disabled={enCours} onClick={() => void nommer([p.structureId], 1)}>
+                      Nommer
+                    </Bouton>
+                  ) : (
+                    <Bouton
+                      onClick={() => {
+                        setOuvert(false);
+                        voir(p.structureId);
+                      }}
+                    >
+                      Choisir
+                    </Bouton>
+                  )}
+                </li>
+              ))}
+              {!trouves.length && <li className="px-3 py-3 text-zinc-500">Rien ne correspond à « {q} ».</li>}
+            </ul>
+            {erreur && <Alerte>{erreur}</Alerte>}
+          </div>
+          <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+            <span className="mr-auto text-[12px] text-zinc-500">
+              {surs.length} sans hésitation (une seule fiche) · {proposes.length - surs.length} à choisir
+            </span>
+            <Bouton onClick={() => setOuvert(false)}>Fermer</Bouton>
+            {surs.length > 0 && (
+              <Bouton variante="principal" disabled={enCours} onClick={() => void nommer(null, surs.length)}>
+                {surs.length === 1 ? "Nommer sans hésitation" : `Nommer les ${surs.length} sans hésitation`}
+              </Bouton>
+            )}
+          </div>
+          {confirmation}
+        </Modale>
+      )}
+    </>
+  );
+}
+
 interface GroupeACompleter {
   code: string;
   libelle: string;

@@ -2,7 +2,8 @@
 
 import { Eye, EyeOff, KeyRound, LayoutList, Pencil, Plus, RotateCcw, Search, Trash2, Undo2, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { filtrerSouple, ListeCherchable, type ElementCherchable } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Segments, cx } from "@/components/ui";
@@ -69,6 +70,11 @@ const ORIGINES_STRUCTURE = ["personnel", "demandes", "structures"];
 const LIEN = "inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-4 py-2 text-[13px] font-medium text-encre hover:border-marque-300 [&>svg]:size-4";
 /** « ?personne=<id> » : la page s'ouvre sur cette personne (lien depuis Utilisateurs). */
 const personneDemandee = () => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("personne"));
+/**
+ * « ?poste=<structure> » ou « ?role=<code> » (lien « Voir ses rubriques » des attributions, dans
+ * l'organigramme) : la page s'ouvre déjà sur ce poste ou ce rôle (05/12/2026).
+ */
+const demande = (cle: "poste" | "role") => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(cle));
 
 /** « MOUKOKO Jean Pierre » → « MJ » */
 const initiales = (nom: string) =>
@@ -103,11 +109,13 @@ export default function Droits() {
   const { profil } = useSession();
   const config = useApi<ConfigDroits>(peut.parametrer(profil.role) ? "/droits" : null);
   const comptes = useApi<Compte[]>(peut.parametrer(profil.role) ? "/utilisateurs" : null);
-  const [mode, setMode] = useState<"role" | "personne" | "postes">(() => (personneDemandee() ? "personne" : "postes"));
+  const [mode, setMode] = useState<"role" | "personne" | "postes">(() => (personneDemandee() ? "personne" : demande("role") && !demande("poste") ? "role" : "postes"));
   // « Voir ce que voit » : le menu du rôle ou de la personne choisis, calculé comme pour eux
   const [apercu, setApercu] = useState(false);
   // Rôle du système, ou code d'un rôle créé (« PERSO_… »)
-  const [role, setRole] = useState<string>("AGENT");
+  const [role, setRole] = useState<string>(() => demande("role") ?? "AGENT");
+  // Poste de la DGRHAS demandé par le lien (id de sa structure)
+  const [posteDemande, setPosteDemande] = useState(() => Number(demande("poste")) || null);
   const [nouveauRole, setNouveauRole] = useState<{ libelle: string; base: Role; vide: boolean } | null>(null);
   const [personne, setPersonne] = useState(() => personneDemandee() ?? "");
   const [q, setQ] = useState("");
@@ -323,6 +331,22 @@ export default function Droits() {
 
   return (
     <div className="space-y-6">
+      <Suspense fallback={null}>
+        <LireLien
+          appliquer={(l) => {
+            if (l.personne) {
+              setMode("personne");
+              setPersonne(l.personne);
+            } else if (l.poste) {
+              setMode("postes");
+              setPosteDemande(l.poste);
+            } else if (l.role) {
+              setMode("role");
+              setRole(l.role);
+            }
+          }}
+        />
+      </Suspense>
       <EnTete
         titre="Droits par rubrique"
         sousTitre="Qui voit quoi, qui fait quoi. Pour un rôle, ou pour une personne, choisissez pour chaque rubrique du menu : masquée (ni vue, ni lue, ni modifiée, même par une autre adresse), en lecture seule, ou ouverte. Sans choix, la rubrique reste comme d’origine. En vert : ce que la personne voit et où elle travaille."
@@ -362,6 +386,8 @@ export default function Droits() {
       >
         {mode === "postes" ? (
           <PostesDgrhas
+            key={posteDemande ?? "aucun"}
+            initial={posteDemande}
             brouillon={brouillon}
             enregistre={enregistre!}
             changer={changer}
@@ -793,4 +819,19 @@ export default function Droits() {
       </div>
     </div>
   );
+}
+
+/**
+ * Lien vers cette page (« ?personne= », « ?poste= », « ?role= ») : appliqué à l'arrivée, y compris
+ * quand on vient d'une autre page de l'application (l'adresse n'est lue qu'une fois rendue).
+ */
+function LireLien({ appliquer }: { appliquer: (l: { personne: string | null; poste: number | null; role: string | null }) => void }) {
+  const sp = useSearchParams();
+  const cle = sp.toString();
+  useEffect(() => {
+    if (cle) appliquer({ personne: sp.get("personne"), poste: Number(sp.get("poste")) || null, role: sp.get("role") });
+    // une fois par adresse
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cle]);
+  return null;
 }
