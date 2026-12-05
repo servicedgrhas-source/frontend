@@ -53,7 +53,7 @@ export function libelleRattachement(r: string) {
  */
 export const CATEGORIES_STRUCTURES: Record<string, { libelle: string; types: string[] }> = {
   MINISTERE: { libelle: "Ministère", types: ["MINISTERE"] },
-  CABINET: { libelle: "Cabinet et directions rattachées", types: ["CABINET"] },
+  CABINET: { libelle: "Cabinet et ce qui lui est rattaché", types: ["CABINET"] },
   INSPECTION_GENERALE: { libelle: "Inspection générale", types: ["INSPECTION_GENERALE"] },
   DIRECTIONS_GENERALES: { libelle: "Directions générales", types: ["DIRECTION_GENERALE", "DGRHAS"] },
   ORGANISMES: { libelle: "Organismes sous tutelle", types: ["ORGANISME_TUTELLE"] },
@@ -65,8 +65,11 @@ export const CATEGORIES_STRUCTURES: Record<string, { libelle: string; types: str
   BUREAUX: { libelle: "Bureaux", types: ["BUREAU", "BUREAU_DGRHAS"] },
 };
 
-/** La ligne du tableau de bord où compte une structure (son type ; une direction du Cabinet : Cabinet). */
+/**
+ * La ligne du tableau de bord où compte une structure : son type ; ce qui est rattaché directement au
+ * Cabinet (secrétariat central, protocole, sécurité, directions, organismes sous tutelle) : Cabinet.
+ */
 export function categorieStructure(s: { type: string; parentId: number | null }, typeDuParent: (id: number) => string | undefined): string | null {
-  if (s.type === "DIRECTION_CENTRALE" && s.parentId && typeDuParent(s.parentId) === "CABINET") return "CABINET";
+  if (s.parentId && typeDuParent(s.parentId) === "CABINET") return "CABINET";
   return Object.entries(CATEGORIES_STRUCTURES).find(([, c]) => c.types.includes(s.type))?.[0] ?? null;
 }

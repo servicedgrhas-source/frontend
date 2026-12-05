@@ -191,6 +191,24 @@ export default function Organigramme() {
     !!visibles || (bascules.get(s.id) ?? (defaut === "tout" ? true : defaut === "rien" ? false : vue !== "departements" || profondeur < 1));
   const basculer = (s: Structure, profondeur: number) => setBascules((m) => new Map(m).set(s.id, !estOuvert(s, profondeur)));
 
+  /**
+   * Montre une structure à sa place dans l'organigramme (DG, 05/12/2026) : la bonne vue, ses
+   * supérieures et elle-même dépliées (on voit ce qui lui est rattaché), surlignée.
+   */
+  function voir(s: Structure) {
+    const departemental = ["ETABLISSEMENT", "INSPECTION", "DDEPPSA", "SERVICE_DEPARTEMENTAL"].includes(s.type);
+    setVue(departemental ? "departements" : s.type.endsWith("_DGRHAS") || s.type === "DGRHAS" ? "dgrhas" : "centrale");
+    if (departemental && s.departementId) setDepartement(String(s.departementId));
+    setQ("");
+    const ouvertes = new Map<number, boolean>();
+    for (let x: Structure | undefined = s, k = 0; x && k < 20; k++, x = x.parentId ? parId.get(x.parentId) : undefined) ouvertes.set(x.id, true);
+    setBascules(ouvertes);
+    setTimeout(() => {
+      document.querySelector(`[data-structure="${s.id}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      eclairer(s.id);
+    }, 200);
+  }
+
   function eclairer(id: number) {
     setEclaire(id);
     if (minuterie.current) clearTimeout(minuterie.current);
@@ -302,6 +320,7 @@ export default function Organigramme() {
             e.preventDefault();
             deposer(s, z);
           }}
+          data-structure={s.id}
           className={cx(
             "group relative flex flex-wrap items-center gap-x-3 gap-y-1 rounded-2xl border px-3 py-2 transition-[background-color,box-shadow,opacity] duration-300",
             s.actif ? "border-zinc-200 bg-white" : "border-zinc-200 bg-zinc-50 text-zinc-400",
@@ -445,16 +464,7 @@ export default function Organigramme() {
       </Annonce>
       {/* Une ligne du tableau de bord (« Cabinet », « Organismes sous tutelle »…) : ses structures, en liste */}
       <Suspense fallback={null}>
-        <ListeCategorie
-          liste={liste}
-          ouvrir={(s) => {
-            const departemental = ["ETABLISSEMENT", "INSPECTION", "DDEPPSA"].includes(s.type);
-            setVue(departemental ? "departements" : s.type.endsWith("_DGRHAS") ? "dgrhas" : "centrale");
-            if (departemental && s.departementId) setDepartement(String(s.departementId));
-            setBascules(new Map());
-            setQ(s.nom);
-          }}
-        />
+        <ListeCategorie liste={liste} ouvrir={voir} />
       </Suspense>
       <div className="flex flex-wrap items-center gap-3">
         <Segments
@@ -1373,10 +1383,20 @@ function ListeCategorie({ liste, ouvrir }: { liste: Structure[]; ouvrir: (s: Str
   const { refs } = useSession();
   const cle = params.get("liste");
   const categorie = cle ? CATEGORIES_STRUCTURES[cle] : undefined;
-  if (!cle || !categorie) return null;
   const parId = new Map(liste.map((s) => [s.id, s]));
-  const lignes = liste.filter((s) => s.actif && categorieStructure(s, (id) => parId.get(id)?.type) === cle);
+  const lignes = categorie ? liste.filter((s) => s.actif && categorieStructure(s, (id) => parId.get(id)?.type) === cle) : [];
   const fermer = () => router.replace("/administration/organigramme");
+  // Une ligne qui n'est qu'une structure (Cabinet, Ministère, Inspection générale) : droit à sa place
+  const seules = lignes.filter((s) => categorie?.types.includes(s.type));
+  const directe = seules.length === 1 ? seules[0] : null;
+  const fait = useRef<number | null>(null);
+  useEffect(() => {
+    if (!directe || fait.current === directe.id) return;
+    fait.current = directe.id;
+    ouvrir(directe);
+    router.replace("/administration/organigramme");
+  }, [directe, ouvrir, router]);
+  if (!cle || !categorie || directe) return null;
   return (
     <Carte
       titre={`${categorie.libelle} (${lignes.length})`}
