@@ -3,12 +3,14 @@
 import { Eye, EyeOff, KeyRound, LayoutList, Pencil, Plus, RotateCcw, Search, Trash2, Undo2, UserPlus, Users } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { filtrerSouple, ListeCherchable, type ElementCherchable } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Segments, cx } from "@/components/ui";
 import { api, useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
 import { ApercuMenu, droitsDuRole, PostesDgrhas } from "@/components/droits/postes";
 import { ESPACES } from "@/lib/espaces";
 import { peut, ROLES } from "@/lib/libelles";
+import { preparer } from "@/lib/recherche-souple";
 
 interface ConfigDroits {
   /** Rôles du système et rôles créés (« PERSO_… »). */
@@ -109,6 +111,8 @@ export default function Droits() {
   const [nouveauRole, setNouveauRole] = useState<{ libelle: string; base: Role; vide: boolean } | null>(null);
   const [personne, setPersonne] = useState(() => personneDemandee() ?? "");
   const [q, setQ] = useState("");
+  // « Ajouter une personne à ce rôle » : la recherche s'ouvre au clic
+  const [ajout, setAjout] = useState(false);
   // Changements pas encore enregistrés (vide : le réglage enregistré)
   const [modifs, setModifs] = useState<Reglages | null>(null);
   const [enCours, setEnCours] = useState(false);
@@ -168,6 +172,18 @@ export default function Droits() {
         ? { ...(videCible ? {} : (brouillon.roles[roleCible] ?? {})), ...(persoDuCompte ? (brouillon.roles[persoDuCompte] ?? {}) : {}) }
         : {};
   const membres = (code: string) => tousComptes.filter((u) => brouillon.attributions[u.id] === code);
+  /** Comptes actifs d'un rôle : ceux du rôle du système sans rôle créé, ou ceux du rôle créé. */
+  const nbComptesRole = (code: string) =>
+    persos[code] ? membres(code).filter((u) => u.actif).length : tousComptes.filter((u) => u.actif && u.role === code && !brouillon.attributions[u.id]).length;
+  const elementsRoles: ElementCherchable[] = [
+    ...rolesReglables.map((k) => ({ cle: k, titre: nomRole(k), groupe: "Rôles du système", fin: nbComptesRole(k) || undefined })),
+    ...Object.keys(persos)
+      .filter((k) => k.startsWith("PERSO_POSTE_"))
+      .map((k) => ({ cle: k, titre: nomRole(k), detail: `à partir de « ${ROLES[persos[k].base]} »`, groupe: "Postes de la DGRHAS (arrêté 8271)", mots: k.replace("PERSO_POSTE_", "").replace(/_/g, " "), fin: nbComptesRole(k) || undefined })),
+    ...Object.keys(persos)
+      .filter((k) => !k.startsWith("PERSO_POSTE_"))
+      .map((k) => ({ cle: k, titre: nomRole(k), detail: `à partir de « ${ROLES[persos[k].base]} »${persos[k].vide ? " · compte vide" : ""}`, groupe: "Rôles créés", fin: nbComptesRole(k) || undefined })),
+  ];
 
   /** Rubriques du menu tel qu'il est rangé, une seule fois chacune, par domaine. */
   const vues = new Set<string>();
@@ -251,14 +267,18 @@ export default function Droits() {
   };
 
   const nbReglages = Object.keys(reglages).length;
-  const trouves = (
-    q.trim()
-      ? tousComptes.filter((u) => simple(`${u.nom} ${u.email} ${ROLES[u.role] ?? ""} ${nomRole(brouillon.attributions[u.id] ?? "")}`).includes(simple(q.trim())))
-      : tousComptes
-  )
-    // Comptes actifs d'abord, puis par nom
-    .sort((a, b) => Number(b.actif) - Number(a.actif) || a.nom.localeCompare(b.nom, "fr"))
-    .slice(0, 50);
+  // Recherche souple : fautes, accents, ordre des mots, début d'un mot (DG, 05/12/2026)
+  const trouves = q.trim()
+    ? filtrerSouple(
+        q,
+        tousComptes.map((u) => {
+          const texte = `${u.nom} ${u.email} ${ROLES[u.role] ?? ""} ${nomRole(brouillon.attributions[u.id] ?? "")}`;
+          return { item: u, prepare: preparer(texte), texte };
+        }),
+        50,
+      )
+    : // Comptes actifs d'abord, puis par nom
+      [...tousComptes].sort((a, b) => Number(b.actif) - Number(a.actif) || a.nom.localeCompare(b.nom, "fr")).slice(0, 50);
 
   const changer = (f: (n: Reglages) => void) =>
     setBrouillon((b) => {
@@ -354,54 +374,28 @@ export default function Droits() {
               setRole(code);
               setMode("role");
             }}
-            apresCompte={() => {
-              comptes.recharger();
-              config.recharger();
-            }}
           />
         ) : mode === "role" ? (
-          <div className="space-y-4">
-            {/* (04/12/2026) Les rôles en boutons : « rien n'indiquait qu'il y avait une liste à dérouler » */}
-            {[
-              { titre: "Rôles du système", codes: rolesReglables as string[] },
-              { titre: "Rôles des postes de la DGRHAS (arrêté)", codes: Object.keys(persos).filter((k) => k.startsWith("PERSO_POSTE_")) },
-              { titre: "Rôles créés", codes: Object.keys(persos).filter((k) => !k.startsWith("PERSO_POSTE_")) },
-            ]
-              .filter((g) => g.codes.length)
-              .map((g) => (
-                <div key={g.titre}>
-                  <p className="mb-1.5 text-[12px] font-semibold text-zinc-500">
-                    {g.titre} ({g.codes.length}) — cliquez sur un rôle pour le régler
-                  </p>
-                  <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto">
-                    {g.codes.map((k) => (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => setRole(k)}
-                        className={cx(
-                          "cursor-pointer rounded-full border px-3 py-1.5 text-[12px]",
-                          role === k ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre hover:border-marque-300",
-                        )}
-                      >
-                        {nomRole(k)}
-                        {membres(k).length ? <span className={cx("ml-1.5", role === k ? "text-white/80" : "text-zinc-400")}>· {membres(k).length}</span> : null}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            <div className="flex flex-wrap gap-2">
+          // (05/12/2026) Les rôles en liste avec recherche : 50 rôles en pastilles empilées ne se lisaient pas
+          <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+            <div className="space-y-2">
+              <ListeCherchable
+                elements={elementsRoles}
+                valeur={role}
+                choisir={(k) => {
+                  setRole(k);
+                  setNouveauRole(null);
+                }}
+                placeholder="Chercher un rôle (carrières, RH, visiteur…)"
+                hauteur="max-h-96"
+              />
               <Bouton variante="secondaire" disabled={lecture} onClick={() => setNouveauRole({ libelle: "", base: "AGENT", vide: false })}>
                 <Plus className="size-4" /> Créer un rôle
               </Bouton>
-              <Bouton variante="secondaire" onClick={() => setApercu(true)}>
-                <LayoutList className="size-4" /> Voir ce que voit « {nomRole(role)} »
-              </Bouton>
             </div>
-            {nouveauRole && (
-              <div className="max-w-2xl rounded-2xl border border-marque-200 bg-marque-50/50 p-4">
-                <p className="mb-3 text-[13px] font-semibold text-encre">Nouveau rôle</p>
+            {nouveauRole ? (
+              <div className="rounded-2xl border border-marque-200 bg-marque-50/50 p-4">
+                <p className="mb-3 text-[14px] font-semibold text-encre">Nouveau rôle</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="text-[12px] text-zinc-600">
                     Nom du rôle
@@ -427,19 +421,16 @@ export default function Droits() {
                   <input type="checkbox" className="mt-0.5" checked={nouveauRole.vide} onChange={(e) => setNouveauRole({ ...nouveauRole, vide: e.target.checked })} />
                   <span>
                     <b>Compte vide : partir de rien</b>
-                    <span className="block text-[12px] text-zinc-500">
-                      Le compte ne voit et ne fait que les rubriques que vous ouvrez ici (par exemple seulement « Saisie des dossiers » de l’enrôlement). Tout le
-                      reste lui est fermé, même en lecture.
-                    </span>
+                    <span className="block text-[12px] text-zinc-500">Il ne voit et ne fait que les rubriques que vous lui ouvrez. Tout le reste lui est fermé, même en lecture.</span>
                   </span>
                 </label>
                 <p className="mt-2 text-[12px] text-zinc-500">
                   {nouveauRole.vide
-                    ? "Le rôle de départ ne sert plus qu’à son niveau dans les circuits (un agent saisit, un chef de service contrôle) : aucune rubrique ne lui vient de lui."
-                    : "Le nouveau rôle a d’abord les mêmes rubriques et les mêmes boutons que le rôle de départ ; vous ouvrez, mettez en lecture seule ou masquez ensuite ses rubriques."}
+                    ? "Le rôle de départ ne sert plus qu’à son niveau dans les circuits (un agent saisit, un chef de service contrôle)."
+                    : "Il a d’abord les mêmes rubriques et les mêmes boutons que le rôle de départ ; vous réglez ensuite ses rubriques."}
                 </p>
                 <div className="mt-3 flex gap-2">
-                  <Bouton disabled={!nouveauRole.libelle.trim()} onClick={creerRole}>
+                  <Bouton variante="principal" disabled={!nouveauRole.libelle.trim()} onClick={creerRole}>
                     Créer le rôle
                   </Bouton>
                   <Bouton variante="discret" onClick={() => setNouveauRole(null)}>
@@ -447,69 +438,97 @@ export default function Droits() {
                   </Bouton>
                 </div>
               </div>
-            )}
-            {persos[role] ? (
-              <div className="max-w-2xl rounded-2xl border border-zinc-200 p-4 text-[13px]">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold text-encre">{persos[role].libelle}</span>
-                  <span className="text-zinc-500">· rôle créé, à partir de « {ROLES[persos[role].base]} »</span>
-                  {persos[role].vide && (
+            ) : (
+              <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 text-[13px]">
+                <div className="flex flex-wrap items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[16px] font-semibold text-encre">{nomRole(role)}</p>
+                    <p className="text-[12px] text-zinc-500">
+                      {persos[role]
+                        ? `${role.startsWith("PERSO_POSTE_") ? "Rôle d’un poste de la DGRHAS" : "Rôle créé"}, à partir de « ${ROLES[persos[role].base]} »`
+                        : "Rôle du système"}
+                      {" · "}
+                      {nbComptesRole(role)} compte(s)
+                    </p>
+                  </div>
+                  {persos[role]?.vide && (
                     <span className="rounded-full bg-or-100 px-2.5 py-0.5 text-[11px] font-medium text-or-700" title="Ne voit que les rubriques ouvertes ci-dessous">
                       compte vide
                     </span>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => supprimerRole(role)}
-                    className="ml-auto inline-flex cursor-pointer items-center gap-1 text-[12px] font-medium text-rouge-600 hover:underline"
-                  >
-                    <Trash2 className="size-3.5" /> Supprimer ce rôle
-                  </button>
                 </div>
-                <label className="mt-2 flex cursor-pointer items-center gap-2 text-[12px] text-zinc-600">
-                  <input
-                    type="checkbox"
-                    checked={!!persos[role].vide}
-                    disabled={lecture}
-                    onChange={(e) =>
-                      changer((n) => {
-                        if (e.target.checked) n.rolesPerso[role].vide = true;
-                        else delete n.rolesPerso[role].vide;
-                      })
-                    }
-                  />
-                  Compte vide : ne voit que les rubriques ouvertes ci-dessous, rien d’autre (même pas en lecture)
-                </label>
-                <p className="mt-3 mb-1.5 text-[12px] font-medium text-zinc-600">Personnes qui ont ce rôle ({membres(role).length})</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {membres(role).map((u) => (
-                    <span key={u.id} className="inline-flex items-center gap-1 rounded-full bg-marque-100 px-3 py-1 text-[12px] font-medium text-marque-700">
-                      {u.nom}
-                      <button type="button" aria-label={`Retirer ${u.nom}`} onClick={() => attribuer(u.id, "")} className="cursor-pointer text-marque-700/70 hover:text-rouge-600">
-                        ×
-                      </button>
-                    </span>
-                  ))}
-                  {!membres(role).length && <span className="text-[12px] text-zinc-500">Personne pour l’instant.</span>}
+                <div className="flex flex-wrap gap-2">
+                  <Bouton variante="secondaire" onClick={() => setApercu(true)}>
+                    <LayoutList className="size-4" /> Voir ce que voit ce rôle
+                  </Bouton>
+                  {persos[role] && !lecture && (
+                    <Bouton variante="discret" onClick={() => supprimerRole(role)}>
+                      <Trash2 className="size-4 text-rouge-600" /> Supprimer ce rôle
+                    </Bouton>
+                  )}
                 </div>
-                <div className="mt-3 max-w-md">
-                  <Liste
-                    value=""
-                    aria-label="Ajouter une personne à ce rôle"
-                    onChange={(e) => e.target.value && attribuer(e.target.value, role)}
-                    vide="+ Ajouter une personne à ce rôle…"
-                    options={tousComptes
-                      .filter((u) => u.actif && !BASES_INTERDITES.includes(u.role) && brouillon.attributions[u.id] !== role)
-                      .sort((a, b) => a.nom.localeCompare(b.nom, "fr"))
-                      .map((u) => ({ valeur: u.id, libelle: `${u.nom} — ${nomRole(brouillon.attributions[u.id] ?? u.role)}` }))}
-                  />
-                </div>
-                <p className="mt-2 text-[12px] text-zinc-500">
-                  À l’enregistrement, chaque personne ajoutée prend le rôle « {ROLES[persos[role].base]} » (ses boutons) et les rubriques réglées ci-dessous.
-                </p>
+                {persos[role] ? (
+                  <>
+                    <label className="flex cursor-pointer items-center gap-2 text-[12px] text-zinc-600">
+                      <input
+                        type="checkbox"
+                        checked={!!persos[role].vide}
+                        disabled={lecture}
+                        onChange={(e) =>
+                          changer((n) => {
+                            if (e.target.checked) n.rolesPerso[role].vide = true;
+                            else delete n.rolesPerso[role].vide;
+                          })
+                        }
+                      />
+                      Compte vide : ne voit que les rubriques ouvertes ci-dessous, rien d’autre (même pas en lecture)
+                    </label>
+                    <div>
+                      <p className="mb-1.5 text-[12px] font-medium text-zinc-600">Personnes qui ont ce rôle ({membres(role).length})</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {membres(role).map((u) => (
+                          <span key={u.id} className="inline-flex items-center gap-1 rounded-full bg-marque-100 px-3 py-1 text-[12px] font-medium text-marque-700">
+                            {u.nom}
+                            {!lecture && (
+                              <button type="button" aria-label={`Retirer ${u.nom}`} onClick={() => attribuer(u.id, "")} className="cursor-pointer text-marque-700/70 hover:text-rouge-600">
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ))}
+                        {!membres(role).length && <span className="text-[12px] text-zinc-500">Personne pour l’instant.</span>}
+                      </div>
+                    </div>
+                    {!lecture &&
+                      (ajout ? (
+                        <div className="space-y-1.5">
+                          <ListeCherchable
+                            autoFocus
+                            elements={tousComptes
+                              .filter((u) => u.actif && !BASES_INTERDITES.includes(u.role) && brouillon.attributions[u.id] !== role)
+                              .map((u) => ({ cle: u.id, titre: u.nom, detail: `${nomRole(brouillon.attributions[u.id] ?? u.role)} · ${u.email}`, mots: u.email }))}
+                            choisir={(id) => {
+                              attribuer(id, role);
+                              setAjout(false);
+                            }}
+                            placeholder="Chercher la personne à ajouter…"
+                            hauteur="max-h-56"
+                          />
+                          <button type="button" onClick={() => setAjout(false)} className="cursor-pointer text-[12px] text-zinc-500 hover:underline">
+                            Fermer
+                          </button>
+                        </div>
+                      ) : (
+                        <Bouton variante="discret" onClick={() => setAjout(true)}>
+                          <UserPlus className="size-4" /> Ajouter une personne à ce rôle
+                        </Bouton>
+                      ))}
+                    <p className="text-[12px] text-zinc-500">À l’enregistrement, chaque personne ajoutée prend le rôle « {ROLES[persos[role].base]} » (ses boutons) et les rubriques réglées ci-dessous.</p>
+                  </>
+                ) : (
+                  <p className="text-[12px] text-zinc-500">Vaut pour tous les comptes de ce rôle, sauf ce qui est réglé pour une personne en particulier.</p>
+                )}
               </div>
-            ) : (
-              <p className="text-[12px] text-zinc-500">Vaut pour tous les comptes de ce rôle, sauf ce qui est réglé pour une personne en particulier.</p>
             )}
           </div>
         ) : (

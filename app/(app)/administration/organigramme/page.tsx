@@ -1,13 +1,15 @@
 "use client";
 
-import { BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GitMerge, GripVertical, PencilLine, Plus, Search, Trash2, TriangleAlert, UserRound } from "lucide-react";
+import { BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GitMerge, GripVertical, KeyRound, PencilLine, Plus, Search, Trash2, TriangleAlert, UserPlus, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PropositionsEcoles } from "@/components/banque-mondiale/propositions";
+import { CodeDuNouveauCompte, EditionUtilisateur, roleCourt, type CompteImpose, type Utilisateur } from "@/components/comptes/edition-utilisateur";
+import type { Poste } from "@/components/droits/postes";
 import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, Segments, ZoneFichier, cx, useConfirmation } from "@/components/ui";
-import { api, useApi } from "@/lib/api";
+import { api, useApi, type Role } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 import { CATEGORIES_STRUCTURES, categorieStructure, typeStructure } from "@/lib/structures";
@@ -120,8 +122,15 @@ const cle = (t: string) =>
 export default function Organigramme() {
   const { profil, refs } = useSession();
   const structures = useApi<Structure[]>("/structures");
-  const comptes = useApi<{ structureId: number | null; actif: boolean }[]>(peut.modifierConfiguration(profil.role) ? "/utilisateurs" : null);
+  const comptes = useApi<Utilisateur[]>(peut.modifierConfiguration(profil.role) ? "/utilisateurs" : null);
   const [vue, setVue] = useState<"departements" | "centrale" | "dgrhas">("departements");
+  // Postes de la DGRHAS (arrêté 8271) et rôles enregistrés : le compte d'un poste reçoit le rôle du poste
+  const postes = useApi<Poste[]>(peut.modifierConfiguration(profil.role) && vue === "dgrhas" ? "/droits/postes" : null);
+  const droits = useApi<{ rolesPerso?: Record<string, { libelle: string; base: Role }> }>(peut.modifierConfiguration(profil.role) ? "/droits" : null);
+  // Création d'un compte depuis une structure (id), modification d'un compte, code du compte créé
+  const [aCreer, setACreer] = useState<number | null>(null);
+  const [compteEdite, setCompteEdite] = useState<Utilisateur | null>(null);
+  const [codeNouveau, setCodeNouveau] = useState<{ nom: string; code: string } | null>(null);
   const [departement, setDepartement] = useState(String(refs.departements[0]?.id ?? ""));
   const [edition, setEdition] = useState<Edition | null>(null);
   const [nomination, setNomination] = useState<Structure | null>(null);
@@ -153,7 +162,49 @@ export default function Organigramme() {
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé à la DGRHAS.</Alerte>;
 
   const enfants = (id: number) => parParent.get(id) ?? [];
-  const nbComptes = (id: number) => (comptes.donnees ?? []).filter((c) => c.structureId === id && c.actif).length;
+  /** Comptes actifs d'une structure ; pour une DDEPPSA, aussi les comptes « DDEPPSA » de son département. */
+  const comptesDe = (s: Pick<Structure, "id" | "type" | "departementId">) =>
+    (comptes.donnees ?? []).filter((c) => c.actif && (c.structureId === s.id || (s.type === "DDEPPSA" && c.role === "DDEPPSA" && !c.structureId && c.departementId === s.departementId)));
+  const nbComptes = (id: number) => {
+    const s = parId.get(id);
+    return s ? comptesDe(s).length : 0;
+  };
+
+  /**
+   * Le compte que l'on crée depuis une structure (DG, 05/12/2026 : « un bouton pour ajouter un chef
+   * de bureau… ça ouvre la modale de création, côté rôle c'est déjà prérempli, on ne peut plus le
+   * modifier ») : rôle du poste pour la DGRHAS, DDEPPSA pour une direction départementale, Cabinet,
+   * sinon responsable de structure. null : pas de compte à créer ici (DG), ou postes pas encore lus.
+   */
+  function imposeDe(s: Structure): CompteImpose | null {
+    if (s.type === "DGRHAS") return null;
+    const lieu = s.nom !== s.sigle ? `${s.sigle} · ${s.nom}` : s.sigle;
+    const nom = s.responsable?.nom;
+    if (["DIRECTION_DGRHAS", "SERVICE_DGRHAS", "BUREAU_DGRHAS"].includes(s.type)) {
+      if (!postes.donnees || !droits.donnees) return null;
+      const a = postes.donnees.find((p) => p.structureId === s.id)?.attribution;
+      if (a && !a.code) return null;
+      if (a?.code) {
+        const enregistre = droits.donnees.rolesPerso?.[a.code];
+        return {
+          role: a.base,
+          rolePerso: enregistre ? a.code : null,
+          libelle: enregistre ? enregistre.libelle : roleCourt(a.base),
+          structureId: s.id,
+          lieu,
+          nom,
+          note: enregistre
+            ? undefined
+            : `Le rôle du poste « ${a.libelle} » n’est pas encore enregistré (Droits par rubrique › Les postes de la DGRHAS) : le compte a le rôle « ${roleCourt(a.base)} » en attendant.`,
+        };
+      }
+      const r: Role = s.type === "DIRECTION_DGRHAS" ? "DIRECTEUR" : s.type === "SERVICE_DGRHAS" ? "CHEF_SERVICE" : "AGENT";
+      return { role: r, libelle: roleCourt(r), structureId: s.id, lieu, nom };
+    }
+    if (s.type === "DDEPPSA") return { role: "DDEPPSA", libelle: roleCourt("DDEPPSA"), structureId: null, departementId: s.departementId, lieu, nom };
+    if (s.type === "CABINET") return { role: "CABINET", libelle: roleCourt("CABINET"), structureId: s.id, lieu, nom };
+    return { role: "STRUCTURE", libelle: `${s.posteResponsable} · responsable de structure`, structureId: s.id, departementId: s.departementId, lieu, nom };
+  }
   const racines =
     vue === "departements"
       ? liste.filter((s) => s.type === "DDEPPSA" && String(s.departementId) === departement)
@@ -297,7 +348,6 @@ export default function Organigramme() {
     if (visibles && !visibles.has(s.id)) return null;
     const sous = enfants(s.id);
     const ouvert = !!sous.length && estOuvert(s, profondeur);
-    const n = nbComptes(s.id);
     const t = typeStructure(s.type);
     const Icone = t.icone;
     const freres = freresDe(s);
@@ -379,7 +429,42 @@ export default function Organigramme() {
                   <span className="text-or-700">poste vacant</span>
                 )}
               </span>
-              {comptes.donnees && <span className={n ? "text-marque-700" : "text-or-700"}>{n ? `${n} compte(s)` : "aucun compte"}</span>}
+              {comptes.donnees &&
+                (() => {
+                  const cs = comptesDe(s);
+                  const creable = dg && s.actif && s.type !== "DGRHAS";
+                  return (
+                    <span className="inline-flex flex-wrap items-center gap-1">
+                      {cs.slice(0, 2).map((c) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => setCompteEdite(c)}
+                          title={`Compte : ${c.nom} — ${c.email} (cliquer pour le modifier)`}
+                          className="inline-flex max-w-56 cursor-pointer items-center gap-1 rounded-full bg-marque-50 px-2 py-0.5 font-medium text-marque-700 ring-1 ring-marque-100 hover:bg-marque-100"
+                        >
+                          <KeyRound className="size-3 shrink-0" />
+                          <span className="truncate">{c.nom}</span>
+                        </button>
+                      ))}
+                      {cs.length > 2 && <span className="text-marque-700">+{cs.length - 2}</span>}
+                      {!cs.length && s.type !== "DGRHAS" && <span className="text-or-700">aucun compte</span>}
+                      {creable && (
+                        <button
+                          type="button"
+                          onClick={() => setACreer(s.id)}
+                          title={`Créer un compte pour « ${s.sigle} » (le rôle est déjà choisi)`}
+                          className={cx(
+                            "inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 font-medium",
+                            cs.length ? "text-zinc-500 hover:bg-zinc-100 hover:text-encre" : "bg-or-50 text-or-800 ring-1 ring-or-200 hover:bg-or-100",
+                          )}
+                        >
+                          <UserPlus className="size-3" /> {cs.length ? "un autre" : "Créer le compte"}
+                        </button>
+                      )}
+                    </span>
+                  );
+                })()}
               {s.cycle && <span>{CYCLES[s.cycle] ?? s.cycle}</span>}
               {s.localite && (
                 <span>
@@ -480,22 +565,44 @@ export default function Organigramme() {
             { valeur: "dgrhas", libelle: "DGRHAS (circuit interne)" },
           ]}
         />
-        {vue === "departements" && (
-          <Liste className="w-56" value={departement} onChange={(e) => setDepartement(e.target.value)} options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
-        )}
         <Aide>
           Le circuit d’une demande <strong>remonte</strong> de la structure de l’agent à sa structure supérieure : école → inspection → DDEPPSA, ou service →
           direction centrale → direction générale. Rattachez chaque école à son inspection. Les personnes qui visent les dossiers ont un compte rattaché à leur
           structure (« Administration › Utilisateurs »).
         </Aide>
       </div>
+      {/* Le département (DG, 05/12/2026 : « la combo est trop cachée ») : sous les onglets, d'un clic */}
+      {vue === "departements" && (
+        <div className="rounded-2xl bg-white p-3 shadow-doux">
+          <p className="mb-2 px-1 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">Département</p>
+          <div className="flex flex-wrap gap-1.5">
+            {refs.departements.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                aria-pressed={String(d.id) === departement}
+                onClick={() => {
+                  setDepartement(String(d.id));
+                  setBascules(new Map());
+                }}
+                className={cx(
+                  "cursor-pointer rounded-xl px-3.5 py-2 text-[13px] font-medium transition",
+                  String(d.id) === departement ? "bg-marque-600 text-white shadow-sm" : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 hover:text-encre",
+                )}
+              >
+                {d.nom}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {sansCompte.length > 0 && (
         <Alerte ton="jaune">
           <strong>
             {sansCompte.length} structure(s) n’ont encore aucun compte
           </strong>{" "}
           (signalées « aucun compte » ci-dessous). Une demande qui arrive chez elles <strong>reste bloquée</strong> : personne ne peut la viser. Créez au moins un
-          compte par structure (rôle « Responsable de structure »). En attendant, la DGRHAS peut recopier l’avis porté sur le formulaire papier, et le DG peut
+          compte par structure avec le bouton « Créer le compte » de sa ligne. En attendant, la DGRHAS peut recopier l’avis porté sur le formulaire papier, et le DG peut
           franchir l’étape en écrivant pourquoi.
         </Alerte>
       )}
@@ -578,13 +685,55 @@ export default function Organigramme() {
           </div>
         )}
       </Carte>
-      <p className="text-[12px] text-zinc-500">
-        Les comptes se créent dans{" "}
-        <Link href="/administration" className="font-medium text-marque-700 underline">
-          Administration › Utilisateurs
-        </Link>{" "}
-        : choisissez le rôle « Responsable de structure » et la structure.
-      </p>
+      {dg && (
+        <p className="text-[12px] text-zinc-500">
+          Le compte d’une structure se crée sur sa ligne (« Créer le compte ») : le rôle et la structure y sont déjà choisis. Les autres comptes (visiteur,
+          informatique…) :{" "}
+          <Link href="/administration" className="font-medium text-marque-700 underline">
+            Administration › Utilisateurs
+          </Link>
+          .
+        </p>
+      )}
+      {aCreer &&
+        (() => {
+          const s = parId.get(aCreer);
+          const impose = s ? imposeDe(s) : null;
+          return impose ? (
+            <EditionUtilisateur
+              u={null}
+              impose={impose}
+              fermer={() => setACreer(null)}
+              apres={(cree) => {
+                setACreer(null);
+                comptes.recharger();
+                // La fenêtre du code dit déjà que le compte est créé : pas d'autre message
+                if (cree?.code) setCodeNouveau({ nom: cree.nom, code: cree.code });
+              }}
+            />
+          ) : null;
+        })()}
+      {compteEdite && (
+        <EditionUtilisateur
+          u={compteEdite}
+          fermer={() => setCompteEdite(null)}
+          apres={() => {
+            setCompteEdite(null);
+            comptes.recharger();
+          }}
+        />
+      )}
+      <CodeDuNouveauCompte compte={codeNouveau} fermer={() => setCodeNouveau(null)} />
+      <Suspense fallback={null}>
+        <AllerALaStructure
+          pret={!!structures.donnees}
+          trouver={(id) => parId.get(id)}
+          aller={(s, creer) => {
+            voir(s);
+            if (creer && dg) setACreer(s.id);
+          }}
+        />
+      </Suspense>
       {attributions && <Attributions s={attributions} fermer={() => setAttributions(null)} />}
       {nomination && (
         <Responsable
@@ -611,6 +760,24 @@ export default function Organigramme() {
       )}
     </div>
   );
+}
+
+/**
+ * « ?structure=<id> » (depuis Droits › Les postes de la DGRHAS) : la structure à sa place dans
+ * l'organigramme ; avec « &compte=1 », la création de son compte s'ouvre, rôle déjà choisi.
+ */
+function AllerALaStructure({ pret, trouver, aller }: { pret: boolean; trouver: (id: number) => Structure | undefined; aller: (s: Structure, creer: boolean) => void }) {
+  const params = useSearchParams();
+  const fait = useRef(false);
+  const id = Number(params.get("structure"));
+  useEffect(() => {
+    if (fait.current || !pret || !id) return;
+    const s = trouver(id);
+    if (!s) return;
+    fait.current = true;
+    aller(s, params.get("compte") === "1");
+  }, [pret, id, trouver, aller, params]);
+  return null;
 }
 
 /**
@@ -654,7 +821,7 @@ function Attributions({ s, fermer }: { s: Structure; fermer: () => void }) {
             <p className="rounded-xl bg-marque-50 px-3 py-2 text-marque-800">
               Ce qu’il fait dans le système : rôle « {a.donnees.libelle} ».{" "}
               <Link href="/administration/droits" className="font-medium underline">
-                Voir ses rubriques et créer le compte du poste
+                Voir ses rubriques
               </Link>
             </p>
           )}
@@ -719,7 +886,7 @@ function Responsable({ s, fermer, apres }: { s: Structure; fermer: () => void; a
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" checked={interim} onChange={(e) => setInterim(e.target.checked)} /> Il n’assure qu’un intérim
         </label>
-        {s.responsable && s.responsable.id === choisi?.id && <CompteResponsable s={s} />}
+        <p className="text-[12px] text-zinc-500">Son compte se crée avec le bouton « Créer le compte » de la ligne de la structure.</p>
         {erreur && <Alerte>{erreur}</Alerte>}
       </div>
       <div className="mt-5 flex justify-end gap-2">
@@ -734,54 +901,6 @@ function Responsable({ s, fermer, apres }: { s: Structure; fermer: () => void; a
         </Bouton>
       </div>
     </Modale>
-  );
-}
-
-/**
- * Compte « Responsable de structure » du responsable en poste : il vise les demandes de sa structure,
- * pointe la présence, évalue ses agents, gère ses classes. Mot de passe et code montrés une seule fois.
- */
-function CompteResponsable({ s }: { s: Structure }) {
-  const [email, setEmail] = useState("");
-  const [cree, setCree] = useState<{ email: string; nom: string; motDePasse: string; code: string } | null>(null);
-  const [erreur, setErreur] = useState<string | null>(null);
-  if (cree)
-    return (
-      <div className="space-y-1 rounded-xl bg-marque-50 p-3 text-[13px]">
-        <div className="font-semibold text-marque-700">Compte créé pour {cree.nom}</div>
-        <div>
-          Identifiant : <strong>{cree.email}</strong>
-        </div>
-        <div>
-          Mot de passe provisoire : <strong className="font-mono">{cree.motDePasse}</strong>
-        </div>
-        <div>
-          Code personnel : <strong className="font-mono tracking-wider">{cree.code}</strong>
-        </div>
-        <p className="text-[12px] text-or-700">Notez-les maintenant et remettez-les à la personne : ils ne seront plus affichés. Elle changera son mot de passe dans « Mon compte ».</p>
-      </div>
-    );
-  return (
-    <div className="space-y-2 rounded-xl bg-zinc-50 p-3 ring-1 ring-zinc-200">
-      <div className="text-[12px] font-semibold text-zinc-700">Compte du responsable</div>
-      <p className="text-[12px] text-zinc-500">Pour qu’il vise les demandes de sa structure, pointe la présence et évalue ses agents. Laissez l’adresse vide si elle est déjà dans sa fiche.</p>
-      <div className="flex gap-2">
-        <Saisie type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Adresse e-mail (identifiant)" />
-        <Bouton
-          onClick={async () => {
-            setErreur(null);
-            try {
-              setCree(await api.post(`/structures/${s.id}/compte-responsable`, { email: email.trim() || null }));
-            } catch (e) {
-              setErreur((e as Error).message);
-            }
-          }}
-        >
-          Créer son compte
-        </Bouton>
-      </div>
-      {erreur && <Alerte>{erreur}</Alerte>}
-    </div>
   );
 }
 

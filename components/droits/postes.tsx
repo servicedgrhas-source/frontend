@@ -1,10 +1,11 @@
 "use client";
 
 import { BookOpenText, Briefcase, Check, Eye, KeyRound, LayoutList, Pencil, ShieldCheck, TriangleAlert, UserPlus, Wand2 } from "lucide-react";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useSession } from "@/components/session";
-import { Alerte, Bouton, Modale, Saisie, cx } from "@/components/ui";
-import { api, useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
+import { Alerte, Bouton, Modale, cx } from "@/components/ui";
+import { useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
 import { ESPACES, rubriquesVisibles } from "@/lib/espaces";
 import { ROLES } from "@/lib/libelles";
 
@@ -150,7 +151,6 @@ export function PostesDgrhas({
   rubriques,
   nonOuvrables,
   reglerALaMain,
-  apresCompte,
 }: {
   brouillon: ReglagesDroits;
   enregistre: ReglagesDroits;
@@ -159,7 +159,6 @@ export function PostesDgrhas({
   rubriques: string[];
   nonOuvrables: string[];
   reglerALaMain: (code: string) => void;
-  apresCompte: () => void;
 }) {
   const { profil } = useSession();
   const postes = useApi<Poste[]>("/droits/postes");
@@ -265,10 +264,6 @@ export function PostesDgrhas({
             appliquer={() => appliquer([poste])}
             reglerALaMain={reglerALaMain}
             voir={(code) => setApercu(code)}
-            apresCompte={() => {
-              postes.recharger();
-              apresCompte();
-            }}
             lectureSeule={poste.attribution ? reglageDuPoste(profil, poste.attribution, rubriques, nonOuvrables).lectureSeule : []}
           />
         )}
@@ -291,7 +286,6 @@ function FichePoste({
   appliquer,
   reglerALaMain,
   voir,
-  apresCompte,
   lectureSeule,
 }: {
   p: Poste;
@@ -302,15 +296,9 @@ function FichePoste({
   appliquer: () => void;
   reglerALaMain: (code: string) => void;
   voir: (code: string) => void;
-  apresCompte: () => void;
   lectureSeule: string[];
 }) {
   const a = p.attribution;
-  const [email, setEmail] = useState("");
-  const [nom, setNom] = useState("");
-  const [enCours, setEnCours] = useState(false);
-  const [erreur, setErreur] = useState<string | null>(null);
-  const [cree, setCree] = useState<{ email: string; nom: string; motDePasse: string; code: string; avecRole: boolean } | null>(null);
   if (!a)
     return (
       <div className="rounded-2xl border border-dashed border-or-300 bg-or-50/40 p-4 text-[13px] text-zinc-700">
@@ -320,20 +308,6 @@ function FichePoste({
     );
   const code = a.code;
   const roleSauve = !!code && !!enregistre.rolesPerso[code];
-  const creer = async () => {
-    setErreur(null);
-    setEnCours(true);
-    try {
-      setCree(await api.post(`/droits/postes/${p.structureId}/compte`, { email: email.trim(), nom: nom.trim() || undefined }));
-      setEmail("");
-      setNom("");
-      apresCompte();
-    } catch (e) {
-      setErreur((e as Error).message);
-    } finally {
-      setEnCours(false);
-    }
-  };
   return (
     <div className="space-y-4 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 text-[13px]">
       <div>
@@ -425,38 +399,17 @@ function FichePoste({
               {!u.actif && <span className="text-[11px]">(désactivé)</span>}
             </p>
           ))}
-          {cree ? (
-            <div className="mt-2 space-y-1 rounded-xl bg-marque-50 p-3">
-              <p className="font-semibold text-marque-700">Compte créé : {cree.nom}</p>
-              <p>
-                Identifiant : <b>{cree.email}</b>
-              </p>
-              <p>
-                Mot de passe provisoire : <b className="font-mono">{cree.motDePasse}</b>
-              </p>
-              <p>
-                Code personnel : <b className="font-mono tracking-wider">{cree.code}</b>
-              </p>
-              <p className="text-[12px] text-or-700">Notez-les maintenant et remettez-les à la personne du poste : ils ne seront plus affichés. Elle changera son mot de passe dans « Mon compte ».</p>
-              {!cree.avecRole && <p className="text-[12px] text-rouge-600">Le rôle du poste n’était pas enregistré : le compte a seulement le rôle « {ROLES[a.base]} ».</p>}
-            </div>
-          ) : (
-            <div className="mt-2 space-y-2">
-              {!roleSauve && <p className="text-[12px] text-or-700">Enregistrez d’abord le rôle du poste : le compte le recevra à sa création.</p>}
-              <div className="grid gap-2 sm:grid-cols-2">
-                <Saisie type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Adresse e-mail (identifiant)" aria-label="Adresse e-mail du compte" />
-                <Saisie value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Nom de la personne (facultatif)" aria-label="Nom de la personne du poste" />
-              </div>
-              <p className="text-[12px] text-zinc-500">
-                Sans nom, le compte prend celui du responsable désigné dans l’organigramme, sinon « {a.chef} — {a.libelle} ». Il est rattaché à ce poste : les demandes de son étape du circuit arrivent dans ses
-                « Dossiers à traiter ».
-              </p>
-              <Bouton disabled={lecture || !roleSauve || !email.trim()} chargement={enCours} onClick={() => void creer()}>
-                <UserPlus className="size-4" /> Créer le compte de ce poste
-              </Bouton>
-              {erreur && <Alerte>{erreur}</Alerte>}
-            </div>
-          )}
+          {!p.comptes.length && <p className="text-[12px] text-or-700">Aucun compte : les demandes qui arrivent à ce poste attendent.</p>}
+          {/* (05/12/2026) Un seul endroit pour créer un compte : la structure, dans l'organigramme, rôle déjà choisi */}
+          <Link
+            href={`/administration/organigramme?structure=${p.structureId}&compte=1`}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-marque-600 px-4 py-2 text-[13px] font-medium text-white hover:bg-marque-700"
+          >
+            <UserPlus className="size-4" /> {p.comptes.length ? "Ajouter un compte à ce poste" : "Créer le compte de ce poste"}
+          </Link>
+          <p className="mt-1.5 text-[12px] text-zinc-500">
+            {roleSauve ? `S’ouvre dans l’organigramme, avec le rôle « ${a.libelle} » déjà choisi.` : `Enregistrez d’abord le rôle du poste : sinon le compte n’a que le rôle « ${ROLES[a.base]} ».`}
+          </p>
         </div>
       )}
     </div>
