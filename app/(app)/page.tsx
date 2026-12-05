@@ -51,15 +51,16 @@ const CYCLES_ORDRE: [string, string, string][] = [
 // (rang de chef de service), inspections, services, bureaux
 const TYPES_ORDRE: [string, string, string][] = [
   ["MINISTERE", "Ministère", "Min."],
-  ["CABINET", "Cabinet", "Cabinet"],
+  ["CABINET", "Cabinet", "Cab."],
   ["INSPECTION_GENERALE", "Inspection générale", "IG"],
   ["DIRECTIONS_GENERALES", "Directions générales", "Dir. gén."],
   ["ORGANISMES", "Organismes sous tutelle", "Organ."],
   ["DIRECTIONS_CENTRALES", "Directions centrales", "Dir. c."],
   ["DDEPPSA", "Directions départementales (DDEPPSA)", "DD"],
-  ["INSPECTIONS", "Inspections", "Inspect."],
-  ["SERVICES", "Services", "Services"],
-  ["BUREAUX", "Bureaux", "Bureaux"],
+  ["INSPECTIONS", "Inspections", "Insp."],
+  ["SERVICES", "Services centraux", "Serv. c."],
+  ["SERVICES_DEPARTEMENTAUX", "Services départementaux", "Serv. d."],
+  ["BUREAUX", "Bureaux", "Bur."],
   ["AUTRES", "Autres structures", "Autres"],
 ];
 
@@ -203,6 +204,8 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
   const pct = (n: number) => (total ? (100 * n) / total : 0);
   // L'échelle : le plus grand pourcentage arrondi à la dizaine au-dessus (graduations lisibles)
   const haut = Math.max(10, Math.ceil(Math.max(...parts.map((x) => pct(x.n))) / 10) * 10);
+  // Beaucoup de colonnes (les types de structures) : écriture plus petite, jamais coupée
+  const serre = parts.length > 7;
   return (
     <Carte
       titre={
@@ -251,14 +254,14 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
 
         <div className="relative h-64" role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pc.format(pct(x.n))} %`).join(", ")}`}>
           {/* La zone des colonnes : la même pour les graduations et les colonnes (la ligne 0 % est leur base) */}
-          <div className="absolute top-10 right-0 bottom-7 left-10">
+          <div className={`absolute top-10 right-0 left-10 ${serre ? "bottom-10" : "bottom-7"}`}>
             {[0, haut / 2, haut].map((g) => (
               <div key={g} className="pointer-events-none absolute inset-x-0 flex items-center" style={{ bottom: `${(g / haut) * 100}%` }}>
                 <span className="absolute -left-10 w-8 -translate-y-px text-right text-[10px] text-zinc-300 tabular-nums">{pc.format(g)} %</span>
                 <span className="h-px flex-1 bg-zinc-100" />
               </div>
             ))}
-            <div className="absolute inset-0 flex gap-2">
+            <div className={`absolute inset-0 flex ${serre ? "gap-1.5" : "gap-2"}`}>
               {parts.map((x) => {
                 const h = (pct(x.n) / haut) * 100;
                 return (
@@ -272,12 +275,12 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
                       </div>
                     )}
                     {/* Au-dessus du bâton : le pourcentage, et juste en dessous le nombre (DG, 01/12/2026) */}
-                    <span className="absolute inset-x-0 text-center leading-tight tabular-nums" style={{ bottom: `calc(${h}% + 0.25rem)` }}>
-                      <span className="block text-[11px] font-semibold text-zinc-700">{pc.format(pct(x.n))} %</span>
+                    <span className="absolute left-1/2 -translate-x-1/2 text-center leading-tight whitespace-nowrap tabular-nums" style={{ bottom: `calc(${h}% + 0.25rem)` }}>
+                      <span className={`block font-semibold text-zinc-700 ${serre ? "text-[10px]" : "text-[11px]"}`}>{pc.format(pct(x.n))}&nbsp;%</span>
                       <span className="block text-[10px] text-zinc-500">{nf.format(x.n)}</span>
                     </span>
                     <div className={`absolute bottom-0 left-1/2 w-full max-w-12 -translate-x-1/2 rounded-t-[4px] transition-colors ${survol === x.cle ? "bg-marque-600" : "bg-marque-500"}`} style={{ height: `${x.n ? Math.max(h, 0.8) : 0}%` }} />
-                    <span className={`absolute inset-x-0 top-full mt-1.5 truncate text-center text-[11px] ${survol === x.cle ? "font-medium text-encre" : "text-zinc-500"}`}>{x.court}</span>
+                    <span className={`absolute inset-x-0 top-full mt-1.5 text-center leading-tight ${serre ? "-mx-0.5 text-[10px]" : "truncate text-[11px]"} ${survol === x.cle ? "font-medium text-encre" : "text-zinc-500"}`}>{x.court}</span>
                   </div>
                 );
               })}

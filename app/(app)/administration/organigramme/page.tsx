@@ -1,6 +1,6 @@
 "use client";
 
-import { BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GripVertical, PencilLine, Plus, Search, Trash2, TriangleAlert, UserRound } from "lucide-react";
+import { BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GitMerge, GripVertical, PencilLine, Plus, Search, Trash2, TriangleAlert, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
@@ -55,7 +55,8 @@ const LIBELLES: Record<string, string> = {
   ETABLISSEMENT: "Établissement scolaire",
   INSPECTION: "Inspection (circonscription)",
   DDEPPSA: "Direction départementale (DDEPPSA)",
-  SERVICE: "Service",
+  SERVICE: "Service (central)",
+  SERVICE_DEPARTEMENTAL: "Service départemental (DDEPPSA)",
   BUREAU: "Bureau",
   DIRECTION_CENTRALE: "Direction centrale",
   DIRECTION_GENERALE: "Direction générale",
@@ -75,7 +76,8 @@ const PARENTS: Record<string, string[]> = {
   INSPECTION_GENERALE: ["MINISTERE"],
   ORGANISME_TUTELLE: ["MINISTERE", "CABINET"],
   DGRHAS: ["MINISTERE"],
-  SERVICE: ["DIRECTION_CENTRALE", "DIRECTION_GENERALE", "INSPECTION_GENERALE", "ORGANISME_TUTELLE", "CABINET", "DDEPPSA"],
+  SERVICE: ["DIRECTION_CENTRALE", "DIRECTION_GENERALE", "INSPECTION_GENERALE", "ORGANISME_TUTELLE", "CABINET"],
+  SERVICE_DEPARTEMENTAL: ["DDEPPSA"],
   BUREAU: ["SERVICE"],
   DIRECTION_CENTRALE: ["DIRECTION_GENERALE", "INSPECTION_GENERALE", "ORGANISME_TUTELLE", "CABINET"],
   BUREAU_DGRHAS: ["SERVICE_DGRHAS"],
@@ -161,7 +163,7 @@ export default function Organigramme() {
         : liste.filter((s) => s.type === "DGRHAS");
   // Structures de la voie hiérarchique sans aucun compte : leurs dossiers resteraient bloqués
   const sansCompte = comptes.donnees
-    ? liste.filter((s) => s.actif && ["ETABLISSEMENT", "INSPECTION", "SERVICE", "DIRECTION_CENTRALE", "DIRECTION_GENERALE", "ORGANISME_TUTELLE", "BUREAU_DGRHAS", "SERVICE_DGRHAS", "DIRECTION_DGRHAS"].includes(s.type) && !nbComptes(s.id))
+    ? liste.filter((s) => s.actif && ["ETABLISSEMENT", "INSPECTION", "SERVICE", "SERVICE_DEPARTEMENTAL", "DIRECTION_CENTRALE", "DIRECTION_GENERALE", "ORGANISME_TUTELLE", "BUREAU_DGRHAS", "SERVICE_DGRHAS", "DIRECTION_DGRHAS"].includes(s.type) && !nbComptes(s.id))
     : [];
   // Écoles et inspections rattachées directement au département (sans structure supérieure)
   const orphelines = vue === "departements" ? liste.filter((s) => ["INSPECTION", "ETABLISSEMENT"].includes(s.type) && !s.parentId && String(s.departementId) === departement) : [];
@@ -495,6 +497,7 @@ export default function Organigramme() {
       <PropositionsEcoles apres={() => structures.recharger()} />
       {vue === "departements" && dg && <ImportEtablissements apres={() => structures.recharger()} />}
       {vue === "departements" && dg && <PrefixesInspections apres={() => structures.recharger()} />}
+      {vue === "departements" && dg && <InspectionsAFondre apres={() => structures.recharger()} />}
       {vue === "departements" && dg && (
         <div className="flex flex-wrap gap-2">
           <Bouton onClick={() => setEdition({ type: "INSPECTION", parentId: racines[0]?.id ?? null, departementId: Number(departement) })}>
@@ -1050,8 +1053,8 @@ function PrefixesInspections({ apres }: { apres: () => void }) {
             )}
             {(rapport.enAttente.alphabetisation > 0 || rapport.enAttente.sansCycle > 0) && (
               <div className="mt-1 text-[12px] text-zinc-500">
-                Non traitées, en attente de la décision du DG : {rapport.enAttente.alphabetisation} inspection(s) d’alphabétisation et {rapport.enAttente.sansCycle} sans cycle
-                (donnez-leur un cycle avec « Modifier »).
+                Non traitées : {rapport.enAttente.alphabetisation} inspection(s) d’alphabétisation et {rapport.enAttente.sansCycle} sans cycle. Fondez-les dans leur IEPA
+                avec « Inspections à fondre ».
               </div>
             )}
           </div>
@@ -1103,6 +1106,177 @@ function PrefixesInspections({ apres }: { apres: () => void }) {
               </div>
             </>
           )}
+        </div>
+      )}
+    </Carte>
+  );
+}
+
+interface InspectionFusion {
+  id: number;
+  sigle: string;
+  nom: string;
+  cycle: string | null;
+  ecoles: number;
+  agents: number;
+  comptes: number;
+}
+interface AFondre extends InspectionFusion {
+  departement: string | null;
+  cycleVise: string;
+  proposee: number | null;
+  candidates: (InspectionFusion & { ressemblance: "MEME_NOM" | "PROCHE" | null })[];
+}
+interface RapportFusion {
+  essai: boolean;
+  de: { id: number; sigle: string };
+  dans: { id: number; sigle: string };
+  deplaces: { table: string; libelle: string; n: number }[];
+}
+
+/**
+ * Inspections sans cycle et de l'alphabétisation (DG, 04/12/2026) : « Abala doit se fondre avec
+ * IEPA Abala, parce que c'est forcément la même chose ». Fondre déplace tout (écoles, agents,
+ * comptes, demandes) dans l'autre inspection et supprime le doublon ; sans jumelle, elle devient
+ * l'IEPA de son nom.
+ */
+function InspectionsAFondre({ apres }: { apres: () => void }) {
+  const [ouvert, setOuvert] = useState(false);
+  const liste = useApi<AFondre[]>(ouvert ? "/structures/inspections/a-fondre" : null);
+  const [choix, setChoix] = useState<Record<number, number>>({});
+  const [envoi, setEnvoi] = useState<number | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [fait, setFait] = useState<string | null>(null);
+  const [confirmation, demander] = useConfirmation();
+  const lignes = useMemo(
+    () => [...(liste.donnees ?? [])].sort((a, b) => Number(!!b.proposee) - Number(!!a.proposee) || (a.departement ?? "").localeCompare(b.departement ?? "", "fr")),
+    [liste.donnees],
+  );
+  const chiffres = (x: InspectionFusion) => `${x.ecoles} école(s), ${x.agents} agent(s)${x.comptes ? `, ${x.comptes} compte(s)` : ""}`;
+
+  async function fondre(a: AFondre) {
+    const dansId = choix[a.id] ?? a.proposee;
+    const dans = a.candidates.find((c) => c.id === dansId);
+    if (!dans) return;
+    setErreur(null);
+    setFait(null);
+    setEnvoi(a.id);
+    try {
+      const essai = await api.post<RapportFusion>(`/structures/${a.id}/fondre`, { dansId, essai: true });
+      const quoi = essai.deplaces.length ? essai.deplaces.map((d) => `${d.n} ${d.libelle}`).join(", ") : "rien à déplacer";
+      if (!(await demander(`Fondre ${a.sigle} dans ${dans.sigle} ? Passent dans ${dans.sigle} : ${quoi}. Puis ${a.sigle} est supprimée (son nom reste reconnu).`, "Oui, fondre"))) return;
+      await api.post<RapportFusion>(`/structures/${a.id}/fondre`, { dansId, essai: false });
+      setFait(`${a.sigle} est fondue dans ${dans.sigle} (${quoi}).`);
+      liste.recharger();
+      apres();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(null);
+    }
+  }
+
+  async function enIepa(a: AFondre) {
+    setErreur(null);
+    setFait(null);
+    if (!(await demander(`${a.sigle} n’a pas de jumelle : en faire une inspection du primaire (IEPA) ?`, "Oui, en faire une IEPA"))) return;
+    setEnvoi(a.id);
+    try {
+      const r = await api.post<{ sigle: string }>(`/structures/${a.id}/en-iepa`, {});
+      setFait(`${a.sigle} devient ${r.sigle}.`);
+      liste.recharger();
+      apres();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(null);
+    }
+  }
+
+  if (!ouvert)
+    return (
+      <div className="flex flex-wrap items-center gap-3">
+        <Bouton onClick={() => setOuvert(true)}>
+          <GitMerge /> Inspections à fondre (sans cycle, alphabétisation)
+        </Bouton>
+        {fait && <span className="text-[12px] text-marque-700">{fait}</span>}
+      </div>
+    );
+  return (
+    <Carte titre="Inspections à fondre" actions={<Bouton variante="discret" onClick={() => setOuvert(false)}>Fermer</Bouton>}>
+      {confirmation}
+      <p className="-mt-2 mb-3 text-[12px] text-zinc-600">
+        Une inspection sans cycle ou de l’alphabétisation est la même que l’inspection du même nom (« Abala » = « IEPA Abala », DG, 04/12/2026).{" "}
+        <strong>Fondre</strong> fait passer ses écoles, ses agents, ses comptes et ses demandes dans l’autre, puis la supprime ; son nom reste reconnu. Sans
+        jumelle : <strong>En faire une IEPA</strong>.
+      </p>
+      {erreur && (
+        <div className="mb-3">
+          <Alerte>{erreur}</Alerte>
+        </div>
+      )}
+      {fait && (
+        <div className="mb-3">
+          <Alerte ton="vert">{fait}</Alerte>
+        </div>
+      )}
+      {liste.erreur && <Alerte>{liste.erreur}</Alerte>}
+      {!liste.donnees && !liste.erreur && <Chargement />}
+      {liste.donnees && !lignes.length && <p className="text-[13px] text-zinc-500">Plus aucune inspection sans cycle ni d’alphabétisation.</p>}
+      {!!lignes.length && (
+        <div className="max-h-[32rem] overflow-y-auto rounded-2xl ring-1 ring-zinc-200">
+          <table className="w-full text-[12px]">
+            <thead className="sticky top-0 z-10 bg-white text-left text-zinc-500">
+              <tr>
+                <th className="px-3 py-2 font-medium">Département</th>
+                <th className="px-3 py-2 font-medium">Inspection</th>
+                <th className="px-3 py-2 font-medium">Fondre dans</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lignes.map((a) => {
+                const dansId = choix[a.id] ?? a.proposee;
+                const jumelle = a.candidates.some((c) => c.ressemblance === "MEME_NOM");
+                return (
+                  <tr key={a.id} className="border-t border-zinc-100 align-top">
+                    <td className="px-3 py-2">{a.departement ?? "—"}</td>
+                    <td className="min-w-40 px-3 py-2">
+                      <div className="font-semibold text-encre">{a.sigle}</div>
+                      <div className="text-zinc-500">
+                        {a.cycle ? (CYCLES[a.cycle] ?? a.cycle) : "Sans cycle"} · {chiffres(a)}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <Liste
+                        className="w-full max-w-sm"
+                        aria-label={`Inspection où fondre ${a.sigle}`}
+                        value={dansId ?? ""}
+                        onChange={(e) => setChoix((c) => ({ ...c, [a.id]: Number(e.target.value) }))}
+                        vide={a.candidates.length ? "Choisir l’inspection…" : "Aucune inspection dans ce département"}
+                        options={a.candidates.map((c) => ({
+                          valeur: c.id,
+                          libelle: `${c.sigle}${c.ressemblance === "MEME_NOM" ? " (même nom)" : c.ressemblance === "PROCHE" ? " (nom proche)" : ""} · ${c.ecoles} école(s)`,
+                        }))}
+                      />
+                      {a.proposee === null && a.candidates.length > 0 && (
+                        <div className="mt-1 text-[11px] text-or-700">{jumelle ? "Plusieurs inspections portent ce nom : choisissez." : "Aucune inspection du même nom : choisissez-la, ou faites-en une IEPA."}</div>
+                      )}
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Bouton variante="principal" chargement={envoi === a.id} disabled={envoi !== null || !dansId} onClick={() => fondre(a)}>
+                          Fondre
+                        </Bouton>
+                        {!jumelle && (
+                          <Bouton disabled={envoi !== null} onClick={() => enIepa(a)}>
+                            En faire une IEPA
+                          </Bouton>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
     </Carte>

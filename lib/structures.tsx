@@ -26,6 +26,7 @@ export const TYPES_STRUCTURE: Record<string, TypeStructure> = {
   DIRECTION_DGRHAS: T("Direction", 4, Building, "bg-sky-100 text-sky-700", "bg-sky-50 text-sky-700"),
   SERVICE: T("Service", 5, Layers, "bg-violet-100 text-violet-700", "bg-violet-50 text-violet-700"),
   SERVICE_DGRHAS: T("Service", 5, Layers, "bg-violet-100 text-violet-700", "bg-violet-50 text-violet-700"),
+  SERVICE_DEPARTEMENTAL: T("Service départemental", 8.5, Layers, "bg-orange-100 text-orange-700", "bg-orange-50 text-orange-700"),
   BUREAU: T("Bureau", 6, FileText, "bg-zinc-100 text-zinc-600", "bg-zinc-100 text-zinc-600"),
   BUREAU_DGRHAS: T("Bureau", 6, FileText, "bg-zinc-100 text-zinc-600", "bg-zinc-100 text-zinc-600"),
   DDEPPSA: T("Direction départementale", 7, MapPin, "bg-amber-100 text-amber-700", "bg-amber-50 text-amber-700"),
@@ -59,7 +60,8 @@ export const CATEGORIES_STRUCTURES: Record<string, { libelle: string; types: str
   DIRECTIONS_CENTRALES: { libelle: "Directions centrales", types: ["DIRECTION_CENTRALE", "DIRECTION_DGRHAS"] },
   DDEPPSA: { libelle: "Directions départementales (DDEPPSA)", types: ["DDEPPSA"] },
   INSPECTIONS: { libelle: "Inspections", types: ["INSPECTION"] },
-  SERVICES: { libelle: "Services", types: ["SERVICE", "SERVICE_DGRHAS"] },
+  SERVICES: { libelle: "Services centraux", types: ["SERVICE", "SERVICE_DGRHAS"] },
+  SERVICES_DEPARTEMENTAUX: { libelle: "Services départementaux (DDEPPSA)", types: ["SERVICE_DEPARTEMENTAL"] },
   BUREAUX: { libelle: "Bureaux", types: ["BUREAU", "BUREAU_DGRHAS"] },
 };
 
