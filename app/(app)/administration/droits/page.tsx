@@ -98,7 +98,8 @@ const ACCES: Record<Acces["niveau"], { libelle: string; ton: string; bord: strin
   LECTURE: { libelle: "La voit, lecture seule", ton: "bg-sky-100 text-sky-700", bord: "border-l-sky-500 bg-sky-50/40" },
   AUCUN: { libelle: "Ne la voit pas", ton: "bg-rouge-100 text-rouge-600", bord: "border-l-rouge-200" },
 };
-const SOURCE: Record<Acces["source"], string> = { origine: "d’origine", role: "réglé pour son rôle", personne: "réglé ici" };
+/** Le niveau d'accès vu comme le choix qui le donne. */
+const VERS: Record<Acces["niveau"], NiveauDroit> = { AUCUN: "MASQUE", LECTURE: "LECTURE", MODIFICATION: "MODIFICATION" };
 
 /**
  * Administration › Droits par rubrique (réunion DG du 26/10/2026) : qui voit quoi, qui fait quoi.
@@ -235,6 +236,13 @@ export default function Droits() {
     if (fermeOnly && !dOrigine) return { niveau: "AUCUN", source: "origine" };
     return { niveau: n === "LECTURE" || roleCible === "VISITEUR" ? "LECTURE" : "MODIFICATION", source };
   };
+  /** Ce que la rubrique serait sans le changement fait ici (son rôle, sinon l'origine). */
+  const niveauSans = (h: string, dOrigine: boolean, fermeOnly: boolean): Acces["niveau"] => {
+    const n = reglagesRole[h];
+    if (!n) return dOrigine ? "MODIFICATION" : "AUCUN";
+    if (n === "MASQUE" || (fermeOnly && !dOrigine)) return "AUCUN";
+    return n === "LECTURE" || roleCible === "VISITEUR" ? "LECTURE" : "MODIFICATION";
+  };
   const lignes = domaines.flatMap(({ e, rubriques }) =>
     rubriques.map((r) => {
       const h = r.href.split("?")[0];
@@ -349,7 +357,7 @@ export default function Droits() {
       </Suspense>
       <EnTete
         titre="Droits par rubrique"
-        sousTitre="Qui voit quoi, qui fait quoi. Pour un rôle, ou pour une personne, choisissez pour chaque rubrique du menu : masquée (ni vue, ni lue, ni modifiée, même par une autre adresse), en lecture seule, ou ouverte. Sans choix, la rubrique reste comme d’origine. En vert : ce que la personne voit et où elle travaille."
+        sousTitre="Qui voit quoi dans le menu. Choisissez un poste, un rôle ou une personne, puis réglez chaque rubrique : masquée, lecture seule ou ouverte."
         actions={
           // Pas de création de compte ici (DG, 05/12/2026) : elle se fait dans Utilisateurs ou sur l'organigramme
           <div className="flex flex-wrap gap-2">
@@ -377,8 +385,8 @@ export default function Droits() {
             valeur={mode}
             changer={(v) => setMode(v)}
             options={[
-              { valeur: "postes", libelle: "Les postes de la DGRHAS" },
-              { valeur: "role", libelle: "Tout un rôle" },
+              { valeur: "postes", libelle: "Un poste de la DGRHAS" },
+              { valeur: "role", libelle: "Un rôle" },
               { valeur: "personne", libelle: "Une personne" },
             ]}
           />
@@ -463,64 +471,33 @@ export default function Droits() {
                 </div>
               </div>
             ) : (
+              // (05/12/2026, DG : « des boutons partout, je ne comprends rien ») : le nom, ses personnes ;
+              // le reste (départ, suppression) rangé dans « Autres réglages de ce rôle »
               <div className="space-y-3 rounded-2xl border border-zinc-200 bg-zinc-50/60 p-4 text-[13px]">
-                <div className="flex flex-wrap items-start gap-2">
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[16px] font-semibold text-encre">{nomRole(role)}</p>
-                    <p className="text-[12px] text-zinc-500">
-                      {persos[role]
-                        ? `${role.startsWith("PERSO_POSTE_") ? "Rôle d’un poste de la DGRHAS" : "Rôle créé"}, à partir de « ${ROLES[persos[role].base]} »`
-                        : "Rôle du système"}
-                      {" · "}
-                      {nbComptesRole(role)} compte(s)
-                    </p>
-                  </div>
-                  {persos[role]?.vide && (
-                    <span className="rounded-full bg-or-100 px-2.5 py-0.5 text-[11px] font-medium text-or-700" title="Ne voit que les rubriques ouvertes ci-dessous">
-                      compte vide
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Bouton variante="secondaire" onClick={() => setApercu(true)}>
-                    <LayoutList className="size-4" /> Voir ce que voit ce rôle
-                  </Bouton>
-                  {persos[role] && !lecture && (
-                    <Bouton variante="discret" onClick={() => supprimerRole(role)}>
-                      <Trash2 className="size-4 text-rouge-600" /> Supprimer ce rôle
-                    </Bouton>
-                  )}
+                <div>
+                  <p className="text-[16px] font-semibold text-encre">{nomRole(role)}</p>
+                  <p className="text-[12px] text-zinc-500">
+                    {persos[role] ? (role.startsWith("PERSO_POSTE_") ? "Poste de la DGRHAS" : "Rôle créé ici") : "Rôle du système"}
+                    {persos[role]?.vide ? " · ne voit que ce qui est ouvert plus bas" : ""}
+                  </p>
                 </div>
                 {persos[role] ? (
                   <>
-                    <label className="flex cursor-pointer items-center gap-2 text-[12px] text-zinc-600">
-                      <input
-                        type="checkbox"
-                        checked={!!persos[role].vide}
-                        disabled={lecture}
-                        onChange={(e) =>
-                          changer((n) => {
-                            if (e.target.checked) n.rolesPerso[role].vide = true;
-                            else delete n.rolesPerso[role].vide;
-                          })
-                        }
-                      />
-                      Compte vide : ne voit que les rubriques ouvertes ci-dessous, rien d’autre (même pas en lecture)
-                    </label>
                     <div>
-                      <p className="mb-1.5 text-[12px] font-medium text-zinc-600">Personnes qui ont ce rôle ({membres(role).length})</p>
+                      <p className="mb-1.5 text-[12px] font-medium text-zinc-600">
+                        {membres(role).length ? `${membres(role).length} personne(s) ont ce rôle` : "Personne n’a encore ce rôle."}
+                      </p>
                       <div className="flex flex-wrap gap-1.5">
                         {membres(role).map((u) => (
                           <span key={u.id} className="inline-flex items-center gap-1 rounded-full bg-marque-100 px-3 py-1 text-[12px] font-medium text-marque-700">
                             {u.nom}
                             {!lecture && (
-                              <button type="button" aria-label={`Retirer ${u.nom}`} onClick={() => attribuer(u.id, "")} className="cursor-pointer text-marque-700/70 hover:text-rouge-600">
+                              <button type="button" aria-label={`Retirer ${u.nom}`} title="Lui retirer ce rôle" onClick={() => attribuer(u.id, "")} className="cursor-pointer text-marque-700/70 hover:text-rouge-600">
                                 ×
                               </button>
                             )}
                           </span>
                         ))}
-                        {!membres(role).length && <span className="text-[12px] text-zinc-500">Personne pour l’instant.</span>}
                       </div>
                     </div>
                     {!lecture &&
@@ -543,14 +520,44 @@ export default function Droits() {
                           </button>
                         </div>
                       ) : (
-                        <Bouton variante="discret" onClick={() => setAjout(true)}>
-                          <UserPlus className="size-4" /> Ajouter une personne à ce rôle
+                        <Bouton variante="secondaire" onClick={() => setAjout(true)}>
+                          <UserPlus className="size-4" /> Ajouter une personne
                         </Bouton>
                       ))}
-                    <p className="text-[12px] text-zinc-500">À l’enregistrement, chaque personne ajoutée prend le rôle « {ROLES[persos[role].base]} » (ses boutons) et les rubriques réglées ci-dessous.</p>
+                    {!lecture && (
+                      <details className="rounded-xl bg-white px-3 py-2 ring-1 ring-zinc-200">
+                        <summary className="cursor-pointer text-[12px] font-medium text-zinc-600">Autres réglages de ce rôle</summary>
+                        <div className="mt-3 space-y-3 text-[12px] text-zinc-600">
+                          <p>
+                            Ses boutons (saisir, contrôler, valider) sont ceux de « {ROLES[persos[role].base]} ».
+                          </p>
+                          <div className="space-y-1.5">
+                            <p className="font-medium text-encre">Au départ, il voit :</p>
+                            <Segments
+                              valeur={persos[role].vide ? "rien" : "base"}
+                              changer={(v) =>
+                                changer((n) => {
+                                  if (v === "rien") n.rolesPerso[role].vide = true;
+                                  else delete n.rolesPerso[role].vide;
+                                })
+                              }
+                              options={[
+                                { valeur: "base", libelle: "Les rubriques de ce rôle de départ" },
+                                { valeur: "rien", libelle: "Rien, seulement ce que j’ouvre" },
+                              ]}
+                            />
+                          </div>
+                          <button type="button" onClick={() => supprimerRole(role)} className="inline-flex cursor-pointer items-center gap-1.5 text-rouge-600 hover:underline">
+                            <Trash2 className="size-3.5" /> Supprimer ce rôle
+                          </button>
+                        </div>
+                      </details>
+                    )}
                   </>
                 ) : (
-                  <p className="text-[12px] text-zinc-500">Vaut pour tous les comptes de ce rôle, sauf ce qui est réglé pour une personne en particulier.</p>
+                  <p className="text-[12px] text-zinc-500">
+                    {nbComptesRole(role)} compte(s). Ce que vous réglez plus bas vaut pour chacun d’eux.
+                  </p>
                 )}
               </div>
             )}
@@ -622,22 +629,17 @@ export default function Droits() {
                     <>
                       {!BASES_INTERDITES.includes(choisi.role) && (
                         <label className="mt-3 block text-[12px] font-medium text-zinc-600">
-                          Rôle créé
+                          Poste ou rôle créé
                           <Liste
                             value={persoDuCompte ?? ""}
                             disabled={lecture}
                             onChange={(e) => attribuer(choisi.id, e.target.value)}
-                            vide={Object.keys(persos).length ? "Aucun (son rôle tel quel)" : "Aucun rôle créé (« Tout un rôle » › Créer un rôle)"}
-                            options={Object.entries(persos).map(([k, r]) => ({ valeur: k, libelle: `${r.libelle} (à partir de « ${ROLES[r.base]} »)` }))}
+                            vide={`Aucun : son rôle « ${ROLES[choisi.role]} » tel quel`}
+                            options={Object.entries(persos).map(([k, r]) => ({ valeur: k, libelle: r.libelle }))}
                           />
                         </label>
                       )}
-                      <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[12px] text-zinc-600 ring-1 ring-zinc-200">
-                        Les rubriques réglées plus bas pour cette personne passent avant celles de son rôle : une rubrique en plus pour un intérim, une validation retirée…
-                      </p>
-                      <Bouton variante="secondaire" className="mt-3" onClick={() => setApercu(true)}>
-                        <LayoutList className="size-4" /> Voir ce que voit {choisi.nom}
-                      </Bouton>
+                      <p className="mt-3 text-[12px] text-zinc-500">Ce que vous réglez plus bas ne vaut que pour cette personne (un intérim, une validation retirée…).</p>
                     </>
                   )}
                   {estAdmin && (
@@ -656,9 +658,7 @@ export default function Droits() {
                         />
                         <span>
                           <b className="text-encre">Peut régler les droits des autres</b>
-                          <span className="block text-[12px] text-zinc-500">
-                            Par défaut, seuls le compte administrateur de départ et le DG règlent les droits. {c.peutConfier ? "Cochez pour le confier à cet administrateur." : "Seuls eux deux le confient ou le retirent."}
-                          </span>
+                          {!c.peutConfier && <span className="block text-[12px] text-zinc-500">Seuls le DG et le compte administrateur de départ le confient.</span>}
                         </span>
                       </label>
                     </div>
@@ -691,105 +691,111 @@ export default function Droits() {
           );
         })()}
 
-      {mode !== "postes" && roleCible && (mode === "role" || compte) && (
-        <Carte titre={`Ce que ${mode === "role" ? "voit ce rôle" : `voit ${compte?.nom}`} : ${ouvertes.length} rubrique(s) sur ${lignes.length}`}>
-          <div className="flex flex-wrap gap-1.5">
-            {ouvertes.map((l) => (
-              <a
-                key={l.h}
-                href={`#droit-${l.h}`}
-                title={`${l.domaine} · ${ACCES[l.acces.niveau].libelle} (${SOURCE[l.acces.source]})`}
-                className={cx("rounded-full px-3 py-1 text-[12px] font-medium", ACCES[l.acces.niveau].ton, l.acces.source !== "origine" && "ring-1 ring-current")}
-              >
-                {l.acces.niveau === "LECTURE" && <Eye className="mr-1 inline size-3" />}
-                {l.r.libelle}
-              </a>
-            ))}
-            {!ouvertes.length && <span className="text-[13px] text-zinc-500">Aucune rubrique.</span>}
-          </div>
-          <p className="mt-3 text-[12px] text-zinc-500">
-            Vert : la voit et y travaille · bleu : lecture seule · un cercle autour : réglé ici (pas d’origine). Un clic mène à la rubrique dans la liste ci-dessous.
-          </p>
-        </Carte>
-      )}
-
-      {mode !== "postes" && roleCible && (
-        <Carte
-          titre={`2. Les rubriques${mode === "role" ? ` — ${nomRole(role)}` : compte ? ` — ${compte.nom}` : ""}`}
-          actions={<span className="text-[12px] text-zinc-500">{nbReglages ? `${nbReglages} rubrique(s) réglée(s)` : "Aucun réglage : tout est comme d’origine"}</span>}
-        >
-          <div className="space-y-6">
-            {roleCible === "VISITEUR" && (
-              <Alerte ton="bleu">
-                Compte visiteur : il ne voit que les rubriques mises en « Lecture seule », et rien d’autre. Il ne peut rien enregistrer, ni imprimer, ni télécharger (Excel, Word, PDF, pièces jointes) : le serveur le refuse, même par une adresse directe.
-              </Alerte>
-            )}
-            {domaines.map(({ e, rubriques }) => (
-              <div key={e.cle}>
-                <h3 className="mb-2 text-[13px] font-semibold tracking-wide text-zinc-500 uppercase">{e.titre}</h3>
-                <div className="divide-y divide-zinc-100 rounded-xl border border-zinc-200">
-                  {rubriques.map((r) => {
-                    const h = r.href.split("?")[0];
-                    const choix: Choix = reglages[h] ?? "";
-                    const deRole = reglagesRole[h];
-                    const { dOrigine, fermeOnly, acces: a } = parHref.get(h)!;
-                    const sans = deRole
-                      ? mode === "role"
-                        ? `Comme « ${ROLES[persos[role]?.base]} » (${LIBELLE[deRole]})`
-                        : `Comme son rôle (${LIBELLE[deRole]})`
-                      : "Comme d’origine";
-                    return (
-                      <div key={h} id={`droit-${h}`} className={cx("grid scroll-mt-24 items-center gap-3 border-l-4 px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto]", ACCES[a.niveau].bord)}>
-                        <div className="min-w-0">
-                          <p className="flex flex-wrap items-center gap-2 text-[14px] font-medium text-encre">
-                            {r.libelle}
-                            <Aide>{explicationDe(r, e)}</Aide>
-                            <span className={cx("rounded-full px-2 py-0.5 text-[11px] font-semibold", ACCES[a.niveau].ton)}>
-                              {ACCES[a.niveau].libelle}
-                            </span>
-                          </p>
-                          <p className="text-[12px] text-zinc-500">
-                            {a.source === "origine" ? "Droit d’origine de son rôle" : a.source === "role" ? "Réglé pour son rôle" : "Réglé ici"}
-                            {" · d’origine : "}
-                            {dOrigine ? "visible" : "non visible"}
-                            {fermeOnly && !dOrigine ? " · ne peut pas être ouverte à ce compte" : ""}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          <button
-                            disabled={lecture}
-                            onClick={() => choisir(h, "")}
-                            className={cx("cursor-pointer rounded-lg border px-3 py-1.5 text-[12px]", !choix ? "border-zinc-500 bg-zinc-100 font-semibold text-encre" : "border-zinc-200 bg-white text-zinc-500 hover:border-zinc-400")}
-                          >
-                            {sans}
-                          </button>
-                          {CHOIX.filter((x) => roleCible !== "VISITEUR" || x.v !== "MODIFICATION").map((x) => {
-                            const interdit = lecture || (fermeOnly && !dOrigine && x.v !== "MASQUE");
-                            return (
-                              <button
-                                key={x.v}
-                                disabled={interdit}
-                                onClick={() => choisir(h, x.v)}
-                                title={interdit ? "Cette rubrique ne peut pas être ouverte au-delà des droits d’origine de ce compte." : undefined}
-                                className={cx(
-                                  "inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-1.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-40",
-                                  choix === x.v ? cx(x.ton, "font-semibold") : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-400",
-                                )}
-                              >
-                                <x.icone className="size-3.5" /> {x.libelle}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+      {/* (05/12/2026, DG : « Ce que voit ce rôle : quel rôle ?? ») : une seule carte, nommée, le résumé
+          puis le réglage ; chaque rubrique : trois choix, le sien en couleur, « remettre » s'il est changé ici */}
+      {mode !== "postes" &&
+        roleCible &&
+        (mode === "role" || compte) &&
+        (() => {
+          const qui = mode === "role" ? nomRole(role) : compte!.nom;
+          // Deux rubriques du même nom (« Tableau de bord ») : le domaine les distingue
+          const doubles = new Set(ouvertes.map((l) => l.r.libelle).filter((x, i, t) => t.indexOf(x) !== i));
+          return (
+            <Carte
+              titre={`2. Ce que voit « ${qui} »`}
+              actions={
+                <Bouton variante="secondaire" onClick={() => setApercu(true)}>
+                  <LayoutList className="size-4" /> Voir son menu
+                </Bouton>
+              }
+            >
+              <p className="mb-3 text-[13px] text-zinc-600">
+                <b className="text-encre">{ouvertes.length} rubrique(s)</b> sur {lignes.length}. <span className="font-medium text-marque-700">En vert : il y travaille.</span>{" "}
+                <span className="font-medium text-sky-700">En bleu : il la lit seulement.</span>
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {ouvertes.map((l) => (
+                  <a key={l.h} href={`#droit-${l.h}`} title={`${l.domaine} · ${ACCES[l.acces.niveau].libelle}`} className={cx("rounded-full px-3 py-1 text-[12px] font-medium", ACCES[l.acces.niveau].ton)}>
+                    {l.acces.niveau === "LECTURE" && <Eye className="mr-1 inline size-3" />}
+                    {l.r.libelle}
+                    {doubles.has(l.r.libelle) && <span className="font-normal opacity-75"> · {l.domaine}</span>}
+                  </a>
+                ))}
+                {!ouvertes.length && <span className="text-[13px] text-zinc-500">Aucune rubrique pour l’instant.</span>}
               </div>
-            ))}
-          </div>
-        </Carte>
-      )}
+
+              <div className="mt-7 mb-4 border-t border-zinc-100 pt-5">
+                <h3 className="text-[14px] font-semibold text-encre">Régler rubrique par rubrique</h3>
+                <p className="text-[12px] text-zinc-500">
+                  {nbReglages
+                    ? `${nbReglages} rubrique(s) changée(s) ${mode === "role" ? "pour ce rôle" : "pour cette personne"}.`
+                    : "Rien n’est changé : tout est comme au départ."}
+                </p>
+              </div>
+              <div className="space-y-6">
+                {roleCible === "VISITEUR" && (
+                  <Alerte ton="bleu">Compte visiteur : il ne voit que les rubriques en « Lecture seule ». Il ne peut rien enregistrer, imprimer ni télécharger.</Alerte>
+                )}
+                {domaines.map(({ e, rubriques }) => (
+                  <div key={e.cle}>
+                    <h4 className="mb-2 text-[12px] font-semibold tracking-wide text-zinc-500 uppercase">{e.titre}</h4>
+                    <div className="divide-y divide-zinc-100 rounded-xl border border-zinc-200">
+                      {rubriques.map((r) => {
+                        const h = r.href.split("?")[0];
+                        const choix: Choix = reglages[h] ?? "";
+                        const { dOrigine, fermeOnly, acces: a } = parHref.get(h)!;
+                        const actuel = VERS[a.niveau];
+                        const depart = VERS[niveauSans(h, dOrigine, fermeOnly)];
+                        return (
+                          <div key={h} id={`droit-${h}`} className={cx("grid scroll-mt-24 items-center gap-3 border-l-4 px-4 py-2.5 md:grid-cols-[minmax(0,1fr)_auto]", ACCES[a.niveau].bord)}>
+                            <div className="min-w-0">
+                              <p className="flex flex-wrap items-center gap-2 text-[14px] font-medium text-encre">
+                                {r.libelle}
+                                <Aide>{explicationDe(r, e)}</Aide>
+                              </p>
+                              {choix && (
+                                <p className="text-[12px] text-zinc-500">
+                                  Changé ici (au départ : {LIBELLE[depart]}){" "}
+                                  {!lecture && (
+                                    <button type="button" onClick={() => choisir(h, "")} className="cursor-pointer font-medium text-marque-700 hover:underline">
+                                      Remettre
+                                    </button>
+                                  )}
+                                </p>
+                              )}
+                              {fermeOnly && !dOrigine && <p className="text-[12px] text-zinc-500">Ne peut pas lui être ouverte.</p>}
+                            </div>
+                            <div className="inline-flex gap-1 justify-self-start rounded-xl bg-zinc-100 p-1 md:justify-self-end">
+                              {CHOIX.filter((x) => roleCible !== "VISITEUR" || x.v !== "MODIFICATION").map((x) => {
+                                const interdit = lecture || (fermeOnly && !dOrigine && x.v !== "MASQUE");
+                                return (
+                                  <button
+                                    key={x.v}
+                                    type="button"
+                                    disabled={interdit}
+                                    aria-pressed={actuel === x.v}
+                                    // Revenir au niveau de départ efface le changement (rien à « remettre » ensuite)
+                                    onClick={() => choisir(h, x.v === depart ? "" : x.v)}
+                                    className={cx(
+                                      "inline-flex cursor-pointer items-center gap-1 rounded-lg border px-3 py-1.5 text-[12px] disabled:cursor-not-allowed disabled:opacity-40",
+                                      actuel === x.v ? cx(x.ton, "font-semibold shadow-sm") : "border-transparent text-zinc-500 hover:bg-white hover:text-encre",
+                                    )}
+                                  >
+                                    <x.icone className="size-3.5" /> {x.libelle}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Carte>
+          );
+        })()}
 
       <div className={`no-print sticky bottom-0 z-10 -mx-2 ${lecture ? "hidden" : "flex"} flex-wrap items-center gap-2 rounded-2xl border border-zinc-200 bg-white/95 px-4 py-3 shadow-sm backdrop-blur`}>
         <span className="mr-auto text-[13px] text-zinc-600">{modifie ? "Des changements ne sont pas encore enregistrés." : "Tout est enregistré."}</span>
@@ -810,7 +816,7 @@ export default function Droits() {
               })
             }
           >
-            <RotateCcw className="size-4" /> Tout remettre comme d’origine {mode === "role" ? "pour ce rôle" : "pour cette personne"}
+            <RotateCcw className="size-4" /> Tout remettre comme au départ
           </Bouton>
         )}
         <Bouton disabled={!modifie} chargement={enCours} onClick={() => void enregistrer()}>

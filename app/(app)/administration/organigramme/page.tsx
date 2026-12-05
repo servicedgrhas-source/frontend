@@ -200,7 +200,7 @@ export default function Organigramme() {
           nom,
           note: enregistre
             ? undefined
-            : `Le rôle du poste « ${a.libelle} » n’est pas encore enregistré (Droits par rubrique › Les postes de la DGRHAS) : le compte a le rôle « ${roleCourt(a.base)} » en attendant.`,
+            : `Le rôle du poste « ${a.libelle} » n’est pas encore enregistré (Droits par rubrique › Un poste de la DGRHAS) : le compte a le rôle « ${roleCourt(a.base)} » en attendant.`,
         };
       }
       const r: Role = s.type === "DIRECTION_DGRHAS" ? "DIRECTEUR" : s.type === "SERVICE_DGRHAS" ? "CHEF_SERVICE" : "AGENT";
