@@ -223,6 +223,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
       choisir={choisir}
       recommencer={recommencer}
       enHaut={!echanges.length}
+      jour={e.active && e.cle ? { envoyees: e.envoyees, limite: e.limite } : null}
     />
   );
 
@@ -332,6 +333,7 @@ function ZoneSaisie({
   choisir,
   recommencer,
   enHaut,
+  jour,
 }: {
   saisie: RefObject<HTMLTextAreaElement | null>;
   texte: string;
@@ -343,6 +345,8 @@ function ZoneSaisie({
   recommencer: () => void;
   /** Au début : les propositions s'ouvrent sous le champ ; dans la conversation, au-dessus. */
   enHaut: boolean;
+  /** Questions envoyées à l'IA aujourd'hui (tous comptes) ; null : IA éteinte, pas d'anneau. */
+  jour: { envoyees: number; limite: number } | null;
 }) {
   const [actif, setActif] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -397,6 +401,7 @@ function ZoneSaisie({
           aria-label="Votre question"
           className="field-sizing-content max-h-32 min-h-11 w-full min-w-0 flex-1 resize-none bg-transparent py-2.5 text-[15px] text-encre outline-none placeholder:text-zinc-400"
         />
+        {jour && <AnneauDuJour {...jour} />}
         <div ref={plus} className="relative shrink-0">
           {menu && (
             <div role="menu" className="animate-apparition absolute right-0 bottom-full z-40 mb-3 w-60 rounded-2xl bg-white p-1.5 text-encre shadow-2xl ring-1 ring-zinc-200">
@@ -430,6 +435,41 @@ function ZoneSaisie({
         </button>
       </form>
       <p className={cx("mt-2.5 px-3 text-center text-[11px] leading-snug", enHaut ? "text-white/65" : "text-zinc-500")}>Alimenté par le Système d’Information de Gestion des Ressources Humaines et de l’Administration Scolaire (SIGRHAS-MEPPSA)</p>
+    </div>
+  );
+}
+
+/**
+ * (05/12/2026) Un anneau qui se remplit au fil des questions envoyées à l'IA aujourd'hui, jusqu'à la
+ * limite : un simple repère (vert, puis or vers la fin, rouge quand tout est utilisé).
+ */
+function AnneauDuJour({ envoyees, limite }: { envoyees: number; limite: number }) {
+  const part = limite > 0 ? Math.min(1, envoyees / limite) : 0;
+  const r = 15;
+  const tour = 2 * Math.PI * r;
+  const reste = Math.max(0, limite - envoyees);
+  const couleur = part >= 1 ? "text-rouge-500" : part >= 0.8 ? "text-or-500" : "text-marque-500";
+  const titre = reste
+    ? `${envoyees} question${envoyees > 1 ? "s" : ""} sur ${limite} aujourd’hui : encore ${reste}`
+    : `${limite === 1 ? "La question du jour est utilisée" : `Les ${limite} questions du jour sont utilisées`} : reprise demain`;
+  return (
+    <div role="img" aria-label={titre} title={titre} className="relative flex size-11 shrink-0 items-center justify-center">
+      <svg viewBox="0 0 40 40" className="size-9 -rotate-90">
+        <circle cx="20" cy="20" r={r} fill="none" strokeWidth="3.5" className="stroke-zinc-200" />
+        <circle
+          cx="20"
+          cy="20"
+          r={r}
+          fill="none"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          stroke="currentColor"
+          strokeDasharray={tour}
+          strokeDashoffset={tour * (1 - part)}
+          className={cx("transition-[stroke-dashoffset] duration-700 ease-out", couleur, !envoyees && "opacity-0")}
+        />
+      </svg>
+      <span className="absolute text-[10px] font-semibold text-zinc-500 tabular-nums">{reste}</span>
     </div>
   );
 }
