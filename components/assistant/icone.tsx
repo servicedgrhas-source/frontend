@@ -9,6 +9,8 @@ export interface EtatAssistant {
   cle: boolean;
   active: boolean;
   prete: boolean;
+  /** Allumé, mais les questions du jour sont toutes utilisées : reprend demain (05/12/2026). */
+  enPause?: boolean;
   modele: string;
   limite: number;
   envoyees: number;
@@ -43,7 +45,7 @@ export function IconeAssistant({ chemin }: { chemin: string }) {
   const { donnees: e } = useEtatAssistant();
   // Éteint : le DG la voit (pour l'allumer), et le compte créé par le système au tout début
   if (chemin === "/assistant" || !e || (!e.active && !e.visibleEteint)) return null;
-  const titre = e.prete ? "Poser une question à SIRHAS" : "SIRHAS (éteint)";
+  const titre = e.prete ? "Poser une question à SIRHAS" : e.enPause ? "SIRHAS en pause jusqu’à demain (questions du jour utilisées)" : "SIRHAS (éteint)";
   return (
     <Link
       href="/assistant"

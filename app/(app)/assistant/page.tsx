@@ -58,6 +58,18 @@ const aPlat = (t: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, " ")
     .trim();
+/** Mots d'une simple salutation ou d'un merci (même liste que le serveur, assistant/interprete.ts). */
+const POLITESSE = new Set(
+  "bonjour bonsoir salut hello hi coucou bonne journee soiree merci beaucoup bien ok okay daccord d accord super parfait ca va comment tu vous vas allez sirhas monsieur madame cher chere au revoir a plus tard bientot et toi".split(" "),
+);
+/** « Bonjour », « merci » (05/12/2026) : SIRHAS répond lui-même, rien ne part vers l'IA. */
+const politesse = (t: string): "SALUT" | "MERCI" | null => {
+  const mots = aPlat(t).split(" ").filter(Boolean);
+  if (!mots.length || !mots.every((m) => POLITESSE.has(m))) return null;
+  return mots.includes("merci") ? "MERCI" : "SALUT";
+};
+/** « Les 10 questions du jour sont utilisées », au singulier pour une seule. */
+const utilisees = (n: number) => (n === 1 ? "La question du jour est utilisée" : `Les ${n} questions du jour sont utilisées`);
 /** Le « ? » ne part jamais seul à la ligne. */
 const lisible = (t: string) => t.replace(/ ([?!:;])/g, " $1");
 const PETITS = new Set(["combien", "quel", "quelle", "quels", "quelles", "les", "des", "une", "dans", "par", "pour", "est", "sont", "avons", "nous", "chez", "qui"]);
@@ -134,6 +146,24 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
     const exacte = questions.find((q) => aPlat(q.texte) === aPlat(question));
     if (exacte) return choisir(exacte);
     setTexte("");
+    const poli = politesse(question);
+    if (poli) {
+      const exemples = ["Paie et budget", "Effectifs", "Retraites"].map((t) => questions.find((q) => q.theme === t)).filter((q): q is Prete => !!q);
+      ajouter({
+        question,
+        sujet: question,
+        r: {
+          statut: "PAS_COMPRISE",
+          envoye: null,
+          message:
+            poli === "MERCI"
+              ? "Avec plaisir. Une autre question ?"
+              : `Bonjour ${prenom} ! Je suis ${SIRHAS}. ${e.prete ? "Posez-moi une question avec vos mots" : "Choisissez une question toute prête"} sur le personnel, la paie, les écoles, les retraites… Par exemple :`,
+          proches: poli === "MERCI" ? [] : exemples.map((q) => ({ texte: q.texte, calcul: q.calcul, valeurs: q.valeurs ?? {} })),
+        },
+      });
+      return;
+    }
     if (!e.prete) {
       const proches = ressemblantes(question, questions, 3);
       ajouter({
@@ -142,7 +172,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
         r: {
           statut: "PAS_COMPRISE",
           envoye: null,
-          message: proches.length ? "SIRHAS est éteint : je réponds seulement aux questions toutes prêtes. Peut-être l’une de celles-ci ?" : "SIRHAS est éteint : je réponds seulement aux questions toutes prêtes.",
+          message: `${e.enPause ? `${utilisees(e.limite)} : SIRHAS reprend demain. D’ici là, je réponds` : "SIRHAS est éteint : je réponds"} seulement aux questions toutes prêtes.${proches.length ? " Peut-être l’une de celles-ci ?" : ""}`,
           proches: proches.map((q) => ({ texte: q.texte, calcul: q.calcul, valeurs: q.valeurs ?? {} })),
           lien: proches.length ? undefined : { href: QUESTIONS, libelle: "Voir toutes les questions" },
         },
@@ -161,6 +191,8 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
       etat.recharger();
     } catch (x) {
       finir({ erreur: (x as Error).message });
+      // Limite atteinte entre-temps : l'en-tête passe « en pause »
+      etat.recharger();
     } finally {
       setEncours(false);
     }
@@ -208,7 +240,11 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
             </div>
             <h1 className="mt-5 text-[26px] leading-tight font-semibold tracking-tight sm:text-[32px]">Bonjour {prenom}, que voulez-vous savoir ?</h1>
             <p className="mt-1.5 max-w-2xl text-[14px] text-white/75">
-              {e.prete ? "Écrivez votre question avec vos mots : le système calcule la réponse dans nos bases." : "Choisissez une question ci-dessous : le système y répond tout de suite, sans l’IA."}
+              {e.prete
+                ? "Écrivez votre question avec vos mots : le système calcule la réponse dans nos bases."
+                : e.enPause
+                  ? `${utilisees(e.limite)} : l’IA reprend demain. D’ici là, choisissez une question ci-dessous.`
+                  : "Choisissez une question ci-dessous : le système y répond tout de suite, sans l’IA."}
             </p>
             <div className="mt-6">{zone}</div>
           </section>
@@ -253,7 +289,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
                 <h1 className="text-[18px] leading-tight font-semibold" title={SIRHAS_EN_ENTIER}>
                   {SIRHAS}
                 </h1>
-                <div className="text-[12px] text-zinc-500">{e.prete ? `${e.envoyees} question(s) sur ${e.limite} envoyée(s) aujourd’hui` : "Questions toutes prêtes"}</div>
+                <div className="text-[12px] text-zinc-500">{e.prete || e.enPause ? `${e.envoyees} question(s) sur ${e.limite} envoyée(s) aujourd’hui` : "Questions toutes prêtes"}</div>
               </div>
             </div>
             <Interrupteur e={e} change={etat.setDonnees} />
@@ -501,11 +537,11 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
       setEncours(false);
     }
   };
-  const texte = e.prete ? "Allumé" : e.active ? "Attend sa clé" : "Éteint";
+  const texte = e.prete ? "Allumé" : e.enPause ? "En pause jusqu’à demain" : e.active ? "Attend sa clé" : "Éteint";
   return (
     <div className="flex flex-col items-end gap-1">
       <div className={cx("flex items-center gap-2.5 rounded-full px-3.5 py-2 text-[13px] font-medium", surFonce ? "bg-white/15 ring-1 ring-white/20" : "bg-white shadow-doux")}>
-        {e.active && !e.cle ? <KeyRound className="size-4" /> : <span className={cx("size-2.5 rounded-full", e.prete ? "bg-or-400" : surFonce ? "bg-white/40" : "bg-zinc-300")} />}
+        {e.active && !e.cle ? <KeyRound className="size-4" /> : <span className={cx("size-2.5 rounded-full", e.prete ? "bg-or-400" : e.enPause ? "bg-or-100 ring-2 ring-or-400" : surFonce ? "bg-white/40" : "bg-zinc-300")} />}
         {texte}
         {e.peutActiver && (
           <button
@@ -523,6 +559,67 @@ function Interrupteur({ e, change, surFonce }: { e: EtatAssistant; change: (e: E
         )}
       </div>
       {e.active && !e.cle && <span className={cx("text-[11px]", surFonce ? "text-white/70" : "text-zinc-500")}>Ajoutez ANTHROPIC_API_KEY sur Render</span>}
+      {e.peutActiver && <LimiteDuJour e={e} change={change} surFonce={surFonce} />}
+      {erreur && <span className={cx("text-[11px]", surFonce ? "text-white" : "text-rouge-600")}>{erreur}</span>}
+    </div>
+  );
+}
+
+/**
+ * Questions envoyées à l'IA par jour, tous comptes ensemble (05/12/2026) : réglée ici par le DG et
+ * le compte créateur. Atteinte, l'IA est en pause jusqu'au lendemain.
+ */
+function LimiteDuJour({ e, change, surFonce }: { e: EtatAssistant; change: (e: EtatAssistant) => void; surFonce?: boolean }) {
+  const [valeur, setValeur] = useState<string | null>(null);
+  const [encours, setEncours] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const discret = surFonce ? "text-white/80" : "text-zinc-500";
+  const enregistrer = async () => {
+    setEncours(true);
+    setErreur(null);
+    try {
+      change(await api.post<EtatAssistant>("/assistant/ia/limite", { limite: Number(valeur) }));
+      setValeur(null);
+    } catch (x) {
+      setErreur((x as Error).message);
+    } finally {
+      setEncours(false);
+    }
+  };
+  if (valeur === null)
+    return (
+      <span className={cx("text-[12px]", discret)}>
+        {e.active ? `${e.envoyees} sur ${e.limite} questions aujourd’hui` : `Limite : ${e.limite} questions par jour`} ·{" "}
+        <button type="button" onClick={() => setValeur(String(e.limite))} className={cx("cursor-pointer font-medium underline-offset-2 hover:underline", surFonce ? "text-white" : "text-marque-700")}>
+          Changer la limite
+        </button>
+      </span>
+    );
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <div className={cx("flex items-center gap-1.5 rounded-full px-2 py-1 text-[12px]", surFonce ? "bg-white/15 ring-1 ring-white/20" : "bg-white shadow-doux")}>
+        <input
+          type="number"
+          min={1}
+          max={500}
+          autoFocus
+          value={valeur}
+          onChange={(x) => setValeur(x.target.value)}
+          onKeyDown={(x) => {
+            if (x.key === "Enter") void enregistrer();
+            if (x.key === "Escape") setValeur(null);
+          }}
+          aria-label="Questions par jour"
+          className="w-16 rounded-full bg-white px-2.5 py-1 text-right text-[13px] text-encre outline-none"
+        />
+        <span>questions par jour</span>
+        <button type="button" disabled={encours || !Number(valeur)} onClick={() => void enregistrer()} className="cursor-pointer rounded-full bg-or-400 px-3 py-1 font-semibold text-nuit disabled:opacity-50">
+          OK
+        </button>
+        <button type="button" onClick={() => setValeur(null)} className={cx("cursor-pointer px-1", discret)}>
+          Annuler
+        </button>
+      </div>
       {erreur && <span className={cx("text-[11px]", surFonce ? "text-white" : "text-rouge-600")}>{erreur}</span>}
     </div>
   );

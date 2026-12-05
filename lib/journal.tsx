@@ -498,6 +498,8 @@ function decrireBase(e: Entree, refs: Referentiels, parametres: Record<string, s
       return { titre: "SIRHAS allumé : les questions (sans nom) partent vers l’IA", icone: Settings, ton: "jaune" };
     case "ASSISTANT_IA_ETEINTE":
       return { titre: "SIRHAS éteint", icone: Settings, ton: "gris" };
+    case "ASSISTANT_IA_LIMITE":
+      return { titre: "Limite de SIRHAS changée", icone: Settings, ton: "gris", texte: `${String(d.avant ?? "?")} → ${String(d.apres ?? "?")} questions par jour` };
     case "ASSISTANT_CALCUL":
       return { titre: "Question posée dans « Questions et chiffres »", icone: Search, ton: "gris", texte: typeof d.total === "number" ? `Réponse : ${d.total.toLocaleString("fr-FR")}` : undefined };
     default:
