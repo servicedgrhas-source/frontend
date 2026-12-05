@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeftRight, ArrowRight, ArrowUp, CalendarClock, ClipboardCheck, HandHeart, KeyRound, Plus, School, ShieldCheck, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, ArrowUp, Banknote, CalendarClock, ClipboardCheck, FileText, HandHeart, KeyRound, ListChecks, Plus, School, ShieldCheck, SquarePen, UsersRound, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { VueReponse, type Calcul, type Catalogue, type Reponse } from "@/components/assistant/reponse";
@@ -37,13 +37,17 @@ interface Echange {
 }
 
 const QUESTIONS = "/administration/questions";
+// Neuf thèmes à l'accueil (05/12/2026) ; « Qualité des données » est dans toutes les questions
 const ICONES: Record<string, LucideIcon> = {
   Effectifs: UsersRound,
+  "Paie et budget": Banknote,
   Retraites: CalendarClock,
-  "Écoles et structures": School,
   "Volontaires et communautaires": HandHeart,
+  "Écoles et structures": School,
   Enrôlement: ClipboardCheck,
   "Mutations et nominations": ArrowLeftRight,
+  "Demandes de prestations": ListChecks,
+  "Notes de service": FileText,
 };
 
 /** Sans accents ni majuscules, mots seulement. */
@@ -215,7 +219,10 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
                   <span className="flex size-9 items-center justify-center rounded-xl bg-marque-50 text-marque-700">
                     <Icone className="size-5" />
                   </span>
-                  <span className="text-[14px] font-semibold">{theme}</span>
+                  <span className="flex-1 text-[14px] font-semibold">{theme}</span>
+                  <Link href={`${QUESTIONS}${qs({ theme })}`} className="text-[12px] whitespace-nowrap text-marque-700 hover:underline">
+                    {questions.filter((q) => q.theme === theme).length} questions
+                  </Link>
                 </div>
                 <ul>
                   {questions
@@ -234,7 +241,7 @@ function Assistant({ compte, prenom }: { compte: string; prenom: string }) {
             ))}
           </div>
           <Link href={QUESTIONS} className="inline-flex items-center gap-1 self-center text-[13px] font-medium text-marque-700 hover:underline">
-            Toutes les questions, avec leurs critères <ArrowRight className="size-3.5" />
+            Toutes les questions ({questions.length}), avec leurs critères <ArrowRight className="size-3.5" />
           </Link>
         </>
       ) : (

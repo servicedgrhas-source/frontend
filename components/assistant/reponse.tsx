@@ -27,6 +27,8 @@ export interface Calcul {
   par: Choix[];
   parDefaut?: string;
   page: { href: string; libelle: string };
+  /** La réponse donne aussi une somme d'argent (bourses payées). */
+  montant?: boolean;
 }
 export interface Catalogue {
   questions: { theme: string; texte: string; calcul: string; valeurs?: Record<string, string> }[];
@@ -42,8 +44,10 @@ export interface Reponse {
   valeurs: Record<string, string>;
   par: string | null;
   total: number | null;
+  /** Somme payée (francs CFA). */
+  montant?: number | null;
   unite: string;
-  lignes: { cle: string; libelle: string; n: number; href?: string; detail?: string }[];
+  lignes: { cle: string; libelle: string; n: number; href?: string; detail?: string; montant?: number }[];
   sommable: boolean;
   reserves: string[];
   liste?: { titre: string; total: number; lignes: { libelle: string; departement: string; precision: string; href?: string }[] };
@@ -56,6 +60,7 @@ const pc = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
 
 export function VueReponse({ r, calcul }: { r: Reponse; calcul: Calcul }) {
   const max = Math.max(1, ...r.lignes.map((l) => Math.abs(l.n)));
+  const avecMontant = r.lignes.some((l) => l.montant != null);
   const heure = new Date(r.calculeLe).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
   return (
     <div className="space-y-4">
@@ -68,6 +73,11 @@ export function VueReponse({ r, calcul }: { r: Reponse; calcul: Calcul }) {
           {r.total !== null && (
             <div className="text-[38px] leading-tight font-semibold text-marque-700 tabular-nums">
               {nf.format(r.total)} <span className="text-[16px] font-medium text-zinc-500">{r.unite}</span>
+            </div>
+          )}
+          {r.montant != null && (
+            <div className="text-[22px] leading-tight font-semibold text-zinc-800 tabular-nums">
+              {nf.format(r.montant)} <span className="text-[14px] font-medium text-zinc-500">FCFA pour le mois</span>
             </div>
           )}
           <div className="text-[11px] text-zinc-400">Calculé le {heure}</div>
@@ -89,6 +99,17 @@ export function VueReponse({ r, calcul }: { r: Reponse; calcul: Calcul }) {
         <Vide>Aucun résultat pour ces critères.</Vide>
       ) : (
         <table className="w-full text-[13px]">
+          {avecMontant && (
+            <thead>
+              <tr className="text-[11px] text-zinc-400">
+                <th className="pb-1 text-left font-medium" />
+                <th className="hidden sm:table-cell" />
+                <th className="pb-1 pl-4 text-right font-medium">{r.unite}</th>
+                <th className="pb-1 pl-4 text-right font-medium">Montant</th>
+                {r.sommable && <th />}
+              </tr>
+            </thead>
+          )}
           <tbody className="divide-y divide-zinc-100">
             {r.lignes.map((l) => (
               <tr key={l.cle} className="hover:bg-zinc-50">
@@ -108,6 +129,7 @@ export function VueReponse({ r, calcul }: { r: Reponse; calcul: Calcul }) {
                   </div>
                 </td>
                 <td className="py-2 pl-4 text-right font-semibold whitespace-nowrap tabular-nums">{calcul.code === "MUTATIONS" && !r.sommable && l.n > 0 ? `+${nf.format(l.n)}` : nf.format(l.n)}</td>
+                {avecMontant && <td className="py-2 pl-4 text-right whitespace-nowrap text-zinc-700 tabular-nums">{l.montant != null ? `${nf.format(l.montant)} FCFA` : "—"}</td>}
                 {r.sommable && <td className="w-20 py-2 pl-3 text-right whitespace-nowrap text-zinc-500 tabular-nums">{pc.format(r.total ? (100 * l.n) / r.total : 0)} %</td>}
               </tr>
             ))}

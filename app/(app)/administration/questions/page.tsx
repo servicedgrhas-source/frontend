@@ -1,13 +1,15 @@
 "use client";
 
-import { ArrowRight, CircleHelp } from "lucide-react";
+import { ArrowRight, CircleHelp, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import { VueReponse, type Calcul, type Catalogue, type Critere, type Reponse } from "@/components/assistant/reponse";
+import { filtrerSouple } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
 import { Alerte, Bouton, Carte, Chargement, EnTete, Liste, Saisie, cx } from "@/components/ui";
 import { qs, useApi } from "@/lib/api";
+import { preparer } from "@/lib/recherche-souple";
 
 /*
  * Questions et chiffres (01/12/2026) : le catalogue de ce que le système sait répondre au DG. On
@@ -30,7 +32,12 @@ function Questions() {
   const params = useSearchParams();
   const cat = useApi<Catalogue>(permis ? "/assistant/catalogue" : null);
   const choisi = params.get("calcul") ?? "";
-  const valeurs = Object.fromEntries([...params.entries()].filter(([k, v]) => k !== "calcul" && v));
+  // « theme » : le thème ouvert dans la liste des questions, pas un critère du calcul
+  const valeurs = Object.fromEntries([...params.entries()].filter(([k, v]) => k !== "calcul" && k !== "theme" && v));
+  const [theme, setTheme] = useState(params.get("theme") ?? "");
+  const [cherche, setCherche] = useState("");
+  const toutes = useMemo(() => cat.donnees?.questions ?? [], [cat.donnees]);
+  const prepares = useMemo(() => toutes.map((q) => ({ item: q, prepare: preparer(`${q.theme} ${q.texte}`), texte: `${q.theme} ${q.texte}` })), [toutes]);
   const calcul = cat.donnees?.calculs.find((x) => x.code === choisi);
   const reponse = useApi<Reponse>(permis && calcul ? `/assistant/calculs/${calcul.code}${qs(valeurs)}` : null);
   if (!permis) return <Alerte>Cette page est ouverte au DG pendant l’essai.</Alerte>;
@@ -63,33 +70,57 @@ function Questions() {
             </Carte>
           )}
 
-          <Carte titre="Les questions">
-            <div className="grid gap-x-8 gap-y-5 lg:grid-cols-2">
-              {[...new Set(cat.donnees.questions.map((q) => q.theme))].map((theme) => (
-                <div key={theme}>
-                  <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">{theme}</div>
-                  <ul>
-                    {cat.donnees!.questions
-                      .filter((q) => q.theme === theme)
-                      .map((q) => {
-                        const active = q.calcul === choisi && memes(q.valeurs ?? {}, valeurs);
-                        return (
-                          <li key={q.texte}>
-                            <Link
-                              href={`/administration/questions${qs({ calcul: q.calcul, ...q.valeurs })}`}
-                              className={cx("-mx-2 flex items-center gap-2 rounded-xl px-2 py-2 text-[13px]", active ? "bg-marque-50 font-medium text-marque-700" : "hover:bg-zinc-50")}
-                            >
-                              <CircleHelp className="size-4 shrink-0 text-marque-500" />
-                              <span className="flex-1">{q.texte}</span>
-                              <ArrowRight className="size-3.5 shrink-0 text-zinc-300" />
-                            </Link>
-                          </li>
-                        );
-                      })}
-                  </ul>
-                </div>
-              ))}
+          <Carte titre={`Les questions (${toutes.length})`}>
+            <div className="mb-4 space-y-3">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
+                <Saisie className="w-full pl-9" placeholder="Chercher une question : « communautaires primaire budget », « retraite enseignants »…" value={cherche} onChange={(e) => setCherche(e.target.value)} />
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {["", ...new Set(toutes.map((q) => q.theme))].map((t) => (
+                  <button
+                    key={t || "tous"}
+                    type="button"
+                    onClick={() => setTheme(t)}
+                    className={cx("cursor-pointer rounded-full px-3 py-1 text-[12px] ring-1 transition", theme === t ? "bg-marque-600 font-medium text-white ring-marque-600" : "bg-white text-zinc-600 ring-zinc-200 hover:bg-zinc-50")}
+                  >
+                    {t || "Tous les thèmes"} <span className={theme === t ? "text-white/80" : "text-zinc-400"}>{t ? toutes.filter((q) => q.theme === t).length : toutes.length}</span>
+                  </button>
+                ))}
+              </div>
             </div>
+            {(() => {
+              const trouvees = filtrerSouple(cherche, prepares).filter((q) => !theme || q.theme === theme);
+              if (!trouvees.length) return <p className="py-6 text-center text-[13px] text-zinc-500">Aucune question ne ressemble à « {cherche} ». Essayez un autre mot, ou un autre thème.</p>;
+              const ligne = (q: (typeof trouvees)[number], avecTheme: boolean) => {
+                const active = q.calcul === choisi && memes(q.valeurs ?? {}, valeurs);
+                return (
+                  <li key={q.texte}>
+                    <Link
+                      href={`/administration/questions${qs({ calcul: q.calcul, ...q.valeurs, theme: theme || undefined })}`}
+                      className={cx("-mx-2 flex items-center gap-2 rounded-xl px-2 py-2 text-[13px]", active ? "bg-marque-50 font-medium text-marque-700" : "hover:bg-zinc-50")}
+                    >
+                      <CircleHelp className="size-4 shrink-0 text-marque-500" />
+                      <span className="flex-1">{q.texte}</span>
+                      {avecTheme && <span className="hidden text-[11px] text-zinc-400 sm:inline">{q.theme}</span>}
+                      <ArrowRight className="size-3.5 shrink-0 text-zinc-300" />
+                    </Link>
+                  </li>
+                );
+              };
+              // Une recherche : les plus ressemblantes d'abord ; sinon rangées par thème
+              if (cherche.trim()) return <ul className="lg:columns-2 lg:gap-8">{trouvees.slice(0, 40).map((q) => ligne(q, true))}</ul>;
+              return (
+                <div className="grid gap-x-8 gap-y-5 lg:grid-cols-2">
+                  {[...new Set(trouvees.map((q) => q.theme))].map((t) => (
+                    <div key={t}>
+                      <div className="mb-1.5 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">{t}</div>
+                      <ul>{trouvees.filter((q) => q.theme === t).map((q) => ligne(q, false))}</ul>
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
           </Carte>
 
           {!!cat.donnees.sansReponse.length && (
