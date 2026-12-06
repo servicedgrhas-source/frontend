@@ -6,7 +6,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { ACompleter } from "@/components/portail";
-import { CONTENU } from "@/lib/portail-contenu";
+import { CONTENU, CONTENU_VIDE } from "@/lib/portail-contenu";
+import { useContenuPortail } from "@/lib/portail";
 
 const MENU = [
   { href: "/portail", libelle: "Accueil" },
@@ -210,7 +211,7 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
 }
 
 function PiedDePage() {
-  const c = CONTENU.contact;
+  const c = (useContenuPortail() ?? CONTENU_VIDE).contact;
   const lien = "text-white/70 hover:text-white hover:underline";
   return (
     <footer className="bg-nuit text-[14px] text-white print:hidden">

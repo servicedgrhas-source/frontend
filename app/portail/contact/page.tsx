@@ -4,8 +4,8 @@ import { ArrowRight, Building2, Clock, Mail, MapPin, Phone, Search } from "lucid
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { ACompleter, EnTetePage, TitreSection } from "@/components/portail";
-import { CONTENU } from "@/lib/portail-contenu";
-import { appelPublic, type ReferencesPortail } from "@/lib/portail";
+import { CONTENU, CONTENU_VIDE } from "@/lib/portail-contenu";
+import { appelPublic, useContenuPortail, type ReferencesPortail } from "@/lib/portail";
 
 /** Contacts : le siège de la DGRHAS et les directions départementales (tirées de l'organigramme). */
 export default function PageContact() {
@@ -26,7 +26,8 @@ export default function PageContact() {
       .sort((a, b) => a.departement.localeCompare(b.departement, "fr"));
   }, [refs]);
 
-  const c = CONTENU.contact;
+  const saisi = useContenuPortail();
+  const c = (saisi ?? CONTENU_VIDE).contact;
   const lignes = [
     { Icone: MapPin, titre: "Adresse", valeur: c.adresse, quoi: "adresse du siège" },
     { Icone: Mail, titre: "Boîte postale", valeur: c.boitePostale, quoi: "boîte postale" },
@@ -79,7 +80,7 @@ export default function PageContact() {
             {directions && (
               <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {directions.map((d) => {
-                  const a = CONTENU.adressesDepartementales[d.departement] ?? {};
+                  const a = saisi?.departements.find((x) => x.departement === d.departement) ?? { adresse: null, telephone: null };
                   return (
                     <li key={d.id} className="rounded-2xl border border-zinc-200 p-5">
                       <div className="flex items-start gap-3">

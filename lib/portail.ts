@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { API_URL } from "./api";
+import { CONTENU_VIDE, type ContenuPortail } from "./portail-contenu";
 
 /** Appel du portail public (sans compte ni jeton). */
 export async function appelPublic<T>(chemin: string, options: RequestInit = {}): Promise<T> {
@@ -28,4 +30,32 @@ export interface ReferencesPortail {
   types: { code: string; libelle: string; pieces: string[]; motif: string | null; decision: string; acte: string | null; mutation: boolean }[];
   motifs: { code: string; libelle: string }[];
   cycles: { code: string; libelle: string }[];
+}
+
+/* ------------- Contenu saisi dans le système (Administration › Site public) ------------- */
+
+let contenu: ContenuPortail | null = null;
+let chargement: Promise<ContenuPortail> | null = null;
+
+function chargerContenu() {
+  chargement ??= appelPublic<ContenuPortail>("/contenu")
+    .then((c) => (contenu = { ...CONTENU_VIDE, ...c }))
+    // Service injoignable : les emplacements restent « à compléter », le site reste lisible
+    .catch(() => (contenu = CONTENU_VIDE));
+  return chargement;
+}
+
+/** Le contenu du site (une seule lecture par visite) ; null pendant le chargement. */
+export function useContenuPortail() {
+  const [c, setC] = useState(contenu);
+  useEffect(() => {
+    if (!contenu) chargerContenu().then(setC);
+  }, []);
+  return c;
+}
+
+/** Après un enregistrement dans l'administration : le site relit le contenu. */
+export function oublierContenuPortail() {
+  contenu = null;
+  chargement = null;
 }

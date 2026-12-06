@@ -1,29 +1,46 @@
 /**
  * Contenu officiel du site public de la DGRHAS (/portail).
  *
- * Tout ce qui vaut `null` ou une liste vide s'affiche sur le site avec la mention
- * « À compléter par la DGRHAS ». Pour publier un texte, un nom ou un chiffre fourni
- * par la DGRHAS, il suffit de le remplir ici : rien d'autre à changer.
- * Rien n'est inventé : ne mettre que des textes validés par la DGRHAS.
+ * Ici, ce qui vient des textes officiels (décret, missions, attributions) et ne change pas.
+ * La présentation, le mot du DG, les actualités et les coordonnées se saisissent dans le système
+ * (Administration › Site public, DG 05/12/2026) : `ContenuPortail`, lu avec `useContenuPortail`.
+ * Ce qui est vide s'affiche « À compléter par la DGRHAS ». Pas de chiffres sur le portail.
  */
 
+export const TYPES_ACTUALITE = ["Communiqué", "Note de service", "Actualité", "Avis"] as const;
+
 export interface Actualite {
+  id: string;
   /** Date de publication, AAAA-MM-JJ */
   date: string;
-  type: "Communiqué" | "Note de service" | "Actualité" | "Avis";
+  type: (typeof TYPES_ACTUALITE)[number];
   titre: string;
   resume: string;
-  /** Texte complet (paragraphes), facultatif */
-  texte?: string[];
+  /** Texte complet (paragraphes) */
+  texte: string[];
 }
 
-export interface Chiffre {
-  libelle: string;
-  /** null : « à compléter » */
-  valeur: string | null;
-  /** Source ou date du chiffre (ex. « au 1er janvier 2026 ») */
-  precision?: string;
+/** Ce que la DGRHAS saisit dans le système (même forme que le serveur, `portail-contenu`). */
+export interface ContenuPortail {
+  /** Présentation de la DGRHAS par elle-même : un paragraphe par ligne. */
+  presentation: string[];
+  motDuDirecteur: { nom: string | null; titre: string | null; texte: string[] };
+  /** Du plus récent au plus ancien. */
+  actualites: Actualite[];
+  contact: { adresse: string | null; boitePostale: string | null; telephone: string | null; courriel: string | null; horaires: string | null };
+  /** Adresses des directions départementales, par nom de département (ex. « Bouenza »). */
+  departements: { departement: string; adresse: string | null; telephone: string | null }[];
+  modifieLe?: string;
+  modifiePar?: string;
 }
+
+export const CONTENU_VIDE: ContenuPortail = {
+  presentation: [],
+  motDuDirecteur: { nom: null, titre: null, texte: [] },
+  actualites: [],
+  contact: { adresse: null, boitePostale: null, telephone: null, courriel: null, horaires: null },
+  departements: [],
+};
 
 export const CONTENU = {
   republique: "République du Congo",
@@ -41,16 +58,6 @@ export const CONTENU = {
     texte:
       "La direction générale des ressources humaines et de l’administration scolaire est l’organe technique qui assiste le ministre dans l’exercice de ses attributions en matière d’administration scolaire et de gestion des ressources humaines.",
     source: "Décret n° 2017-517 du 29 décembre 2017, article premier",
-  },
-
-  /** Présentation de la DGRHAS par elle-même : un paragraphe par ligne. */
-  presentation: [] as string[],
-
-  /** Mot du directeur général (paragraphes) ; nom et titre exacts à fournir. */
-  motDuDirecteur: {
-    nom: null as string | null,
-    titre: null as string | null,
-    texte: [] as string[],
   },
 
   /** Missions de la DGRHAS : décret n° 2017-517, article premier, recopié mot pour mot. */
@@ -135,28 +142,6 @@ export const CONTENU = {
       ],
     },
   } as Record<string, { article: string; liste: string[] }>,
-
-  /** Chiffres clés publiés par la DGRHAS. */
-  chiffres: [
-    { libelle: "Agents du ministère", valeur: null },
-    { libelle: "Établissements scolaires", valeur: null },
-    { libelle: "Directions départementales", valeur: null },
-  ] as Chiffre[],
-
-  /** Actualités et communiqués, du plus récent au plus ancien. */
-  actualites: [] as Actualite[],
-
-  /** Adresse et contacts de la DGRHAS (siège). */
-  contact: {
-    adresse: null as string | null,
-    boitePostale: null as string | null,
-    telephone: null as string | null,
-    courriel: null as string | null,
-    horaires: null as string | null,
-  },
-
-  /** Adresses des directions départementales, par nom de département (ex. « Bouenza »). */
-  adressesDepartementales: {} as Record<string, { adresse?: string; telephone?: string }>,
 
   /**
    * Textes qui organisent le ministère et la DGRHAS (Journal officiel de la République du Congo).

@@ -6,9 +6,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ACompleter, BlocACompleter, ICONE_FAMILLE, TitreSection, dateLongue } from "@/components/portail";
-import { CONTENU } from "@/lib/portail-contenu";
+import { CONTENU, CONTENU_VIDE } from "@/lib/portail-contenu";
 import { FAMILLES, type DefinitionPrestation } from "@/lib/prestations";
-import { appelPublic } from "@/lib/portail";
+import { appelPublic, useContenuPortail } from "@/lib/portail";
 
 const CHAMP = "w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-[16px] text-encre outline-none placeholder:text-zinc-400 focus:border-marque-500 focus:ring-4 focus:ring-marque-100";
 
@@ -39,7 +39,9 @@ export default function AccueilPortail() {
     .filter((x) => x.liste.length);
   // La mutation a son propre formulaire, en plus du catalogue
   const nbDemarches = catalogue ? catalogue.length + 1 : null;
-  const c = CONTENU.contact;
+  const saisi = useContenuPortail();
+  const c = (saisi ?? CONTENU_VIDE).contact;
+  const actualites = saisi?.actualites ?? [];
 
   return (
     <>
@@ -150,26 +152,7 @@ export default function AccueilPortail() {
         </div>
       </section>
 
-      {/* ——— Chiffres clés ——— */}
-      <section className="bg-marque-800 text-white">
-        <div className="mx-auto max-w-6xl px-4 py-12 sm:px-6 sm:py-14">
-          <h2 className="text-[13px] font-semibold tracking-wider text-white/60 uppercase">Chiffres clés</h2>
-          <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
-            <div>
-              <dt className="text-[14px] text-white/70">Démarches en ligne</dt>
-              <dd className="mt-1 text-[36px] leading-none font-bold sm:text-[44px]">{nbDemarches ?? "…"}</dd>
-            </div>
-            {CONTENU.chiffres.map((ch) => (
-              <div key={ch.libelle}>
-                <dt className="text-[14px] text-white/70">{ch.libelle}</dt>
-                <dd className="mt-2">{ch.valeur ? <span className="text-[36px] leading-none font-bold sm:text-[44px]">{ch.valeur}</span> : <ACompleter sombre />}</dd>
-                {ch.precision && <dd className="mt-1 text-[12px] text-white/55">{ch.precision}</dd>}
-              </div>
-            ))}
-          </dl>
-        </div>
-      </section>
-
+      {/* Pas de chiffres sur le portail (DG, 05/12/2026) : ils restent dans le système */}
       {/* ——— Services en ligne ——— */}
       <section id="services" className="mx-auto max-w-6xl scroll-mt-24 px-4 py-14 lg:scroll-mt-44 sm:px-6 sm:py-20">
         <div className="flex flex-wrap items-end justify-between gap-4">
@@ -306,15 +289,17 @@ export default function AccueilPortail() {
           </Link>
         </div>
         <ul className="mt-8 grid gap-4 md:grid-cols-3">
-          {CONTENU.actualites.length
-            ? CONTENU.actualites.slice(0, 3).map((a) => (
-                <li key={a.titre + a.date} className="flex flex-col rounded-2xl border border-zinc-200 p-5">
-                  <div className="flex items-center gap-2 text-[12px]">
-                    <span className="rounded-full bg-marque-50 px-2.5 py-0.5 font-semibold text-marque-700">{a.type}</span>
-                    <span className="text-zinc-500">{dateLongue(a.date)}</span>
-                  </div>
-                  <h3 className="mt-3 text-[17px] leading-snug font-bold">{a.titre}</h3>
-                  <p className="mt-2 text-[14px] leading-relaxed text-zinc-600">{a.resume}</p>
+          {actualites.length
+            ? actualites.slice(0, 3).map((a) => (
+                <li key={a.id}>
+                  <Link href={`/portail/actualites#${a.id}`} className="flex h-full flex-col rounded-2xl border border-zinc-200 p-5 hover:border-marque-400">
+                    <div className="flex items-center gap-2 text-[12px]">
+                      <span className="rounded-full bg-marque-50 px-2.5 py-0.5 font-semibold text-marque-700">{a.type}</span>
+                      <span className="text-zinc-500">{dateLongue(a.date)}</span>
+                    </div>
+                    <h3 className="mt-3 text-[17px] leading-snug font-bold">{a.titre}</h3>
+                    <p className="mt-2 line-clamp-4 text-[14px] leading-relaxed text-zinc-600">{a.resume}</p>
+                  </Link>
                 </li>
               ))
             : (["Communiqué", "Note de service", "Actualité"] as const).map((t) => (

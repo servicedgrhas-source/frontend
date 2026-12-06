@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { ACompleter, BlocACompleter, EnTetePage, TitreSection } from "@/components/portail";
 import { CONTENU } from "@/lib/portail-contenu";
-import { appelPublic } from "@/lib/portail";
+import { appelPublic, useContenuPortail } from "@/lib/portail";
 
 interface Structure {
   id: number;
@@ -44,7 +44,9 @@ export default function PageDirection() {
     return enfants(dg.id).map((d) => ({ d, services: enfants(d.id).map((s) => ({ ...s, bureaux: bureaux(s.id) })) }));
   }, [structures]);
 
-  const mot = CONTENU.motDuDirecteur;
+  const saisi = useContenuPortail();
+  const mot = saisi?.motDuDirecteur ?? { nom: null, titre: null, texte: [] };
+  const presentation = saisi?.presentation ?? [];
 
   return (
     <>
@@ -75,8 +77,8 @@ export default function PageDirection() {
               départementales (décret n° 2017-517, articles 2 et 3).
             </p>
             <div className="mt-4 space-y-4 text-[16px] leading-relaxed text-zinc-700">
-              {CONTENU.presentation.length ? (
-                CONTENU.presentation.map((p) => <p key={p}>{p}</p>)
+              {presentation.length ? (
+                presentation.map((p) => <p key={p}>{p}</p>)
               ) : (
                 <BlocACompleter titre="Présentation de la direction par elle-même" attendu="Son action auprès des agents et des établissements, son siège, ses priorités." />
               )}

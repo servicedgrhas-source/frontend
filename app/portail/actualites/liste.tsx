@@ -1,0 +1,42 @@
+"use client";
+
+import { Megaphone } from "lucide-react";
+import { ACompleter, dateLongue } from "@/components/portail";
+import { useContenuPortail } from "@/lib/portail";
+
+/** Actualités, communiqués et notes de service publiés par la DGRHAS (saisis dans Administration › Site public). */
+export function ListeActualites() {
+  const saisi = useContenuPortail();
+  if (!saisi) return <div className="h-48 animate-pulse rounded-2xl bg-zinc-100" aria-hidden />;
+  const liste = saisi.actualites;
+  return liste.length ? (
+    <ul className="space-y-4">
+      {liste.map((a) => (
+        <li key={a.id} id={a.id} className="scroll-mt-28 rounded-2xl border border-zinc-200 p-5 sm:p-6">
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <span className="rounded-full bg-marque-50 px-2.5 py-0.5 font-semibold text-marque-700">{a.type}</span>
+            <time dateTime={a.date} className="text-zinc-500">
+              {dateLongue(a.date)}
+            </time>
+          </div>
+          <h2 className="mt-3 text-[20px] leading-snug font-bold">{a.titre}</h2>
+          <p className="mt-2 text-[15px] leading-relaxed text-zinc-600">{a.resume}</p>
+          {a.texte?.map((p) => (
+            <p key={p} className="mt-3 text-[15px] leading-relaxed text-zinc-700">
+              {p}
+            </p>
+          ))}
+        </li>
+      ))}
+    </ul>
+  ) : (
+    <div className="rounded-3xl border border-dashed border-zinc-300 px-6 py-14 text-center">
+      <Megaphone className="mx-auto size-10 text-zinc-300" aria-hidden />
+      <p className="mt-4 text-[17px] font-bold">Aucun communiqué publié pour le moment</p>
+      <p className="mx-auto mt-1 max-w-md text-[14px] leading-relaxed text-zinc-500">Les communiqués, notes de service et avis de la direction paraîtront ici, du plus récent au plus ancien.</p>
+      <div className="mt-4">
+        <ACompleter quoi="premiers communiqués" />
+      </div>
+    </div>
+  );
+}

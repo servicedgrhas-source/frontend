@@ -29,6 +29,7 @@ import {
   FileSpreadsheet,
   FileText,
   Gauge,
+  Globe,
   GraduationCap,
   HandHeart,
   History,
@@ -900,6 +901,13 @@ export const ESPACES: Espace[] = [
         icone: CircleHelp,
         visible: (p) => p.role === "DG" || p.role === "ADMIN",
         explication: "Choisir une question toute prête sur les effectifs, les retraites, les écoles, l’enrôlement, les mutations… : le système calcule la réponse et ouvre la liste.",
+      },
+      {
+        href: "/administration/portail",
+        libelle: "Site public",
+        icone: Globe,
+        visible: parametrer,
+        explication: "Ce qui paraît sur le portail : présentation de la DGRHAS, mot du DG, actualités et communiqués, adresses du siège et des directions départementales. Publié tout de suite.",
       },
       {
         href: "/administration/fonctions-desactivees",
