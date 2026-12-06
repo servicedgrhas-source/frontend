@@ -8,8 +8,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { api, CLE_JETON, ErreurApi, fermerSession, lireSession, memoriserProfil, ouvrirSession, qs, SESSION_ROUVERTE, surSessionExpiree, TRAVAIL_MODIFIE, type Profil } from "@/lib/api";
-import { appliquerMenu, cheminDe, ESPACES, espaceDe, lienEspace, MENU, MENU_MODIFIE, niveauPage, noterCheminAffiche, POLES, poleDe, rubriquesVisibles, travailEspace, type Compteurs, type ConfigMenu } from "@/lib/espaces";
-import { ROLES } from "@/lib/libelles";
+import { appliquerMenu, cheminDe, ESPACES, espaceDe, lienEspace, MENU, MENU_MODIFIE, niveauPage, noterCheminAffiche, pageDesactivee, POLES, poleDe, rubriquesVisibles, travailEspace, type Compteurs, type ConfigMenu } from "@/lib/espaces";
+import { peut, ROLES } from "@/lib/libelles";
 import type { Referentiels } from "@/lib/types";
 import { IconeAssistant } from "./assistant/icone";
 import { ChargementFichiers } from "./chargement-fichiers";
@@ -528,7 +528,16 @@ export function Coquille({ children }: { children: ReactNode }) {
                 </Alerte>
               </div>
             )}
-            {niveauPage(chemin, p) === "MASQUE" ? (
+            {pageDesactivee(chemin) ? (
+              <Alerte ton="jaune">
+                « {pageDesactivee(chemin)} » est désactivé : l’écran est gardé dans le système mais n’est plus utilisé.{" "}
+                {peut.parametrer(p.role) && (
+                  <Link href="/administration/fonctions-desactivees" className="font-semibold underline">
+                    Voir les fonctions désactivées
+                  </Link>
+                )}
+              </Alerte>
+            ) : niveauPage(chemin, p) === "MASQUE" ? (
               <Alerte ton="jaune">Cette rubrique ne vous est pas ouverte. Demandez au DG ou à l’administrateur si vous en avez besoin.</Alerte>
             ) : (
               children

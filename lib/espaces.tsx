@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   DatabaseBackup,
   Award,
+  Ban,
   Briefcase,
   BookOpen,
   BookCheck,
@@ -127,6 +128,8 @@ export interface Espace {
   titre: string;
   icone: LucideIcon;
   description: string;
+  /** Une phrase courte pour sa carte dans la page du Personnel (la description reste dans sa page). */
+  resume?: string;
   /** Rappel du circuit, en haut de la page d'accueil. */
   circuit?: string;
   rubriques: Rubrique[];
@@ -151,6 +154,7 @@ export const ESPACES: Espace[] = [
     cle: "recrutement",
     titre: "Recrutement FP",
     icone: UserPlus,
+    resume: "Des candidats retenus jusqu’au retour des textes de la FP.",
     description: "Le recrutement à la Fonction Publique : des candidats retenus par la commission jusqu’au retour des textes, avec la gestion du quota.",
     circuit: "Saisie → contrôle → validation du DG → envoi à la FP → réception des textes",
     rubriques: [
@@ -208,6 +212,7 @@ export const ESPACES: Espace[] = [
     cle: "affectations",
     titre: "Affectations",
     icone: ClipboardCheck,
+    resume: "Des textes reçus de la FP jusqu’aux notes d’affectation.",
     description: "Des textes reçus de la FP jusqu’aux notes d’affectation.",
     circuit: "Dates de signature du lot → compléter chaque personne → préparer les notes",
     rubriques: [
@@ -248,6 +253,7 @@ export const ESPACES: Espace[] = [
     cle: "enrolement",
     titre: "Volontaires et communautaires",
     icone: HandHeart,
+    resume: "L’enrôlement chaque année, la bourse et le pointage chaque mois.",
     description: "La gestion des volontaires et des communautaires : chaque année on enrôle les volontaires (campagne, dossiers, notes de service), chaque mois on paie leur bourse. Les communautaires ont aussi leur liste de paiement mensuelle (sans note ni vague). Le guide ci-dessous dit, étape par étape, quoi faire, qui le fait et où.",
     rubriques: [
       {
@@ -377,6 +383,7 @@ export const ESPACES: Espace[] = [
     cle: "personnel",
     titre: "Base du personnel",
     icone: ClipboardList,
+    resume: "Une fiche par agent, du recensement jusqu’à la retraite.",
     description:
       "La base générale du personnel : une seule fiche par personne (fonctionnaire, contractuel, volontaire, communautaire), avec ses pièces et son historique. Les autres modules l’alimentent : chaque volontaire du registre y a sa fiche, et le recensement la complète et la met à jour.",
     circuit: "Recensement (saisie, import, scans) → Contrôles → Fiches complètes",
@@ -522,6 +529,7 @@ export const ESPACES: Espace[] = [
     cle: "mutations",
     titre: "Mutations",
     icone: ArrowLeftRight,
+    resume: "Les demandes, de l’enregistrement à la décision du ministre.",
     description: "Les demandes de mutation, de leur enregistrement à la décision du ministre.",
     circuit: "Nouvelle demande → avis → décision du ministre → note de mutation",
     rubriques: [
@@ -560,6 +568,7 @@ export const ESPACES: Espace[] = [
     cle: "nominations",
     titre: "Nominations",
     icone: Award,
+    resume: "Les cadres de gestion des établissements et des inspections.",
     description:
       "Les nominations des cadres de gestion des établissements et des inspections : directeurs, directeurs des études, surveillants généraux, économes, proviseurs, intendants, inspecteurs, conseillers pédagogiques… Chaque année, la DDEPPSA propose (reconduire, muter, promouvoir, permuter, relever), la DGRHAS décide, puis les notes de service.",
     circuit: "Reprise de l’année précédente → propositions des DDEPPSA → décision DGRHAS → notes de nomination → signature",
@@ -591,6 +600,7 @@ export const ESPACES: Espace[] = [
     cle: "demandes",
     titre: "Demandes de prestations",
     icone: FilePlus2,
+    resume: "Les demandes des agents, du dépôt à l’acte signé.",
     description: "Les demandes des agents autres que les mutations (affectations, nominations…, d’après les circuits d’approbation de la DGRHAS) : de leur dépôt à l’acte signé.",
     circuit: "Dépôt par la structure ou sur le portail → avis → décision → acte",
     rubriques: [
@@ -892,6 +902,13 @@ export const ESPACES: Espace[] = [
         explication: "Choisir une question toute prête sur les effectifs, les retraites, les écoles, l’enrôlement, les mutations… : le système calcule la réponse et ouvre la liste.",
       },
       {
+        href: "/administration/fonctions-desactivees",
+        libelle: "Fonctions désactivées",
+        icone: Ban,
+        visible: parametrer,
+        explication: "Les écrans retirés du menu et fermés sur le serveur, gardés dans le code : lesquels, depuis quand et pourquoi.",
+      },
+      {
         href: "/journal",
         libelle: "Journal",
         icone: History,
@@ -938,6 +955,20 @@ const ORIGINES_STRUCTURE = ["personnel", "demandes", "structures"];
  * Rubriques d'un espace que ce profil peut voir. Les droits suivent la rubrique (et son domaine
  * d'origine pour les comptes des écoles), pas l'endroit où le menu l'a rangée.
  */
+/**
+ * Écrans désactivés (DG, vocal du 05/12/2026) : gardés dans le code, retirés du menu pour tout le
+ * monde, et refusés par le serveur. Même liste que `FONCTIONS_DESACTIVEES` (backend) ; on les voit
+ * dans Administration › Fonctions désactivées. Pour en réactiver un : retirer sa ligne ici et là-bas.
+ */
+export const PAGES_DESACTIVEES: Record<string, string> = {
+  "/ecoles/repertoire": "Répertoire officiel des écoles",
+  "/ecoles/classes-du-fichier": "Classes du fichier des allocations",
+  "/ecoles/noms": "Noms des écoles",
+};
+/** Le nom de l'écran désactivé qui contient cette page, ou null. */
+export const pageDesactivee = (chemin: string) =>
+  Object.entries(PAGES_DESACTIVEES).find(([h]) => chemin === h || chemin.startsWith(`${h}/`))?.[1] ?? null;
+
 /** Rubriques que l'on peut fermer, jamais ouvrir au-delà du rôle (comme sur le serveur). */
 const NON_OUVRABLES = ["/administration"];
 
@@ -951,6 +982,7 @@ export const niveauRubrique = (href: string, p: Profil) => p.droits?.[href.split
  */
 export const rubriquesVisibles = (e: Espace, p: Profil) =>
   e.rubriques.filter((r) => {
+    if (PAGES_DESACTIVEES[r.href.split("?")[0]]) return false;
     // Un visiteur, ou un compte vide, ne voit que ce que le DG lui ouvre
     if (p.role === "VISITEUR" || p.compteVide) {
       const n = niveauRubrique(r.href, p);

@@ -9,7 +9,7 @@ import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Segments, cx } from "@/components/ui";
 import { api, useApi, type NiveauDroit, type Profil, type Role } from "@/lib/api";
 import { ApercuMenu, droitsDuRole, PostesDgrhas } from "@/components/droits/postes";
-import { ESPACES } from "@/lib/espaces";
+import { ESPACES, PAGES_DESACTIVEES } from "@/lib/espaces";
 import { peut, ROLES } from "@/lib/libelles";
 import { preparer } from "@/lib/recherche-souple";
 
@@ -202,7 +202,8 @@ export default function Droits() {
     e,
     rubriques: e.rubriques.filter((r) => {
       const h = r.href.split("?")[0];
-      if (!c.rubriques.includes(h) || vues.has(h)) return false;
+      // Écrans désactivés : plus de droits à régler (Administration › Fonctions désactivées)
+      if (!c.rubriques.includes(h) || vues.has(h) || PAGES_DESACTIVEES[h]) return false;
       vues.add(h);
       return true;
     }),

@@ -192,27 +192,30 @@ function VuePole({ pole, c }: { pole: Pole; c: Compteurs | null }) {
           <EnTete titre={pole.titre} sousTitre={pole.description} />
         </div>
       </div>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+      {/* Cartes courtes (DG, 05/12/2026) : toutes se voient sans défiler, Demandes de prestations comprises */}
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         {espaces.map((e) => {
           const travail = travailEspace(e, profil, c);
-          const rubriques = rubriquesVisibles(e, profil);
           const E = e.icone;
           return (
-            <Link key={e.cle} href={lienEspace(e, profil)} className="group flex flex-col rounded-3xl bg-white p-6 shadow-doux transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg">
-              <div className="flex items-start gap-3">
-                <Pastille ton={travail ? "jaune" : "gris"}>
-                  <E />
-                </Pastille>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] text-zinc-400">{rubriques.length} rubrique(s)</div>
-                  <div className="text-[16px] font-semibold text-encre">{e.titre}</div>
+            <Link
+              key={e.cle}
+              href={lienEspace(e, profil)}
+              title={e.description}
+              className="group flex items-start gap-3 rounded-3xl bg-white p-5 shadow-doux transition-all duration-200 hover:-translate-y-0.5 hover:shadow-lg"
+            >
+              <Pastille ton={travail ? "jaune" : "gris"}>
+                <E />
+              </Pastille>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="text-[16px] leading-snug font-semibold text-encre group-hover:text-marque-700">{e.titre}</span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    {travail > 0 && <span className="rounded-full bg-or-400 px-2.5 py-0.5 text-[13px] font-bold text-zinc-900 tabular-nums">{travail}</span>}
+                    <ArrowRight className="size-4 text-marque-700 transition-transform duration-200 group-hover:translate-x-1" />
+                  </span>
                 </div>
-                {travail > 0 && <span className="rounded-full bg-or-400 px-2.5 py-0.5 text-[13px] font-bold text-zinc-900 tabular-nums">{travail}</span>}
-              </div>
-              <p className="mt-3 flex-1 text-[13px] leading-relaxed text-zinc-500">{e.description}</p>
-              <div className="mt-3 text-[12px] text-zinc-400">{rubriques.map((r) => r.libelle).join(" · ")}</div>
-              <div className="mt-4 inline-flex items-center gap-1 text-[13px] font-semibold text-marque-700">
-                Ouvrir <ArrowRight className="size-4 transition-transform duration-200 group-hover:translate-x-1" />
+                <p className="mt-1 line-clamp-2 text-[13px] leading-snug text-zinc-500">{e.resume ?? e.description}</p>
               </div>
             </Link>
           );
