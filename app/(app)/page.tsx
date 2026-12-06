@@ -16,6 +16,16 @@ import { peut } from "@/lib/libelles";
 
 const nf = new Intl.NumberFormat("fr-FR");
 const pc = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
+const pc2 = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
+/**
+ * Un pourcentage avec deux décimales (DG, 05/12/2026 : 5 personnes sur 37 000 ne font pas « 0 % ») :
+ * 0 seulement quand le nombre est vraiment 0 ; plus petit que 0,01 : « < 0,01 ».
+ */
+function pourcent(p: number) {
+  if (!p) return "0";
+  if (p < 0.005) return "< 0,01";
+  return pc2.format(p);
+}
 
 /** Comptes du circuit (DDEPPSA, cabinet, secrétariat) : leur propre tableau de bord. */
 const ROLES_CIRCUIT_SEUL = ["DDEPPSA", "CABINET", "SECRETARIAT"];
@@ -120,7 +130,7 @@ function TableauDeBordDgrhas() {
     : [];
   const totalTypes = typesPersonnel.reduce((n, x) => n + x.n, 0);
   const totalStructures = types.reduce((n, x) => n + x.n, 0);
-  const part = (n: number, total: number) => `${pc.format(total ? (100 * n) / total : 0)} %`;
+  const part = (n: number, total: number) => `${pourcent(total ? (100 * n) / total : 0)} %`;
 
   return (
     <div className="space-y-6">
@@ -241,7 +251,7 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
                   )}
                 </td>
                 <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">{nf.format(x.n)}</td>
-                <td className="py-2 pl-3 text-right font-semibold whitespace-nowrap tabular-nums">{pc.format(pct(x.n))} %</td>
+                <td className="py-2 pl-3 text-right font-semibold whitespace-nowrap tabular-nums">{pourcent(pct(x.n))} %</td>
               </tr>
             ))}
             <tr className="font-semibold">
@@ -252,7 +262,7 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
           </tbody>
         </table>
 
-        <div className="relative h-64" role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pc.format(pct(x.n))} %`).join(", ")}`}>
+        <div className="relative h-64" role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pourcent(pct(x.n))} %`).join(", ")}`}>
           {/* La zone des colonnes : la même pour les graduations et les colonnes (la ligne 0 % est leur base) */}
           <div className={`absolute top-10 right-0 left-10 ${serre ? "bottom-10" : "bottom-7"}`}>
             {[0, haut / 2, haut].map((g) => (
@@ -270,13 +280,13 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
                       <div className="absolute left-1/2 z-10 -translate-x-1/2 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 2.4rem)` }}>
                         <div className="font-semibold">{x.libelle}</div>
                         <div className="text-white/70">
-                          {nf.format(x.n)} {unite} · {pc.format(pct(x.n))} %
+                          {nf.format(x.n)} {unite} · {pourcent(pct(x.n))} %
                         </div>
                       </div>
                     )}
                     {/* Au-dessus du bâton : le pourcentage, et juste en dessous le nombre (DG, 01/12/2026) */}
                     <span className="absolute left-1/2 -translate-x-1/2 text-center leading-tight whitespace-nowrap tabular-nums" style={{ bottom: `calc(${h}% + 0.25rem)` }}>
-                      <span className={`block font-semibold text-zinc-700 ${serre ? "text-[10px]" : "text-[11px]"}`}>{pc.format(pct(x.n))}&nbsp;%</span>
+                      <span className={`block font-semibold text-zinc-700 ${serre ? "text-[10px]" : "text-[11px]"}`}>{pourcent(pct(x.n))}&nbsp;%</span>
                       <span className="block text-[10px] text-zinc-500">{nf.format(x.n)}</span>
                     </span>
                     <div className={`absolute bottom-0 left-1/2 w-full max-w-12 -translate-x-1/2 rounded-t-[4px] transition-colors ${survol === x.cle ? "bg-marque-600" : "bg-marque-500"}`} style={{ height: `${x.n ? Math.max(h, 0.8) : 0}%` }} />

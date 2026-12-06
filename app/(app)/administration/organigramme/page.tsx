@@ -1,8 +1,8 @@
 "use client";
 
-import { BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GitMerge, GripVertical, KeyRound, PencilLine, Plus, Search, Trash2, TriangleAlert, UserPlus, UserRound } from "lucide-react";
+import { ArrowLeft, BookOpenText, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ChevronUp, Download, GitMerge, GripVertical, KeyRound, PencilLine, Plus, Search, Trash2, TriangleAlert, UserPlus, UserRound } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { PropositionsEcoles } from "@/components/banque-mondiale/propositions";
 import { CodeDuNouveauCompte, EditionUtilisateur, roleCourt, type CompteImpose, type Utilisateur } from "@/components/comptes/edition-utilisateur";
@@ -121,7 +121,26 @@ const cle = (t: string) =>
  * (poignée) avant ou après une autre, ou la rattache à une autre en la déposant dessus ; les
  * flèches restent possibles. Le déplacement s'affiche tout de suite, sans recharger la page.
  */
+/**
+ * Venu d'une ligne du tableau de bord (« ?liste=DIRECTIONS_GENERALES »…) : une page à part, avec
+ * seulement les structures de cette ligne (DG, 05/12/2026 : « uniquement ce que l'on a choisi »).
+ * Sinon : l'organigramme complet.
+ */
 export default function Organigramme() {
+  return (
+    <Suspense fallback={<Chargement />}>
+      <Aiguillage />
+    </Suspense>
+  );
+}
+
+function Aiguillage() {
+  const params = useSearchParams();
+  const cle = params.get("liste");
+  return cle && CATEGORIES_STRUCTURES[cle] ? <StructuresDUneLigne cle={cle} /> : <OrganigrammeComplet />;
+}
+
+function OrganigrammeComplet() {
   const { profil, refs } = useSession();
   const structures = useApi<Structure[]>("/structures");
   const comptes = useApi<Utilisateur[]>(peut.modifierConfiguration(profil.role) ? "/utilisateurs" : null);
@@ -564,10 +583,6 @@ export default function Organigramme() {
       <Annonce ton={message?.ton} fermer={() => setMessage(null)}>
         {message?.texte}
       </Annonce>
-      {/* Une ligne du tableau de bord (« Cabinet », « Organismes sous tutelle »…) : ses structures, en liste */}
-      <Suspense fallback={null}>
-        <ListeCategorie liste={liste} ouvrir={voir} />
-      </Suspense>
       <div className="flex flex-wrap items-center gap-3">
         <Segments
           valeur={vue}
@@ -1705,78 +1720,111 @@ function ImportEtablissements({ apres }: { apres: () => void }) {
 
 
 /**
- * Les structures d'une ligne du tableau de bord (?liste=CABINET, ORGANISMES…), comptées comme
- * le tableau de bord les compte (DG, 04/12/2026). « Voir » la montre dans l'organigramme.
+ * Une ligne du tableau de bord (« Directions générales », « Ministère »…), sur sa propre page
+ * (DG, 05/12/2026) : seulement ces structures, repliées ; un clic sur la flèche montre ce qui leur
+ * est rattaché (repliés aussi). Comptées comme le tableau de bord les compte.
  */
-function ListeCategorie({ liste, ouvrir }: { liste: Structure[]; ouvrir: (s: Structure) => void }) {
-  const params = useSearchParams();
-  const router = useRouter();
-  const { refs } = useSession();
-  const cle = params.get("liste");
-  const categorie = cle ? CATEGORIES_STRUCTURES[cle] : undefined;
-  const parId = new Map(liste.map((s) => [s.id, s]));
-  const lignes = categorie ? liste.filter((s) => s.actif && categorieStructure(s, (id) => parId.get(id)?.type) === cle) : [];
-  const fermer = () => router.replace("/administration/organigramme");
-  // Une ligne qui n'est qu'une structure (Cabinet, Ministère, Inspection générale) : droit à sa place
-  const seules = lignes.filter((s) => categorie?.types.includes(s.type));
-  const directe = seules.length === 1 ? seules[0] : null;
-  const fait = useRef<number | null>(null);
-  useEffect(() => {
-    if (!directe || fait.current === directe.id) return;
-    fait.current = directe.id;
-    ouvrir(directe);
-    router.replace("/administration/organigramme");
-  }, [directe, ouvrir, router]);
-  if (!cle || !categorie || directe) return null;
-  return (
-    <Carte
-      titre={`${categorie.libelle} (${lignes.length})`}
-      actions={
-        <Bouton variante="discret" onClick={fermer}>
-          Fermer
-        </Bouton>
-      }
-    >
-      {!lignes.length ? (
-        <p className="text-[13px] text-zinc-500">Aucune structure de ce type dans l’organigramme.</p>
-      ) : (
-        <div className="max-h-[28rem] overflow-y-auto">
-          <table className="w-full text-[13px]">
-            <thead>
-              <tr className="text-left text-[11px] text-zinc-400 uppercase">
-                <th className="py-1.5">Structure</th>
-                <th className="py-1.5">Rattachée à</th>
-                <th className="py-1.5">Département</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {lignes.map((s) => (
-                <tr key={s.id} className="border-t border-zinc-100">
-                  <td className="py-2 pr-3 font-medium">
-                    {s.nom}
-                    <span className="ml-2 text-[11px] font-normal text-zinc-400">{typeStructure(s.type).libelle}</span>
-                  </td>
-                  <td className="py-2 pr-3 text-zinc-600">{s.parentId ? (parId.get(s.parentId)?.nom ?? "—") : "—"}</td>
-                  <td className="py-2 pr-3 text-zinc-600">{refs.departements.find((d) => d.id === s.departementId)?.nom ?? "—"}</td>
-                  <td className="py-2 text-right">
-                    <button
-                      type="button"
-                      className="text-[12px] font-medium text-marque-700 hover:underline"
-                      onClick={() => {
-                        ouvrir(s);
-                        fermer();
-                      }}
-                    >
-                      Voir dans l’organigramme
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+function StructuresDUneLigne({ cle }: { cle: string }) {
+  const { profil, refs } = useSession();
+  const structures = useApi<Structure[]>("/structures");
+  const [ouvertes, setOuvertes] = useState<Set<number>>(new Set());
+  const categorie = CATEGORIES_STRUCTURES[cle];
+  const { parId, parParent } = useMemo(() => {
+    const l = structures.donnees ?? [];
+    const pp = new Map<number, Structure[]>();
+    for (const s of l) if (s.parentId && s.actif) pp.set(s.parentId, [...(pp.get(s.parentId) ?? []), s]);
+    return { parId: new Map(l.map((s) => [s.id, s])), parParent: pp };
+  }, [structures.donnees]);
+  if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé à la DGRHAS.</Alerte>;
+  const lignes = (structures.donnees ?? []).filter((s) => s.actif && categorieStructure(s, (id) => parId.get(id)?.type) === cle);
+  // Une structure dont la supérieure est aussi dans la ligne (ce qui est rattaché au Cabinet) se voit dans celle-ci
+  const ids = new Set(lignes.map((s) => s.id));
+  const racines = lignes.filter((s) => !s.parentId || !ids.has(s.parentId));
+  const basculer = (id: number) =>
+    setOuvertes((o) => {
+      const n = new Set(o);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const nomDep = (id: number | null) => refs.departements.find((d) => d.id === id)?.nom;
+
+  const branche = (s: Structure, profondeur: number): React.ReactNode => {
+    const sous = parParent.get(s.id) ?? [];
+    const ouvert = ouvertes.has(s.id);
+    const t = typeStructure(s.type);
+    const Icone = t.icone;
+    return (
+      <li key={s.id}>
+        <div className="flex items-center gap-3 rounded-2xl bg-white px-3 py-2.5 shadow-doux">
+          <button
+            type="button"
+            onClick={() => sous.length && basculer(s.id)}
+            disabled={!sous.length}
+            aria-label={ouvert ? "Replier" : "Déplier"}
+            title={sous.length ? (ouvert ? "Replier" : `Voir ce qui lui est rattaché : ${sous.length}`) : undefined}
+            className="flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 hover:text-encre disabled:cursor-default disabled:opacity-0"
+          >
+            {ouvert ? <ChevronDown className="size-5" /> : <ChevronRight className="size-5" />}
+          </button>
+          <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-xl", t.pastille)}>
+            <Icone className="size-[18px]" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <strong className="text-[14px]">{s.sigle}</strong>
+              {s.nom !== s.sigle && <span className="min-w-0 text-[12px] text-zinc-500">{s.nom}</span>}
+            </div>
+            <div className="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-zinc-500">
+              <span>{t.libelle}</span>
+              {profondeur === 0 && nomDep(s.departementId) && <span>{nomDep(s.departementId)}</span>}
+              <span>
+                {s.posteResponsable} :{" "}
+                {s.responsable ? (
+                  <Link href={`/personnel/agents/${s.responsable.id}`} className="font-medium text-encre hover:underline">
+                    {s.responsable.nom}
+                    {s.responsableInterim ? " (intérim)" : ""}
+                  </Link>
+                ) : (
+                  <span className="text-or-700">poste vacant</span>
+                )}
+              </span>
+              {sous.length > 0 && <span>{sous.length} rattachée(s)</span>}
+            </div>
+          </div>
+          <Link href={`/administration/organigramme?structure=${s.id}`} className="shrink-0 text-[12px] font-medium text-marque-700 hover:underline">
+            Dans l’organigramme
+          </Link>
         </div>
+        {ouvert && <ul className="mt-2 ml-7 space-y-2 border-l-2 border-zinc-200 pl-5">{sous.map((x) => branche(x, profondeur + 1))}</ul>}
+      </li>
+    );
+  };
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <Link href="/" className="inline-flex items-center gap-1 text-xs font-medium text-marque-700 hover:underline">
+          <ArrowLeft className="size-3.5" /> Tableau de bord
+        </Link>
+      </div>
+      <EnTete
+        titre={structures.donnees ? `${categorie.libelle} (${lignes.length})` : categorie.libelle}
+        sousTitre="Seulement les structures de cette ligne du tableau de bord. La flèche montre ce qui est rattaché à chacune."
+        actions={
+          <Link href="/administration/organigramme">
+            <Bouton>Tout l’organigramme</Bouton>
+          </Link>
+        }
+      />
+      {structures.erreur && <Alerte>{structures.erreur}</Alerte>}
+      {!structures.donnees && !structures.erreur && <Chargement />}
+      {structures.donnees && !lignes.length && (
+        <Carte>
+          <p className="text-[13px] text-zinc-500">Aucune structure de ce type dans l’organigramme.</p>
+        </Carte>
       )}
-    </Carte>
+      {racines.length > 0 && <ul className="space-y-2">{racines.map((s) => branche(s, 0))}</ul>}
+    </div>
   );
 }
