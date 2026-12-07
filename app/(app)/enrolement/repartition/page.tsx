@@ -18,14 +18,16 @@ import { preparer } from "@/lib/recherche-souple";
  * 1. on fixe les places par département, croisées avec le cycle (et la matière au collège et au lycée,
  *    DG 07/12/2026), le diplôme, ou rien ;
  * 2. on place les candidats sur un brouillon (ceux qui ont demandé le département d'abord ; les
- *    origines que la commission privilégie passent en tête) ;
- * 3. le DG valide : chaque candidat placé reçoit son département retenu. Les autres restent de côté.
+ *    origines que la commission privilégie passent en tête). Ceux qui ont déjà un département retenu
+ *    (validé avant, donné à la main, ou dans une note) y comptent déjà (DG, 07/12/2026) ;
+ * 3. le DG valide : les changements du brouillon passent sur les fiches.
  */
 
 interface Case {
   valeur: string;
   quota: number;
   places: number;
+  retenus: number;
   demandeurs: number;
   premierChoix: number;
   parMatiere?: boolean;
@@ -42,7 +44,12 @@ interface Grille {
   candidats: number;
   places: number;
   nonPlaces: number;
+  /** Placés à leur département déjà retenu (validé, ou donné à la main). */
   dejaUnDepartement: number;
+  /** Ce que le brouillon change : ce que le DG valide. */
+  changements: number;
+  /** Retenus déjà dans une note, comptés à leur département. */
+  dansUneNote: number;
   voitOrigine: boolean;
   originesPrivilegiees: number;
   modifiePar: string | null;
@@ -58,8 +65,13 @@ interface Candidat {
   cycle: string | null;
   rang: number | null;
   souhaits: string[];
+  /** Où il est : le brouillon s'il change quelque chose, sinon son département retenu. */
   placeA: number | null;
   placeANom: string | null;
+  /** Le département retenu sur sa fiche, avant le brouillon. */
+  retenuA: number | null;
+  retenuANom: string | null;
+  dansNote: boolean;
   origine: string | null;
   origineCle: string | null;
   privilegie: boolean;
@@ -106,6 +118,17 @@ function Repartition() {
       setErreur((e as Error).message);
     } finally {
       setOccupe(false);
+    }
+  }
+
+  /** Retirer les places tapées pour tout le collège (ou le lycée) avant la fiche par matière. */
+  async function oublierPrevu(cycle: string) {
+    if (!campagne || !g.donnees?.fiche) return;
+    try {
+      for (const dep of g.donnees.fiche.departements) await api.put("/enrolement/repartition/quota", { campagne: campagne.id, departement: dep.id, valeur: cycle, places: 0 });
+      g.recharger();
+    } catch (e) {
+      setErreur((e as Error).message);
     }
   }
 
@@ -157,7 +180,7 @@ function Repartition() {
               n={2}
               titre="Choisir qui prend les places"
               fait={d.places > 0}
-              texte={`${nf.format(d.places)} placé(s) sur ${nf.format(d.candidats)} retenus · ${nf.format(d.nonPlaces)} pas encore placé(s).`}
+              texte={`${nf.format(d.places)} placé(s) sur ${nf.format(d.candidats)} retenus${d.dejaUnDepartement ? `, dont ${nf.format(d.dejaUnDepartement)} à leur département déjà retenu` : ""} · ${nf.format(d.nonPlaces)} pas encore placé(s)${d.dansUneNote ? ` · ${nf.format(d.dansUneNote)} déjà dans une note (${d.dansUneNote > 1 ? "comptés à leur département" : "compté à son département"})` : ""}.`}
             >
               <Bouton disabled={!quotaTotal || occupe} onClick={() => action("/enrolement/repartition/proposer", (r) => `${pluriel(r.ajoutes ?? 0, "candidat proposé", "candidats proposés")} dans le brouillon${r.dontPrivilegies ? `, dont ${nf.format(r.dontPrivilegies)} des origines privilégiées` : ""}. Vérifiez et changez ce qu’il faut.`)}>
                 <Sparkles className="size-4" aria-hidden /> Proposer selon les choix
@@ -168,9 +191,9 @@ function Repartition() {
                   <Star className="size-4" aria-hidden /> Origines privilégiées{d.originesPrivilegiees ? ` (${d.originesPrivilegiees})` : ""}
                 </Bouton>
               )}
-              {d.places > 0 && (
+              {d.changements > 0 && (
                 <Bouton variante="discret" disabled={occupe} onClick={() => setConfirmer("vider")}>
-                  <Trash2 className="size-4" aria-hidden /> Vider
+                  <Trash2 className="size-4" aria-hidden /> Vider le brouillon
                 </Bouton>
               )}
               {!quotaTotal && <Raison>« Proposer » s’active dès que des places sont fixées (étape 1).</Raison>}
@@ -178,19 +201,21 @@ function Repartition() {
             <Etape
               n={3}
               titre="Le DG valide"
-              fait={!!d.valideeLe}
+              fait={!!d.valideeLe && !d.changements}
               texte={
-                d.valideeLe
-                  ? `Validée le ${new Date(d.valideeLe).toLocaleDateString("fr-FR")}${d.valideePar ? ` par ${d.valideePar}` : ""}. On peut encore changer le brouillon et valider de nouveau.`
-                  : "Chaque candidat placé reçoit alors son département retenu et peut entrer dans les notes."
+                d.changements
+                  ? `${pluriel(d.changements, "changement")} du brouillon à valider. Chaque candidat placé reçoit alors son département retenu et peut entrer dans les notes.`
+                  : d.valideeLe
+                    ? `Validée le ${new Date(d.valideeLe).toLocaleDateString("fr-FR")}${d.valideePar ? ` par ${d.valideePar}` : ""}. Rien de nouveau à valider.`
+                    : "Chaque candidat placé reçoit alors son département retenu et peut entrer dans les notes."
               }
             >
               {dg ? (
                 <>
-                  <Bouton variante="principal" disabled={!d.places || occupe} onClick={() => setConfirmer("valider")}>
+                  <Bouton variante="principal" disabled={!d.changements || occupe} onClick={() => setConfirmer("valider")}>
                     <CheckCircle2 className="size-4" aria-hidden /> Valider la répartition
                   </Bouton>
-                  {!d.places && <Raison>Le bouton s’active dès qu’au moins un candidat est placé (étape 2).</Raison>}
+                  {!d.changements && <Raison>Le bouton s’active dès que le brouillon place, déplace ou retire quelqu’un (étape 2).</Raison>}
                 </>
               ) : (
                 <Raison>Seul le DG valide : le bouton « Valider la répartition » apparaît ici sur son compte. En attendant, rien ne change dans la base.</Raison>
@@ -256,6 +281,7 @@ function Repartition() {
                   fiche={d.fiche}
                   mode={mode}
                   fixer={(dep, l, n) => fixer(dep, l.valeur, n)}
+                  oublierPrevu={(cycle) => oublierPrevu(cycle)}
                   ouvrir={(dep, l) => setOuverte({ departementId: dep.id, departement: dep.nom, valeur: l.valeur, titre: `${dep.nom} · ${libelleLigne(l)}` })}
                 />
               </div>
@@ -329,11 +355,13 @@ function Repartition() {
           <p className="text-[13px] leading-relaxed text-zinc-700">
             {confirmer === "valider" ? (
               <>
-                Les <strong>{nf.format(d.places)}</strong> candidats placés reçoivent leur département retenu. Les <strong>{nf.format(d.nonPlaces)}</strong> autres ne changent pas : sans
-                département, ils n’entrent pas dans les notes.
+                Les <strong>{nf.format(d.changements)}</strong> changements du brouillon passent sur les fiches : chaque candidat placé reçoit ce département retenu, chaque candidat
+                retiré perd le sien (sans département, il n’entre pas dans les notes). Les autres gardent ce qu’ils ont.
               </>
             ) : (
-              <>Tous les candidats placés retournent dans « pas encore placés ». Les places fixées restent.</>
+              <>
+                Les <strong>{nf.format(d.changements)}</strong> changements du brouillon sont annulés : chacun retrouve son département retenu, ou aucun. Les places fixées restent.
+              </>
             )}
           </p>
           <div className="mt-5 flex justify-end gap-2">
@@ -343,8 +371,11 @@ function Repartition() {
               disabled={occupe}
               onClick={() =>
                 confirmer === "valider"
-                  ? action("/enrolement/repartition/valider", (r) => `Répartition validée : ${nf.format(r.candidats ?? 0)} candidat(s) dans ${nf.format(r.departements ?? 0)} département(s).`)
-                  : action("/enrolement/repartition/vider", () => "Le brouillon est vidé.")
+                  ? action(
+                      "/enrolement/repartition/valider",
+                      (r) => `Répartition validée : ${nf.format(r.candidats ?? 0)} candidat(s) placé(s) dans ${nf.format(r.departements ?? 0)} département(s)${r.retires ? `, ${nf.format(r.retires)} retiré(s)` : ""}.`,
+                    )
+                  : action("/enrolement/repartition/vider", (r) => `Brouillon vidé : ${pluriel(r.annules ?? 0, "changement annulé", "changements annulés")}.`)
               }
             >
               {confirmer === "valider" ? "Valider" : "Vider"}
@@ -594,6 +625,14 @@ function FenetreCase({ campagne, ouverte, fermer, apres }: { campagne: number; o
   );
 }
 
+/** Où en est un candidat : déjà retenu, changement du brouillon à valider, ou pas placé. */
+function situationCandidat(x: Candidat, ici: boolean) {
+  const aValider = x.placeA !== x.retenuA;
+  if (ici) return aValider ? `Placé ici, à valider${x.retenuANom ? ` (retenu avant à ${x.retenuANom})` : ""}` : "Retenu ici";
+  if (x.placeA) return aValider ? `Placé à ${x.placeANom}, à valider` : `Retenu à ${x.placeANom}`;
+  return x.retenuA ? `Retiré de ${x.retenuANom}, à valider` : "Pas encore placé";
+}
+
 function CarteCandidat({ x, dep, occupe, placer }: { x: Candidat; dep: number; occupe: boolean; placer: (ids: string[], cible: number | null) => void }) {
   const ici = x.placeA === dep;
   return (
@@ -619,10 +658,12 @@ function CarteCandidat({ x, dep, occupe, placer }: { x: Candidat; dep: number; o
         {x.souhaits.length ? `Choix : ${x.souhaits.map((s, i) => `${i + 1}. ${s}`).join(" · ")}` : "Aucun département demandé"}
       </div>
       <div className="mt-auto flex items-center justify-between gap-2 pt-2.5">
-        <span className={cx("text-[11.5px] font-medium", ici ? "text-emerald-700" : x.placeA ? "text-or-700" : "text-zinc-400")}>
-          {ici ? "Placé ici" : x.placeA ? `Placé à ${x.placeANom}` : "Pas encore placé"}
+        <span className={cx("text-[11.5px] font-medium", ici ? "text-emerald-700" : x.placeA ? "text-or-700" : x.retenuA ? "text-rouge-600" : "text-zinc-400")}>
+          {situationCandidat(x, ici)}
         </span>
-        {ici ? (
+        {x.dansNote ? (
+          <span className="text-[11px] text-zinc-400">Déjà dans une note</span>
+        ) : ici ? (
           <Bouton variante="discret" disabled={occupe} onClick={() => placer([x.id], null)}>
             <X className="size-3.5" aria-hidden /> Retirer
           </Bouton>

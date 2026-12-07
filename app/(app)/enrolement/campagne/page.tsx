@@ -111,6 +111,18 @@ export default function CampagneEnrolement() {
     }
   }
 
+  /** Retirer les places tapées pour tout le collège (ou le lycée) avant la fiche par matière. */
+  async function oublierPrevuFiche(cycle: string) {
+    if (!edition?.id || !fiche.donnees) return;
+    try {
+      for (const dep of fiche.donnees.departements)
+        await api.put(`/enrolement/campagnes/${edition.id}/fiche-repartition`, { departement: dep.id, valeur: cycle, places: 0 });
+      fiche.recharger();
+    } catch (e) {
+      setErreur((e as Error).message);
+    }
+  }
+
   function fermerEdition() {
     setEdition(null);
     setVoirFiche(false);
@@ -353,7 +365,7 @@ export default function CampagneEnrolement() {
             {fiche.donnees ? (
               <>
                 <TitreFiche fiche={fiche.donnees} />
-                <FicheRepartitionTableau fiche={fiche.donnees} mode="places" fixer={fixerFiche} />
+                <FicheRepartitionTableau fiche={fiche.donnees} mode="places" fixer={fixerFiche} oublierPrevu={oublierPrevuFiche} />
               </>
             ) : (
               <Chargement />
