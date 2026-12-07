@@ -96,6 +96,7 @@ function Repartition() {
   const ficheRef = useRef<HTMLDivElement>(null);
   const [ouverte, setOuverte] = useState<Ouverte | null>(null);
   const [voirOrigines, setVoirOrigines] = useState(false);
+  const [voirProposer, setVoirProposer] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [confirmer, setConfirmer] = useState<"valider" | "vider" | null>(null);
@@ -112,12 +113,12 @@ function Repartition() {
   // Changement de critère en cours : l'ancienne grille reste visible, grisée, avec un bandeau
   const calcul = !!d && (g.chargement || (critere !== null && critere !== d.critere));
 
-  async function action(chemin: string, texte: (r: Record<string, number>) => string) {
+  async function action(chemin: string, texte: (r: Record<string, number>) => string, corps: Record<string, unknown> = {}) {
     if (!campagne) return;
     setOccupe(true);
     setErreur(null);
     try {
-      const r = await api.post<Record<string, number>>(chemin, { campagne: campagne.id });
+      const r = await api.post<Record<string, number>>(chemin, { campagne: campagne.id, ...corps });
       setMessage(texte(r));
       setConfirmer(null);
       g.recharger();
@@ -127,6 +128,14 @@ function Repartition() {
       setOccupe(false);
     }
   }
+
+  /** « Proposer selon les choix » : partout (null) ou seulement sur ces lignes de la fiche. */
+  const proposer = (lignes: string[] | null) =>
+    action(
+      "/enrolement/repartition/proposer",
+      (r) => `${pluriel(r.ajoutes ?? 0, "candidat proposé", "candidats proposés")} dans le brouillon${r.dontPrivilegies ? `, dont ${nf.format(r.dontPrivilegies)} des origines privilégiées` : ""}. Vérifiez et changez ce qu’il faut.`,
+      lignes ? { lignes } : {},
+    ).then(() => setVoirProposer(false));
 
   /** Retirer les places tapées pour tout le collège (ou le lycée) avant la fiche par matière. */
   async function oublierPrevu(cycle: string) {
@@ -195,7 +204,7 @@ function Repartition() {
                   <Aide>Ouvre « 2. Choisir les noms » : cliquez la case du département et de la matière, puis « Placer ici » sur une carte, ou cochez-en plusieurs.</Aide>
                 </Bouton>
               )}
-              <Bouton disabled={!quotaTotal || occupe} onClick={() => action("/enrolement/repartition/proposer", (r) => `${pluriel(r.ajoutes ?? 0, "candidat proposé", "candidats proposés")} dans le brouillon${r.dontPrivilegies ? `, dont ${nf.format(r.dontPrivilegies)} des origines privilégiées` : ""}. Vérifiez et changez ce qu’il faut.`)}>
+              <Bouton disabled={!quotaTotal || occupe} onClick={() => (d.fiche ? setVoirProposer(true) : proposer(null))}>
                 <Sparkles className="size-4" aria-hidden /> Proposer selon les choix
                 <Aide>Une aide, pas une décision : chaque case encore incomplète reçoit d’abord les candidats des origines privilégiées qui ont demandé ce département (1er, puis 2e, puis 3e choix), puis les autres dans le même ordre, la promotion la plus ancienne d’abord. Tout reste modifiable.</Aide>
               </Bouton>
@@ -280,7 +289,7 @@ function Repartition() {
                   <span className="text-[12px] text-zinc-500">
                     {modeVu === "places" ? (
                       <>
-                        Tapez le nombre de places, puis Entrée : c’est enregistré. Pour placer des personnes :{" "}
+                        Tapez le nombre de places, puis Entrée : c’est enregistré. Le petit nombre à côté : les personnes déjà placées. Pour placer des personnes :{" "}
                         <button type="button" onClick={() => setMode("noms")} className="font-medium text-marque-700 hover:underline">
                           2. Choisir les noms
                         </button>
@@ -359,6 +368,7 @@ function Repartition() {
           apres={() => g.recharger()}
         />
       )}
+      {voirProposer && d?.fiche && <FenetreProposer fiche={d.fiche} occupe={occupe} fermer={() => setVoirProposer(false)} lancer={proposer} />}
       {voirOrigines && campagne && (
         <FenetreOrigines
           campagne={campagne.id}
@@ -737,6 +747,56 @@ function CarteCandidat({
         )}
       </div>
     </div>
+  );
+}
+
+/* ------------------------------ Proposer par cycle ------------------------------ */
+
+/** Choisir où « Proposer selon les choix » remplit les cases incomplètes : tous les cycles ou quelques-uns. */
+function FenetreProposer({ fiche, occupe, fermer, lancer }: { fiche: Fiche; occupe: boolean; fermer: () => void; lancer: (lignes: string[] | null) => void }) {
+  // Les cycles de la fiche, dans son ordre, avec les places encore libres (cases incomplètes)
+  const cycles = useMemo(() => {
+    const m = new Map<string, { valeurs: string[]; libres: number }>();
+    for (const g of fiche.groupes)
+      for (const l of g.lignes) {
+        const x = m.get(l.cycle) ?? { valeurs: [], libres: 0 };
+        x.valeurs.push(l.valeur);
+        x.libres += l.cases.reduce((t, c) => t + Math.max(0, c.quota - c.places), 0);
+        m.set(l.cycle, x);
+      }
+    return [...m.entries()].map(([cycle, x]) => ({ cycle, ...x }));
+  }, [fiche]);
+  const [choix, setChoix] = useState<string[]>(() => cycles.filter((c) => c.libres > 0).map((c) => c.cycle));
+  const basculer = (c: string) => setChoix((x) => (x.includes(c) ? x.filter((y) => y !== c) : [...x, c]));
+  const choisis = cycles.filter((c) => choix.includes(c.cycle));
+  const libres = choisis.reduce((t, c) => t + c.libres, 0);
+  const partout = choisis.length === cycles.length;
+  return (
+    <Modale titre="Proposer selon les choix" ouverte fermer={fermer}>
+      <p className="mb-3 text-[13px] text-zinc-600">
+        Le système remplit les cases encore incomplètes des cycles cochés, avec ceux qui ont demandé le département (origines privilégiées d’abord, puis 1er, 2e, 3e choix). Les autres cycles ne bougent pas.
+      </p>
+      <div className="space-y-1.5">
+        {cycles.map((c) => (
+          <label key={c.cycle} className={cx("flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 ring-1", choix.includes(c.cycle) ? "bg-marque-50 ring-marque-300" : "bg-white ring-zinc-200")}>
+            <input type="checkbox" className="size-4 accent-marque-600" checked={choix.includes(c.cycle)} onChange={() => basculer(c.cycle)} />
+            <span className="flex-1 text-[13.5px] font-medium text-encre">{c.cycle}</span>
+            <span className={cx("text-[12px]", c.libres ? "text-zinc-600" : "text-zinc-400")}>{c.libres ? `${pluriel(c.libres, "place libre", "places libres")}` : "complet ou sans places"}</span>
+          </label>
+        ))}
+      </div>
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+        <button type="button" className="text-[12.5px] font-medium text-marque-700 hover:underline" onClick={() => setChoix(partout ? [] : cycles.map((c) => c.cycle))}>
+          {partout ? "Tout décocher" : "Tout cocher"}
+        </button>
+        <div className="flex gap-2">
+          <Bouton onClick={fermer}>Annuler</Bouton>
+          <Bouton variante="principal" disabled={!libres || occupe} onClick={() => lancer(partout ? null : choisis.flatMap((c) => c.valeurs))}>
+            <Sparkles className="size-4" aria-hidden /> Proposer {libres ? `(${pluriel(libres, "place", "places")})` : ""}
+          </Bouton>
+        </div>
+      </div>
+    </Modale>
   );
 }
 

@@ -62,28 +62,42 @@ const fcfa = (n: number) => nf.format(n);
 export const libelleLigne = (l: LigneFiche) => (l.cycle === l.specialite ? l.cycle : `${l.cycle} · ${l.specialite}`);
 
 /** Une case à taper : enregistrée en quittant la case, ou avec Entrée. */
-function CasePlaces({ quota, fixer, libelle }: { quota: number; fixer: (n: number) => void; libelle: string }) {
+function CasePlaces({ quota, places, fixer, libelle }: { quota: number; places: number; fixer: (n: number) => void; libelle: string }) {
   const [valeur, setValeur] = useState(quota ? String(quota) : "");
   return (
-    <input
-      value={valeur}
-      onChange={(e) => setValeur(e.target.value.replace(/\D/g, ""))}
-      onBlur={(e) => {
-        // La valeur de la case elle-même (pas l’état, qui peut avoir un temps de retard)
-        const n = Number(e.target.value.replace(/\D/g, "") || 0);
-        if (n !== quota) fixer(n);
-      }}
-      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-      onFocus={(e) => e.target.select()}
-      placeholder="0"
-      inputMode="numeric"
-      aria-label={libelle}
-      title={libelle}
-      className={cx(
-        "h-6 w-full min-w-8 rounded-md bg-transparent px-1 text-center text-[12.5px] tabular-nums outline-none placeholder:text-zinc-300 hover:bg-white focus:bg-white focus:ring-2 focus:ring-marque-400",
-        quota > 0 && "font-semibold text-encre",
+    <div className="flex items-center gap-0.5">
+      <input
+        value={valeur}
+        onChange={(e) => setValeur(e.target.value.replace(/\D/g, ""))}
+        onBlur={(e) => {
+          // La valeur de la case elle-même (pas l’état, qui peut avoir un temps de retard)
+          const n = Number(e.target.value.replace(/\D/g, "") || 0);
+          if (n !== quota) fixer(n);
+        }}
+        onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        onFocus={(e) => e.target.select()}
+        placeholder="0"
+        inputMode="numeric"
+        aria-label={libelle}
+        title={libelle}
+        className={cx(
+          "h-6 w-full min-w-8 rounded-md bg-transparent px-1 text-center text-[12.5px] tabular-nums outline-none placeholder:text-zinc-300 hover:bg-white focus:bg-white focus:ring-2 focus:ring-marque-400",
+          quota > 0 && "font-semibold text-encre",
+        )}
+      />
+      {/* Les personnes déjà placées ici (brouillon, départements retenus, notes), pour fixer en connaissance */}
+      {places > 0 && (
+        <span
+          title={`${places} personne(s) déjà placée(s) ici pour ${quota} place(s)`}
+          className={cx(
+            "shrink-0 rounded px-1 text-[10.5px] font-semibold tabular-nums",
+            places > quota ? "bg-rouge-100 text-rouge-700" : places === quota ? "bg-emerald-100 text-emerald-800" : "bg-or-100 text-or-800",
+          )}
+        >
+          {places}
+        </span>
       )}
-    />
+    </div>
   );
 }
 
@@ -237,6 +251,7 @@ export function FicheRepartitionTableau({
                             <CasePlaces
                               key={`${l.valeur}-${c.quota}`}
                               quota={c.quota}
+                              places={c.places}
                               fixer={(x) => fixer?.(deps[j].id, l, x)}
                               libelle={`${deps[j].nom} · ${libelleLigne(l)} : places`}
                             />
