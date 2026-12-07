@@ -801,6 +801,10 @@ export default function RegistreVolontaires() {
   }, []);
   const [serie, setSerie] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
+  // Liste officielle (07/12/2026) : le format de la DGRHAS, pour le mois choisi
+  const [officielle, setOfficielle] = useState(false);
+  const [moisOfficiel, setMoisOfficiel] = useState(() => new Date().toISOString().slice(0, 7));
+  const [enCoursOfficielle, setEnCoursOfficielle] = useState(false);
   const liste = useApi<Page>(`/enrolement/volontaires${qs({ population, vague: population === "VOLONTAIRE" ? vague : "", recherche, statut, departement, categorie, motif: statut === "SORTI" ? motif : "", page })}`);
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS.</Alerte>;
   const c = config.donnees?.configuration;
@@ -829,8 +833,38 @@ export default function RegistreVolontaires() {
     else api.telecharger(`/enrolement/volontaires/export${qs({ ...filtresListe, format, titre: titreListe })}`, `${titreListe}.${format}`).catch((e: Error) => setErreur(e.message));
   };
 
+  const telechargerOfficielle = async () => {
+    setEnCoursOfficielle(true);
+    try {
+      // Toujours les personnes en poste (le serveur l'impose aussi)
+      await api.telecharger(`/enrolement/volontaires/liste-officielle${qs({ ...filtresListe, statut: "", motif: "", mois: moisOfficiel })}`, `Liste des enseignants ${L.des} - ${moisFr(moisOfficiel)}.xlsx`);
+      setOfficielle(false);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnCoursOfficielle(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      <Modale titre="Liste officielle (Excel)" ouverte={officielle} fermer={() => setOfficielle(false)}>
+        <div className="space-y-4">
+          <p className="text-[13px] leading-relaxed text-zinc-500">
+            Les {L.des} <strong>en poste</strong>
+            {titreListe.includes(" — ") ? ` (${titreListe.split(" — ").slice(1).join(", ")})` : ""}, au format de la liste de la DGRHAS : nom, date et lieu de naissance, sexe, diplôme, spécialité, cycle, département, lieu de service, circonscription, date de prise de service et téléphone.
+          </p>
+          <Champ libelle="Mois de la liste" aide="Il s’écrit sous le titre : « MOIS DE … ».">
+            <ChoixMois value={moisOfficiel} onChange={setMoisOfficiel} annees={1} />
+          </Champ>
+          <div className="flex justify-end gap-2">
+            <Bouton onClick={() => setOfficielle(false)}>Annuler</Bouton>
+            <Bouton variante="principal" chargement={enCoursOfficielle} disabled={!moisOfficiel} onClick={telechargerOfficielle}>
+              <FileSpreadsheet className="size-4" aria-hidden /> Télécharger
+            </Bouton>
+          </div>
+        </div>
+      </Modale>
       <EnTete
         titre={`${L.titre} en poste`}
         sousTitre={
@@ -981,6 +1015,10 @@ export default function RegistreVolontaires() {
             </Bouton>
             <Bouton disabled={!p?.total} onClick={() => imprimer("xlsx")}>
               <FileSpreadsheet className="size-4" aria-hidden /> Excel
+            </Bouton>
+            <Bouton disabled={!p?.resume.enPoste} onClick={() => setOfficielle(true)}>
+              <FileSpreadsheet className="size-4" aria-hidden /> Liste officielle
+              <Aide>La liste des {L.des} en poste au format de la DGRHAS : en-tête du ministère, année scolaire et mois, classement par département, cycle et nom, signature du Directeur général. Avec les filtres choisis (département, cycle, recherche).</Aide>
             </Bouton>
             <Bouton variante="principal" disabled={!p?.total} onClick={() => imprimer("pdf")}>
               <Printer className="size-4" aria-hidden /> PDF / Imprimer
