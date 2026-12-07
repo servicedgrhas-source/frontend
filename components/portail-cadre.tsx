@@ -1,5 +1,6 @@
 "use client";
 
+import "@/app/portail/animations.css";
 import { FilePlus2, LockKeyhole, Mail, MapPin, Menu, Phone, Search, X } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -212,26 +213,24 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
 
 function PiedDePage() {
   const c = (useContenuPortail() ?? CONTENU_VIDE).contact;
-  const lien = "text-white/70 hover:text-white hover:underline";
+  const lien = "pa-lien text-white/70 hover:text-white";
   return (
     <footer className="bg-nuit text-[14px] text-white print:hidden">
       <div className="bandeau-national h-1" aria-hidden />
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:px-6 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr]">
         <div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-start gap-3">
             <span className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-white p-1.5">
               <Image src="/armoiries.png" alt="" width={48} height={48} className="h-full w-full object-contain" />
             </span>
+            {/* République, puis le ministère, avant la DGRHAS (07/12/2026) */}
             <span className="leading-tight">
               <span className="block text-[11px] font-semibold tracking-[0.14em] text-white/55 uppercase">{CONTENU.republique}</span>
-              <span className="block text-[17px] font-bold">{CONTENU.sigle}</span>
+              <span className="mt-0.5 block text-[12px] leading-snug text-white/70">{CONTENU.ministere}</span>
+              <span className="mt-1 block text-[17px] font-bold">{CONTENU.sigle}</span>
             </span>
           </div>
-          <p className="mt-4 text-[13px] leading-relaxed text-white/70">
-            {CONTENU.direction}
-            <br />
-            {CONTENU.ministere}
-          </p>
+          <p className="mt-4 text-[13px] leading-relaxed text-white/70">{CONTENU.direction}</p>
           <p className="mt-3 text-[12px] font-semibold tracking-wide text-or-300">{CONTENU.devise}</p>
         </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { API_URL } from "./api";
 import { CONTENU_VIDE, type ContenuPortail } from "./portail-contenu";
 
@@ -36,20 +36,38 @@ export interface ReferencesPortail {
 
 let contenu: ContenuPortail | null = null;
 let chargement: Promise<ContenuPortail> | null = null;
+const abonnes = new Set<() => void>();
 
 function chargerContenu() {
   chargement ??= appelPublic<ContenuPortail>("/contenu")
     .then((c) => (contenu = { ...CONTENU_VIDE, ...c }))
     // Service injoignable : les emplacements restent « à compléter », le site reste lisible
-    .catch(() => (contenu = CONTENU_VIDE));
+    .catch(() => (contenu = CONTENU_VIDE))
+    .finally(() => abonnes.forEach((f) => f()));
   return chargement;
 }
 
-/** Le contenu du site (une seule lecture par visite) ; null pendant le chargement. */
+function abonner(f: () => void) {
+  abonnes.add(f);
+  return () => {
+    abonnes.delete(f);
+  };
+}
+
+/**
+ * Le contenu du site (une seule lecture par visite) ; null pendant le chargement.
+ * Magasin partagé (07/12/2026) : toutes les parties de la page reçoivent le contenu au même moment,
+ * et la page construite par le serveur (sans contenu) correspond toujours à la première image du
+ * navigateur (plus d'erreur « hydration failed »).
+ */
 export function useContenuPortail() {
-  const [c, setC] = useState(contenu);
+  const c = useSyncExternalStore(
+    abonner,
+    () => contenu,
+    () => null,
+  );
   useEffect(() => {
-    if (!contenu) chargerContenu().then(setC);
+    if (!contenu) void chargerContenu();
   }, []);
   return c;
 }

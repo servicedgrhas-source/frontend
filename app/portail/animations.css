@@ -1,0 +1,264 @@
+/*
+ * Animations du site public (07/12/2026) : légères, sans bibliothèque.
+ * - Seules la transparence et les transformations bougent : la carte graphique s'en charge, rien
+ *   n'est recalculé dans la page.
+ * - Au défilement : une seule surveillance pour toute la page (components/portail-animations.tsx),
+ *   qui s'arrête pour chaque bloc dès qu'il est apparu.
+ * - Au survol : seulement avec une souris (pas sur téléphone, où le survol reste « collé »).
+ * - Rien ne bouge pour qui a demandé moins d'animations à son appareil.
+ */
+
+/* ——— Entrée de l'accueil (au chargement) ——— */
+@keyframes pa-monte {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+@keyframes pa-recul {
+  from {
+    transform: scale(1.12);
+  }
+}
+@keyframes pa-carte-entre {
+  from {
+    opacity: 0;
+    transform: translateY(26px) scale(0.97);
+  }
+}
+.pa-entree > * {
+  animation: pa-monte 0.8s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.pa-entree > :nth-child(2) { animation-delay: 0.08s; }
+.pa-entree > :nth-child(3) { animation-delay: 0.16s; }
+.pa-entree > :nth-child(4) { animation-delay: 0.24s; }
+.pa-entree > :nth-child(5) { animation-delay: 0.32s; }
+.pa-recul {
+  animation: pa-recul 2.4s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+.pa-carte-entree {
+  animation: pa-carte-entre 0.9s 0.3s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* La photo du siège glisse plus lentement que la page (navigateurs qui le savent, sans calcul) */
+@supports (animation-timeline: scroll()) {
+  @keyframes pa-parallaxe {
+    to {
+      transform: translateY(22%);
+    }
+  }
+  .pa-parallaxe {
+    animation: pa-parallaxe linear both;
+    animation-timeline: scroll(root);
+    animation-range: 0 100vh;
+  }
+}
+
+/* ——— Apparition au défilement ——— */
+/* Caché seulement quand la surveillance tourne (sans elle, tout reste visible) */
+.pa-anime [data-apparait] {
+  opacity: 0;
+  transform: translateY(28px);
+  transition:
+    opacity 0.7s cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 0.8s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.pa-anime [data-apparait="gauche"] { transform: translateX(-36px); }
+.pa-anime [data-apparait="droite"] { transform: translateX(36px); }
+.pa-anime [data-apparait="zoom"] { transform: scale(0.94); }
+.pa-anime [data-apparait].pa-vu {
+  opacity: 1;
+  transform: none;
+}
+/* Les enfants d'une liste arrivent les uns après les autres */
+.pa-anime [data-apparait="fond"],
+.pa-anime [data-apparait="cascade"] {
+  opacity: 1;
+  transform: none;
+}
+.pa-anime [data-apparait="cascade"] > * {
+  opacity: 0;
+}
+/* Une animation (et non une transition) : une fois jouée, elle laisse la place aux effets de survol */
+.pa-anime [data-apparait="cascade"].pa-vu > * {
+  opacity: 1;
+  animation: pa-carte-entre 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(2) { animation-delay: 0.07s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(3) { animation-delay: 0.14s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(4) { animation-delay: 0.21s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(5) { animation-delay: 0.28s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(6) { animation-delay: 0.35s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(7) { animation-delay: 0.42s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(8) { animation-delay: 0.49s; }
+.pa-anime [data-apparait="cascade"].pa-vu > :nth-child(n + 9) { animation-delay: 0.56s; }
+
+/* Le fil des étapes se dessine de gauche à droite */
+.pa-fil {
+  transform-origin: left;
+  transform: scaleX(0);
+  transition: transform 1.4s 0.2s cubic-bezier(0.65, 0, 0.35, 1);
+}
+.pa-vu .pa-fil,
+html:not(.pa-anime) .pa-fil {
+  transform: none;
+}
+
+/* ——— Survol ——— */
+.pa-carte {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  transition:
+    translate 0.45s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.45s cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 0.3s,
+    background-color 0.3s;
+}
+/* Reflet qui traverse la carte */
+.pa-carte::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 35%, var(--pa-reflet, rgb(0 149 67 / 0.1)) 50%, transparent 65%);
+  transform: translateX(-110%);
+}
+/* Trait vert qui se déroule sous la carte */
+.pa-carte::before {
+  content: "";
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 3px;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(90deg, var(--color-marque-500), var(--color-or-300, #f5d76e), var(--color-marque-500));
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.pa-carte-sombre {
+  --pa-reflet: rgb(255 255 255 / 0.16);
+}
+.pa-icone {
+  transition: transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.pa-fleche {
+  transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.pa-numero {
+  display: inline-block;
+  transition:
+    transform 0.5s cubic-bezier(0.34, 1.56, 0.64, 1),
+    color 0.3s;
+}
+
+/* Boutons : léger soulèvement et reflet */
+.pa-bouton {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  transition:
+    translate 0.3s cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 0.3s,
+    background-color 0.3s,
+    border-color 0.3s;
+}
+.pa-bouton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(110deg, transparent 35%, rgb(255 255 255 / 0.35) 50%, transparent 65%);
+  transform: translateX(-110%);
+}
+
+/* Liens du pied de page : le trait se dessine sous le mot */
+.pa-lien {
+  background: linear-gradient(currentColor, currentColor) no-repeat 0 100% / 0 1px;
+  transition:
+    background-size 0.35s cubic-bezier(0.2, 0.8, 0.2, 1),
+    color 0.2s;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  /* « translate » et non « transform » : le survol ne se mêle pas à l'apparition */
+  .pa-carte:hover {
+    translate: 0 -5px;
+    box-shadow: 0 22px 44px -22px rgb(0 105 47 / 0.45);
+  }
+  .pa-carte:hover::after {
+    transform: translateX(110%);
+    transition: transform 0.9s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .pa-carte:hover::before {
+    transform: scaleX(1);
+  }
+  .pa-carte:hover .pa-icone,
+  .pa-ligne:hover .pa-icone {
+    transform: scale(1.14) rotate(-8deg);
+  }
+  .pa-carte:hover .pa-fleche,
+  .pa-ligne:hover .pa-fleche,
+  .pa-bouton:hover .pa-fleche {
+    transform: translateX(5px);
+  }
+  .pa-carte:hover .pa-numero {
+    transform: scale(1.25) rotate(-4deg);
+    color: var(--color-marque-500);
+  }
+  .pa-ligne {
+    transition: translate 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+  .pa-ligne:hover {
+    translate: 4px 0;
+  }
+  .pa-bouton:hover {
+    translate: 0 -2px;
+    box-shadow: 0 12px 24px -12px rgb(0 0 0 / 0.45);
+  }
+  .pa-bouton:hover::after {
+    transform: translateX(110%);
+    transition: transform 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .pa-lien:hover {
+    background-size: 100% 1px;
+  }
+}
+
+/* L'appareil demande moins d'animations : tout est visible, rien ne bouge */
+@media (prefers-reduced-motion: reduce) {
+  .pa-entree > *,
+  .pa-recul,
+  .pa-carte-entree,
+  .pa-parallaxe {
+    animation: none !important;
+  }
+  .pa-anime [data-apparait],
+  .pa-anime [data-apparait] > *,
+  .pa-fil {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+  .pa-carte,
+  .pa-carte::after,
+  .pa-carte::before,
+  .pa-bouton,
+  .pa-bouton::after,
+  .pa-icone,
+  .pa-fleche,
+  .pa-numero,
+  .pa-ligne {
+    transition: none !important;
+  }
+  .pa-carte:hover,
+  .pa-bouton:hover,
+  .pa-ligne:hover {
+    translate: none !important;
+  }
+  .pa-anime [data-apparait="cascade"] > * {
+    animation: none !important;
+  }
+}

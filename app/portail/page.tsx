@@ -9,6 +9,7 @@ import { ACompleter, BlocACompleter, ICONE_FAMILLE, TitreSection, dateLongue } f
 import { CONTENU, CONTENU_VIDE } from "@/lib/portail-contenu";
 import { FAMILLES, type DefinitionPrestation } from "@/lib/prestations";
 import { appelPublic, useContenuPortail } from "@/lib/portail";
+import { Apparitions } from "@/components/portail-animations";
 
 const CHAMP = "w-full rounded-xl border border-zinc-300 bg-white px-4 py-3 text-[16px] text-encre outline-none placeholder:text-zinc-400 focus:border-marque-500 focus:ring-4 focus:ring-marque-100";
 
@@ -45,13 +46,16 @@ export default function AccueilPortail() {
 
   return (
     <>
+      <Apparitions />
       {/* ——— La DGRHAS d'abord : qui elle est, ce qu'elle fait ——— */}
       <section className="relative overflow-hidden border-b border-zinc-200 bg-nuit">
         {/* Le siège de la DGRHAS en fond (photo nettoyée et agrandie le 07/12/2026), assombri pour lire le texte */}
-        <Image src="/portail/siege-dgrhas.webp" alt="" fill priority sizes="100vw" aria-hidden className="pointer-events-none object-cover object-[center_35%]" />
+        <div aria-hidden className="pa-parallaxe pointer-events-none absolute inset-0">
+          <Image src="/portail/siege-dgrhas.webp" alt="" fill priority sizes="100vw" className="pa-recul object-cover object-[center_35%]" />
+        </div>
         <div aria-hidden className="pointer-events-none absolute inset-0 bg-linear-to-r from-nuit/85 via-nuit/60 to-nuit/25" />
         <div className="relative mx-auto grid max-w-6xl gap-10 px-4 py-10 sm:px-6 sm:py-16 lg:grid-cols-[1.45fr_1fr] lg:items-center lg:gap-14">
-          <div>
+          <div className="pa-entree">
             <p className="text-[13px] font-semibold tracking-wider text-marque-200 uppercase">
               {CONTENU.republique} · {CONTENU.sigleMinistere}
             </p>
@@ -61,17 +65,17 @@ export default function AccueilPortail() {
               <figcaption className="mt-2 text-[12px] text-zinc-300">{CONTENU.role.source}</figcaption>
             </figure>
             <div className="mt-7 flex flex-wrap gap-3">
-              <Link href="/portail/direction" className="inline-flex items-center gap-2 rounded-full bg-marque-600 px-5 py-3 text-[15px] font-semibold text-white hover:bg-marque-700">
-                Découvrir la Direction <ArrowRight className="size-4" />
+              <Link href="/portail/direction" className="pa-bouton inline-flex items-center gap-2 rounded-full bg-marque-600 px-5 py-3 text-[15px] font-semibold text-white hover:bg-marque-700">
+                Découvrir la Direction <ArrowRight className="pa-fleche size-4" />
               </Link>
-              <a href="#missions" className="inline-flex items-center gap-2 rounded-full border border-white/40 bg-white/10 px-5 py-3 text-[15px] font-semibold text-white backdrop-blur-sm hover:border-white hover:bg-white/20">
+              <a href="#missions" className="pa-bouton inline-flex items-center gap-2 rounded-full border border-white/40 bg-white/10 px-5 py-3 text-[15px] font-semibold text-white backdrop-blur-sm hover:border-white hover:bg-white/20">
                 Ses missions
               </a>
             </div>
           </div>
 
           {/* Accès rapide aux services en ligne */}
-          <div className="rounded-3xl bg-white p-5 shadow-[0_1px_2px_rgb(16_24_20/0.05),0_20px_40px_-20px_rgb(16_24_20/0.25)] ring-1 ring-zinc-200 sm:p-6">
+          <div className="pa-carte-entree rounded-3xl bg-white p-5 shadow-[0_1px_2px_rgb(16_24_20/0.05),0_20px_40px_-20px_rgb(16_24_20/0.25)] ring-1 ring-zinc-200 sm:p-6">
             <p className="text-[13px] font-semibold tracking-wider text-zinc-500 uppercase">Accès rapide · agents</p>
             <ul className="mt-3 divide-y divide-zinc-100">
               {[
@@ -80,15 +84,15 @@ export default function AccueilPortail() {
                 { href: "/portail/mutation", Icone: Shuffle, titre: "Demande de mutation", texte: "Santé, conjoints, ancienneté, permutation…", fond: "bg-marque-50 text-marque-700" },
               ].map((x) => (
                 <li key={x.href}>
-                  <Link href={x.href} className="group flex items-center gap-4 py-3.5">
-                    <span className={`flex size-11 shrink-0 items-center justify-center rounded-2xl ${x.fond}`}>
+                  <Link href={x.href} className="pa-ligne group flex items-center gap-4 py-3.5">
+                    <span className={`pa-icone flex size-11 shrink-0 items-center justify-center rounded-2xl ${x.fond}`}>
                       <x.Icone className="size-5" />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block text-[16px] font-bold group-hover:text-marque-700">{x.titre}</span>
                       <span className="block text-[13px] text-zinc-500">{x.texte}</span>
                     </span>
-                    <ArrowRight className="size-5 shrink-0 text-zinc-300 group-hover:text-marque-600" />
+                    <ArrowRight className="pa-fleche size-5 shrink-0 text-zinc-300 group-hover:text-marque-600" />
                   </Link>
                 </li>
               ))}
@@ -99,12 +103,14 @@ export default function AccueilPortail() {
 
       {/* ——— Missions ——— */}
       <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
-        <TitreSection id="missions" surtitre="La Direction" titre="Ses missions" intro={`${CONTENU.sourceMissions}. La ${CONTENU.sigle} est chargée, notamment, de :`} />
+        <div data-apparait="">
+          <TitreSection id="missions" surtitre="La Direction" titre="Ses missions" intro={`${CONTENU.sourceMissions}. La ${CONTENU.sigle} est chargée, notamment, de :`} />
+        </div>
         {CONTENU.missions.length ? (
-          <ol className="mt-6 grid gap-2 sm:mt-8 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3">
+          <ol data-apparait="cascade" className="mt-6 grid gap-2 sm:mt-8 sm:grid-cols-2 sm:gap-3 lg:grid-cols-3">
             {CONTENU.missions.map((m, i) => (
-              <li key={m} className="flex gap-4 rounded-2xl border border-zinc-200 p-4 sm:p-5">
-                <span className="text-[22px] leading-none font-bold text-marque-600 tabular-nums">{String(i + 1).padStart(2, "0")}</span>
+              <li key={m} className="pa-carte flex gap-4 rounded-2xl border border-zinc-200 bg-white p-4 hover:border-marque-300 sm:p-5">
+                <span className="pa-numero text-[22px] leading-none font-bold text-marque-600 tabular-nums">{String(i + 1).padStart(2, "0")}</span>
                 <span className="text-[15px] leading-relaxed text-zinc-700">{m}</span>
               </li>
             ))}
@@ -119,21 +125,21 @@ export default function AccueilPortail() {
       {/* ——— Organisation ——— */}
       <section className="border-y border-zinc-200 bg-fond/60">
         <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
-          <div className="flex flex-wrap items-end justify-between gap-4">
+          <div data-apparait="gauche" className="flex flex-wrap items-end justify-between gap-4">
             <TitreSection
               surtitre="Organisation"
               titre="Ses directions"
               intro="Dirigée et animée par un directeur général, la DGRHAS comprend, outre le secrétariat de direction, quatre directions centrales et les directions départementales (décret n° 2017-517, articles 2 et 3)."
             />
-            <Link href="/portail/direction#organisation" className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 bg-white px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
-              Services et attributions <ArrowRight className="size-4" />
+            <Link href="/portail/direction#organisation" className="pa-bouton inline-flex items-center gap-1.5 rounded-full border border-zinc-300 bg-white px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
+              Services et attributions <ArrowRight className="pa-fleche size-4" />
             </Link>
           </div>
-          <ul className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <ul data-apparait="cascade" className="mt-8 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {CONTENU.directions.map((d) => {
               const a = CONTENU.attributions[d.sigle];
               return (
-                <li key={d.sigle} className="rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
+                <li key={d.sigle} className="pa-carte rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
                   <p className="text-[12px] font-bold tracking-wider text-marque-700">{d.sigle}</p>
                   <p className="mt-1 text-[16px] leading-snug font-bold">{d.nom}</p>
                   {a && <p className="mt-2 text-[13px] leading-relaxed text-zinc-600">{a.liste.slice(0, 2).join(" ; ")}…</p>}
@@ -141,12 +147,12 @@ export default function AccueilPortail() {
               );
             })}
             <li>
-              <Link href="/portail/contact" className="group flex h-full flex-col rounded-2xl bg-marque-700 p-5 text-white hover:bg-marque-800">
+              <Link href="/portail/contact" className="pa-carte pa-carte-sombre group flex h-full flex-col rounded-2xl bg-marque-700 p-5 text-white hover:bg-marque-800">
                 <p className="text-[12px] font-bold tracking-wider text-white/70">DDEPPSA</p>
                 <p className="mt-1 text-[16px] leading-snug font-bold">Les directions départementales</p>
                 <p className="mt-2 flex-1 text-[13px] leading-relaxed text-white/75">Une par département, régies par des textes spécifiques (article 13).</p>
                 <span className="mt-3 inline-flex items-center gap-1.5 text-[14px] font-semibold">
-                  Voir la liste <ArrowRight className="size-4" />
+                  Voir la liste <ArrowRight className="pa-fleche size-4" />
                 </span>
               </Link>
             </li>
@@ -157,18 +163,18 @@ export default function AccueilPortail() {
       {/* Pas de chiffres sur le portail (DG, 05/12/2026) : ils restent dans le système */}
       {/* ——— Services en ligne ——— */}
       <section id="services" className="mx-auto max-w-6xl scroll-mt-24 px-4 py-14 lg:scroll-mt-44 sm:px-6 sm:py-20">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+        <div data-apparait="" className="flex flex-wrap items-end justify-between gap-4">
           <TitreSection
             surtitre="Services en ligne"
             titre="Vos démarches en ligne"
             intro={`${nbDemarches ? `${nbDemarches} démarches ouvertes` : "Les démarches ouvertes"} aux agents enregistrés dans la base du personnel du ministère. La demande suit ensuite la voie hiérarchique : chef d’établissement, inspection, direction départementale (dans une direction : chef de service, directeur, directeur général), puis la ${CONTENU.sigle}.`}
           />
-          <Link href="/portail/demarches" className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
-            Toutes les démarches <ArrowRight className="size-4" />
+          <Link href="/portail/demarches" className="pa-bouton inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
+            Toutes les démarches <ArrowRight className="pa-fleche size-4" />
           </Link>
         </div>
         <div className="mt-8 grid gap-8 lg:grid-cols-[1fr_360px] lg:items-start">
-          <div className="min-w-0">
+          <div data-apparait="gauche" className="min-w-0">
                 <form
                   role="search"
                   className="flex max-w-xl flex-col gap-2 sm:flex-row"
@@ -182,14 +188,14 @@ export default function AccueilPortail() {
                     <Search className="pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2 text-zinc-400" />
                     <input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Congé, attestation, prime, mutation…" className={`${CHAMP} pl-12`} />
                   </label>
-                  <button type="submit" className="rounded-xl bg-marque-600 px-6 py-3 text-[15px] font-semibold text-white hover:bg-marque-700">
+                  <button type="submit" className="pa-bouton rounded-xl bg-marque-600 px-6 py-3 text-[15px] font-semibold text-white hover:bg-marque-700">
                     Chercher
                   </button>
                 </form>
-            <ul className="mt-5 grid gap-3 sm:grid-cols-2">
+            <ul data-apparait="cascade" className="mt-5 grid gap-3 sm:grid-cols-2">
               <li>
-                <Link href="/portail/mutation" className="group flex h-full gap-4 rounded-2xl border border-zinc-200 bg-white p-5 transition hover:border-marque-400 hover:shadow-doux">
-                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-marque-600 text-white">
+                <Link href="/portail/mutation" className="pa-carte group flex h-full gap-4 rounded-2xl border border-zinc-200 bg-white p-5 hover:border-marque-400">
+                  <span className="pa-icone flex size-11 shrink-0 items-center justify-center rounded-xl bg-marque-600 text-white">
                     <Shuffle className="size-5" />
                   </span>
                   <span className="min-w-0">
@@ -202,8 +208,8 @@ export default function AccueilPortail() {
                 const Icone = ICONE_FAMILLE[f];
                 return (
                   <li key={f}>
-                    <Link href={`/portail/demarches#${f}`} className="group flex h-full gap-4 rounded-2xl border border-zinc-200 bg-white p-5 transition hover:border-marque-400 hover:shadow-doux">
-                      <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-marque-50 text-marque-700">
+                    <Link href={`/portail/demarches#${f}`} className="pa-carte group flex h-full gap-4 rounded-2xl border border-zinc-200 bg-white p-5 hover:border-marque-400">
+                      <span className="pa-icone flex size-11 shrink-0 items-center justify-center rounded-xl bg-marque-50 text-marque-700">
                         <Icone className="size-5" />
                       </span>
                       <span className="min-w-0">
@@ -226,6 +232,7 @@ export default function AccueilPortail() {
 
             {/* Suivre sa demande, directement depuis l'accueil */}
             <form
+              data-apparait="droite"
               className="rounded-3xl bg-white p-6 lg:sticky lg:top-44 shadow-[0_1px_2px_rgb(16_24_20/0.05),0_20px_40px_-20px_rgb(16_24_20/0.25)] ring-1 ring-zinc-200 sm:p-7"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -255,7 +262,7 @@ export default function AccueilPortail() {
                   <input required value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" className={CHAMP} />
                 </label>
               </div>
-              <button type="submit" className="mt-5 w-full rounded-xl bg-nuit px-5 py-3.5 text-[15px] font-semibold text-white hover:bg-black">
+              <button type="submit" className="pa-bouton mt-5 w-full rounded-xl bg-nuit px-5 py-3.5 text-[15px] font-semibold text-white hover:bg-black">
                 Voir où en est ma demande
               </button>
               <p className="mt-3 text-[12px] leading-relaxed text-zinc-500">Une demande accordée : son acte s’affiche et s’imprime sur la même page.</p>
@@ -266,12 +273,17 @@ export default function AccueilPortail() {
       {/* ——— Comment faire ——— */}
       <section className="border-y border-zinc-200 bg-fond/60">
         <div className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
-          <TitreSection id="comment-faire" surtitre="Mode d’emploi" titre="Comment faire une demande" intro="Quatre étapes, de votre établissement jusqu’à l’acte." />
-          <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div data-apparait="">
+            <TitreSection id="comment-faire" surtitre="Mode d’emploi" titre="Comment faire une demande" intro="Quatre étapes, de votre établissement jusqu’à l’acte." />
+          </div>
+          <div data-apparait="fond" className="mt-8">
+            {/* Le fil des quatre étapes se dessine en arrivant à l'écran */}
+            <div aria-hidden className="pa-fil mb-5 hidden h-1 rounded-full bg-linear-to-r from-marque-500 via-or-300 to-marque-700 lg:block" />
+          <ol data-apparait="cascade" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
             {ETAPES.map((e, i) => (
-              <li key={e.titre} className="rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
+              <li key={e.titre} className="pa-carte rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
                 <div className="flex items-center justify-between">
-                  <span className="flex size-10 items-center justify-center rounded-full bg-marque-600 text-[16px] font-bold text-white">{i + 1}</span>
+                  <span className="pa-icone flex size-10 items-center justify-center rounded-full bg-marque-600 text-[16px] font-bold text-white">{i + 1}</span>
                   <e.Icone className="size-5 text-zinc-300" aria-hidden />
                 </div>
                 <h3 className="mt-4 text-[16px] font-bold">{e.titre}</h3>
@@ -279,22 +291,23 @@ export default function AccueilPortail() {
               </li>
             ))}
           </ol>
+          </div>
         </div>
       </section>
 
       {/* ——— Actualités ——— */}
       <section className="mx-auto max-w-6xl px-4 py-14 sm:px-6 sm:py-20">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+        <div data-apparait="" className="flex flex-wrap items-end justify-between gap-4">
           <TitreSection surtitre="Actualités" titre="Actualités et communiqués" />
-          <Link href="/portail/actualites" className="inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
-            Toutes les actualités <ArrowRight className="size-4" />
+          <Link href="/portail/actualites" className="pa-bouton inline-flex items-center gap-1.5 rounded-full border border-zinc-300 px-4 py-2 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
+            Toutes les actualités <ArrowRight className="pa-fleche size-4" />
           </Link>
         </div>
-        <ul className="mt-8 grid gap-4 md:grid-cols-3">
+        <ul data-apparait="cascade" className="mt-8 grid gap-4 md:grid-cols-3">
           {actualites.length
             ? actualites.slice(0, 3).map((a) => (
                 <li key={a.id}>
-                  <Link href={`/portail/actualites#${a.id}`} className="flex h-full flex-col rounded-2xl border border-zinc-200 p-5 hover:border-marque-400">
+                  <Link href={`/portail/actualites#${a.id}`} className="pa-carte flex h-full flex-col rounded-2xl border border-zinc-200 bg-white p-5 hover:border-marque-400">
                     <div className="flex items-center gap-2 text-[12px]">
                       <span className="rounded-full bg-marque-50 px-2.5 py-0.5 font-semibold text-marque-700">{a.type}</span>
                       <span className="text-zinc-500">{dateLongue(a.date)}</span>
@@ -323,25 +336,27 @@ export default function AccueilPortail() {
       {/* ——— Contacts ——— */}
       <section className="border-t border-zinc-200 bg-fond/60">
         <div className="mx-auto grid max-w-6xl gap-8 px-4 py-14 sm:px-6 sm:py-20 lg:grid-cols-[1fr_1.3fr] lg:items-start">
-          <TitreSection surtitre="Contact" titre="Nous trouver, nous joindre" intro="Pour une demande déjà envoyée, son numéro et son code suffisent : suivez-la en ligne avant de vous déplacer." />
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div data-apparait="gauche">
+            <TitreSection surtitre="Contact" titre="Nous trouver, nous joindre" intro="Pour une demande déjà envoyée, son numéro et son code suffisent : suivez-la en ligne avant de vous déplacer." />
+          </div>
+          <div data-apparait="cascade" className="grid gap-3 sm:grid-cols-2">
             {[
               { Icone: MapPin, titre: "Adresse", valeur: c.adresse, quoi: "adresse du siège" },
               { Icone: Phone, titre: "Téléphone", valeur: c.telephone, quoi: "numéro" },
               { Icone: Mail, titre: "Courriel", valeur: c.courriel, quoi: "adresse électronique" },
               { Icone: Clock, titre: "Horaires d’accueil", valeur: c.horaires, quoi: "jours et heures" },
             ].map((x) => (
-              <div key={x.titre} className="rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
+              <div key={x.titre} className="pa-carte rounded-2xl bg-white p-5 ring-1 ring-zinc-200">
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-500">
-                  <x.Icone className="size-4 text-marque-600" /> {x.titre}
+                  <x.Icone className="pa-icone size-4 text-marque-600" /> {x.titre}
                 </div>
                 <div className="mt-2 text-[15px] font-semibold break-words">{x.valeur ?? <ACompleter quoi={x.quoi} />}</div>
               </div>
             ))}
-            <Link href="/portail/contact" className="flex items-center gap-3 rounded-2xl bg-white p-5 ring-1 ring-zinc-200 hover:ring-marque-400 sm:col-span-2">
-              <Building2 className="size-5 text-marque-600" />
+            <Link href="/portail/contact" className="pa-carte flex items-center gap-3 rounded-2xl bg-white p-5 ring-1 ring-zinc-200 hover:ring-marque-400 sm:col-span-2">
+              <Building2 className="pa-icone size-5 text-marque-600" />
               <span className="flex-1 text-[15px] font-semibold">Les directions départementales (DDEPPSA)</span>
-              <ArrowRight className="size-4 text-zinc-400" />
+              <ArrowRight className="pa-fleche size-4 text-zinc-400" />
             </Link>
           </div>
         </div>
