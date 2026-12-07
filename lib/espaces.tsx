@@ -4,6 +4,7 @@ import {
   DatabaseBackup,
   Award,
   Ban,
+  FlaskConical,
   Briefcase,
   BookOpen,
   BookCheck,
@@ -915,6 +916,13 @@ export const ESPACES: Espace[] = [
         icone: Ban,
         visible: parametrer,
         explication: "Les écrans retirés du menu et fermés sur le serveur, gardés dans le code : lesquels, depuis quand et pourquoi.",
+      },
+      {
+        href: "/administration/comptes-essai",
+        libelle: "Comptes d'essai",
+        icone: FlaskConical,
+        visible: parametrer,
+        explication: "Un compte par type de profil (postes de la DGRHAS, DDEPPSA, inspection, école…) pour essayer le système, remis dans un Word et supprimés d’un coup après les essais.",
       },
       {
         href: "/journal",

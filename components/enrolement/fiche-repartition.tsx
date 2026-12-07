@@ -1,0 +1,250 @@
+"use client";
+
+import { Fragment, useState } from "react";
+import { Aide, cx } from "@/components/ui";
+
+/**
+ * La fiche de répartition, comme celle du chef (« Fiche relative à la répartition des volontaires de
+ * l'enseignement à recruter et incidence mensuelle », 07/12/2026) : une ligne par cycle et spécialité
+ * (préscolaire, primaire, DEMA, administration, puis le collège et le lycée matière par matière), une
+ * colonne par département, puis l'effectif total, le taux de bourse, les montants et les reçus.
+ * Mêmes places dans la fenêtre de la campagne et dans la répartition par département.
+ */
+
+export interface CaseFiche {
+  quota: number;
+  places: number;
+  demandeurs: number;
+  premierChoix: number;
+}
+export interface LigneFiche {
+  valeur: string;
+  cycle: string;
+  specialite: string;
+  taux: number;
+  recus: number;
+  effectif: number;
+  places: number;
+  montantMensuel: number;
+  montantAnnuel: number;
+  cases: CaseFiche[];
+}
+export interface SommeFiche {
+  parDepartement: number[];
+  placesParDepartement: number[];
+  effectif: number;
+  places: number;
+  montantMensuel: number;
+  montantAnnuel: number;
+  recus: number;
+}
+export interface Fiche {
+  volontaires: number;
+  anneeScolaire: string;
+  departements: { id: number; nom: string; court: string }[];
+  groupes: { code: string; total: string; lignes: LigneFiche[]; somme: SommeFiche }[];
+  general: SommeFiche;
+}
+
+const nf = new Intl.NumberFormat("fr-FR");
+const fcfa = (n: number) => nf.format(n);
+
+/** Le titre d'une ligne : « Collège · Français », « DEMA · Dessin », « Primaire ». */
+export const libelleLigne = (l: LigneFiche) => (l.cycle === l.specialite ? l.cycle : `${l.cycle} · ${l.specialite}`);
+
+/** Une case à taper : enregistrée en quittant la case, ou avec Entrée. */
+function CasePlaces({ quota, fixer, libelle }: { quota: number; fixer: (n: number) => void; libelle: string }) {
+  const [valeur, setValeur] = useState(quota ? String(quota) : "");
+  return (
+    <input
+      value={valeur}
+      onChange={(e) => setValeur(e.target.value.replace(/\D/g, ""))}
+      onBlur={(e) => {
+        // La valeur de la case elle-même (pas l’état, qui peut avoir un temps de retard)
+        const n = Number(e.target.value.replace(/\D/g, "") || 0);
+        if (n !== quota) fixer(n);
+      }}
+      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+      onFocus={(e) => e.target.select()}
+      placeholder="0"
+      inputMode="numeric"
+      aria-label={libelle}
+      title={libelle}
+      className={cx(
+        "h-6 w-full min-w-8 rounded-md bg-transparent px-1 text-center text-[12.5px] tabular-nums outline-none placeholder:text-zinc-300 hover:bg-white focus:bg-white focus:ring-2 focus:ring-marque-400",
+        quota > 0 && "font-semibold text-encre",
+      )}
+    />
+  );
+}
+
+/** Une case en mode « Choisir les noms » : placés / places, couleur selon où on en est. */
+function CaseNoms({ c, titre, ouvrir }: { c: CaseFiche; titre: string; ouvrir: () => void }) {
+  const ton =
+    c.quota > 0 && c.places > c.quota
+      ? "bg-rouge-100 text-rouge-700"
+      : c.quota > 0 && c.places === c.quota
+        ? "bg-emerald-100 text-emerald-800"
+        : c.quota > 0 && c.places > 0
+          ? "bg-or-100 text-or-800"
+          : c.quota > 0
+            ? "bg-white text-encre ring-1 ring-zinc-300"
+            : c.places > 0
+              ? "bg-rouge-100 text-rouge-700"
+              : "text-zinc-300";
+  return (
+    <button type="button" onClick={ouvrir} title={titre} className={cx("h-6 w-full min-w-8 rounded-md px-0.5 text-center text-[11.5px] font-semibold tabular-nums hover:ring-2 hover:ring-marque-400", ton)}>
+      {c.quota > 0 ? `${c.places}/${c.quota}` : c.places > 0 ? c.places : "·"}
+    </button>
+  );
+}
+
+export function FicheRepartitionTableau({
+  fiche,
+  mode,
+  fixer,
+  ouvrir,
+}: {
+  fiche: Fiche;
+  mode: "places" | "noms";
+  fixer?: (departementId: number, ligne: LigneFiche, places: number) => void;
+  ouvrir?: (departement: { id: number; nom: string }, ligne: LigneFiche) => void;
+}) {
+  const deps = fiche.departements;
+  const th = "border border-zinc-300 px-1 py-1 font-semibold whitespace-normal";
+  const td = "border border-zinc-200 px-1 py-px";
+  // Largeurs fixes : les deux premières colonnes restent visibles quand on fait défiler la fiche
+  const sticky1 = "sticky left-0 z-10 w-[100px] min-w-[100px] max-w-[100px]";
+  const sticky2 = "sticky left-[100px] z-10 w-[106px] min-w-[106px] max-w-[106px]";
+
+  const ligneTotal = (texte: string, s: SommeFiche, general = false) => (
+    <tr className={cx("font-semibold text-zinc-900", general ? "bg-zinc-300" : "bg-zinc-200")}>
+      <td colSpan={2} className={cx(td, "sticky left-0 z-10 border-zinc-300 text-[11px] whitespace-normal uppercase", general ? "bg-zinc-300" : "bg-zinc-200")}>
+        {texte}
+      </td>
+      {s.parDepartement.map((n, i) => (
+        <td key={deps[i].id} className={cx(td, "border-zinc-300 text-center")}>
+          {mode === "noms" ? `${s.placesParDepartement[i]}/${n}` : n}
+        </td>
+      ))}
+      <td className={cx(td, "border-zinc-300 text-center")}>{mode === "noms" ? `${nf.format(s.places)}/${nf.format(s.effectif)}` : nf.format(s.effectif)}</td>
+      <td className={cx(td, "border-zinc-300")} />
+      <td className={cx(td, "border-zinc-300 text-right")}>{fcfa(s.montantMensuel)}</td>
+      <td className={cx(td, "border-zinc-300 text-right")}>{fcfa(s.montantAnnuel)}</td>
+      <td className={cx(td, "border-zinc-300 text-center")}>{nf.format(s.recus)}</td>
+    </tr>
+  );
+
+  return (
+    <div className="overflow-x-auto rounded-xl ring-1 ring-zinc-300">
+      <table className="w-full border-collapse text-[12px] whitespace-nowrap tabular-nums">
+        <thead className="bg-zinc-100 text-[11.5px] text-zinc-700">
+          <tr>
+            <th rowSpan={2} className={cx(th, sticky1, "bg-zinc-100")}>
+              Cycle
+            </th>
+            <th rowSpan={2} className={cx(th, sticky2, "bg-zinc-100")}>
+              Spécialité
+            </th>
+            <th colSpan={deps.length} className={th}>
+              Départements
+            </th>
+            <th rowSpan={2} className={cx(th, "w-16")}>
+              Effectif total
+            </th>
+            <th rowSpan={2} className={cx(th, "w-16")}>
+              Taux de bourse
+            </th>
+            <th rowSpan={2} className={cx(th, "w-24")}>
+              Montant mensuel
+            </th>
+            <th rowSpan={2} className={cx(th, "w-28")}>
+              Montant annuel
+            </th>
+            <th rowSpan={2} className={cx(th, "w-14")}>
+              <span className="inline-flex items-center gap-1">
+                Reçus
+                <Aide>Dossiers retenus de cette spécialité qui ne sont pas encore dans une note : ceux que l’on peut placer.</Aide>
+              </span>
+            </th>
+          </tr>
+          <tr>
+            {deps.map((d) => (
+              <th key={d.id} className={cx(th, "min-w-[42px] text-[10.5px] leading-tight font-medium")} title={d.nom}>
+                {d.court}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {fiche.groupes.map((g) => (
+            <Fragment key={g.code}>
+              {g.lignes.map((l, i) => {
+                const premier = i === 0 || g.lignes[i - 1].cycle !== l.cycle;
+                let n = 1;
+                while (g.lignes[i + n]?.cycle === l.cycle) n++;
+                const trop = mode === "places" && l.effectif > l.recus;
+                return (
+                  <tr key={l.valeur} className="hover:bg-marque-50/40">
+                    {premier && (
+                      <td rowSpan={n} className={cx(td, sticky1, "bg-white text-center text-[10.5px] font-semibold whitespace-normal uppercase text-zinc-800")}>
+                        <div className="w-[92px] whitespace-normal">{l.cycle}</div>
+                      </td>
+                    )}
+                    <td className={cx(td, sticky2, "bg-white text-[12px] leading-tight whitespace-normal text-zinc-800")}>
+                      <div className="w-[96px] whitespace-normal">{l.specialite}</div>
+                    </td>
+                    {l.cases.map((c, j) => (
+                      <td key={deps[j].id} className={cx(td, "px-0.5 text-center", c.quota > 0 && mode === "places" && "bg-marque-50/50")}>
+                        {mode === "places" ? (
+                          <CasePlaces
+                            key={`${l.valeur}-${c.quota}`}
+                            quota={c.quota}
+                            fixer={(x) => fixer?.(deps[j].id, l, x)}
+                            libelle={`${deps[j].nom} · ${libelleLigne(l)} : places`}
+                          />
+                        ) : (
+                          <CaseNoms
+                            c={c}
+                            ouvrir={() => ouvrir?.(deps[j], l)}
+                            titre={`${deps[j].nom} · ${libelleLigne(l)} : ${c.places} placé(s) sur ${c.quota} place(s) ; ${c.demandeurs} ${c.demandeurs > 1 ? "l’ont" : "l’a"} demandé (${c.premierChoix} en 1er choix). Cliquez pour choisir les noms.`}
+                          />
+                        )}
+                      </td>
+                    ))}
+                    <td className={cx(td, "text-center font-semibold", trop ? "bg-or-100 text-or-800" : "text-encre")} title={trop ? `Plus de places (${l.effectif}) que de reçus (${l.recus}) : des places resteront vides.` : undefined}>
+                      {mode === "noms" ? `${nf.format(l.places)}/${nf.format(l.effectif)}` : nf.format(l.effectif)}
+                    </td>
+                    <td className={cx(td, "text-right text-zinc-600")}>{l.taux ? fcfa(l.taux) : "—"}</td>
+                    <td className={cx(td, "text-right")}>{l.montantMensuel ? fcfa(l.montantMensuel) : "-"}</td>
+                    <td className={cx(td, "text-right")}>{l.montantAnnuel ? fcfa(l.montantAnnuel) : "-"}</td>
+                    <td className={cx(td, "text-center text-zinc-600")}>{nf.format(l.recus)}</td>
+                  </tr>
+                );
+              })}
+              {ligneTotal(g.total, g.somme)}
+            </Fragment>
+          ))}
+          {ligneTotal("Total général", fiche.general, true)}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** Le titre de la fiche, comme sur le papier du chef. */
+export function TitreFiche({ fiche }: { fiche: Fiche }) {
+  return (
+    <div className="mb-3 text-center">
+      <div className="text-[13px] font-bold tracking-wide text-encre uppercase">
+        Fiche relative à la répartition de {nf.format(fiche.volontaires)} volontaires de l’enseignement à recruter et incidence mensuelle
+      </div>
+      <div className="text-[12px] font-semibold text-zinc-600 uppercase">Année scolaire {fiche.anneeScolaire}</div>
+      {fiche.general.effectif > 0 && fiche.general.effectif !== fiche.volontaires && (
+        <div className="mx-auto mt-2 w-fit rounded-lg bg-or-100 px-3 py-1 text-[12px] text-or-800">
+          La fiche compte {nf.format(fiche.general.effectif)} places pour un quota de {nf.format(fiche.volontaires)} volontaires : ajustez les places ou le quota de la campagne.
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,18 +1,24 @@
 "use client";
 
-import { CheckCircle2, Download, Loader2, MapPin, Sparkles, Trash2, Users } from "lucide-react";
-import { Suspense, useState } from "react";
+import { ArrowRight, CheckCircle2, Download, Loader2, MapPin, Search, Sparkles, Star, Trash2, Users, X } from "lucide-react";
+import Link from "next/link";
+import { Suspense, useMemo, useState } from "react";
 import { SelecteurCampagne, useCampagne } from "@/components/enrolement/commun";
+import { type Fiche, FicheRepartitionTableau, TitreFiche, libelleLigne } from "@/components/enrolement/fiche-repartition";
+import { ListeCherchable, filtrerSouple, texteCherchable } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
-import { Aide, Alerte, Annonce, Badge, Bouton, Carte, Chargement, EnTete, Modale, Saisie, Segments } from "@/components/ui";
+import { Aide, Alerte, Annonce, Badge, Bouton, Carte, Chargement, EnTete, Modale, Saisie, Segments, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
+import { preparer } from "@/lib/recherche-souple";
 
 /**
  * Répartition des retenus par département (commission, réunion DG du 06/11/2026) :
- * 1. on fixe les places par département, croisées avec un critère au choix (cycle, diplôme, spécialité) ;
- * 2. on place les candidats sur un brouillon (ceux qui ont demandé le département d'abord) ;
+ * 1. on fixe les places par département, croisées avec le cycle (et la matière au collège et au lycée,
+ *    DG 07/12/2026), le diplôme, ou rien ;
+ * 2. on place les candidats sur un brouillon (ceux qui ont demandé le département d'abord ; les
+ *    origines que la commission privilégie passent en tête) ;
  * 3. le DG valide : chaque candidat placé reçoit son département retenu. Les autres restent de côté.
  */
 
@@ -22,6 +28,7 @@ interface Case {
   places: number;
   demandeurs: number;
   premierChoix: number;
+  parMatiere?: boolean;
 }
 interface Grille {
   campagne: { id: number; annee: number; anneeScolaire: string };
@@ -30,10 +37,14 @@ interface Grille {
   colonnes: string[];
   grille: { departementId: number; departement: string; cases: Case[] }[];
   parColonne: { valeur: string; candidats: number; places: number; quota: number }[];
+  /** Cycle et spécialité : la fiche de répartition, comme celle du chef. */
+  fiche: Fiche | null;
   candidats: number;
   places: number;
   nonPlaces: number;
   dejaUnDepartement: number;
+  voitOrigine: boolean;
+  originesPrivilegiees: number;
   modifiePar: string | null;
   valideePar: string | null;
   valideeLe: string | null;
@@ -49,16 +60,28 @@ interface Candidat {
   souhaits: string[];
   placeA: number | null;
   placeANom: string | null;
+  origine: string | null;
+  origineCle: string | null;
+  privilegie: boolean;
+}
+interface Ouverte {
+  departementId: number;
+  departement: string;
+  valeur: string;
+  titre: string;
 }
 
 const nf = new Intl.NumberFormat("fr-FR");
+const pluriel = (n: number, mot: string, motPluriel = `${mot}s`) => `${nf.format(n)} ${n > 1 ? motPluriel : mot}`;
 
 function Repartition() {
   const { profil } = useSession();
   const { liste, campagne, choisir } = useCampagne();
   const [critere, setCritere] = useState<string | null>(null);
   const g = useApi<Grille>(campagne ? `/enrolement/repartition${qs({ campagne: campagne.id, critere: critere ?? "" })}` : null);
-  const [ouverte, setOuverte] = useState<{ departementId: number; departement: string; valeur: string } | null>(null);
+  const [mode, setMode] = useState<"places" | "noms">("places");
+  const [ouverte, setOuverte] = useState<Ouverte | null>(null);
+  const [voirOrigines, setVoirOrigines] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [confirmer, setConfirmer] = useState<"valider" | "vider" | null>(null);
@@ -100,16 +123,14 @@ function Repartition() {
     <div className="space-y-5">
       <EnTete
         titre="Répartition par département"
-        sousTitre="La commission fixe les places de chaque département, puis place les retenus sur un brouillon. Rien ne change dans la base tant que le DG n’a pas validé : alors chacun reçoit son département retenu et peut entrer dans les notes."
+        sousTitre="La commission fixe les places de chaque département (au collège et au lycée, matière par matière), puis choisit qui prend chaque place, sur un brouillon. Rien ne change dans la base tant que le DG n’a pas validé : alors chacun reçoit son département retenu et peut entrer dans les notes."
         actions={
           campagne &&
           d && (
-            <>
-              <Bouton onClick={() => api.telecharger(`/enrolement/repartition/excel${qs({ campagne: campagne.id })}`, `Répartition ${d.campagne.anneeScolaire}.xlsx`).catch((e: Error) => setErreur(e.message))}>
-                <Download className="size-4" aria-hidden /> Excel
-                <Aide>Les places et le brouillon (une ligne par candidat, avec ses trois choix), pour travailler aussi sur papier en salle.</Aide>
-              </Bouton>
-            </>
+            <Bouton onClick={() => api.telecharger(`/enrolement/repartition/excel${qs({ campagne: campagne.id })}`, `Répartition ${d.campagne.anneeScolaire}.xlsx`).catch((e: Error) => setErreur(e.message))}>
+              <Download className="size-4" aria-hidden /> Excel
+              <Aide>Les places (département, cycle, matière) et le brouillon : une ligne par candidat, avec sa matière, son origine et ses trois choix, pour travailler aussi sur papier en salle.</Aide>
+            </Bouton>
           )
         }
       />
@@ -126,21 +147,30 @@ function Repartition() {
               n={1}
               titre="Fixer les places"
               fait={quotaTotal > 0}
-              texte={quotaTotal ? `${nf.format(quotaTotal)} place(s) fixée(s). Vous pouvez en changer à tout moment.` : "Dans le tableau ci-dessous, tapez le nombre de places de chaque case (puis Entrée, ou cliquez ailleurs)."}
+              texte={
+                quotaTotal
+                  ? `${pluriel(quotaTotal, "place fixée", "places fixées")}. Vous pouvez en changer à tout moment.`
+                  : "Tapez le nombre de places de chaque case (puis Entrée). Au collège et au lycée : matière par matière, dans leurs onglets, ou dans la fenêtre de la campagne."
+              }
             />
             <Etape
               n={2}
-              titre="Placer les candidats"
+              titre="Choisir qui prend les places"
               fait={d.places > 0}
-              texte={`${nf.format(d.places)} placé(s) sur ${nf.format(d.candidats)} retenus · ${nf.format(d.nonPlaces)} pas encore placé(s). « Placer → » dans une case pour choisir les noms.`}
+              texte={`${nf.format(d.places)} placé(s) sur ${nf.format(d.candidats)} retenus · ${nf.format(d.nonPlaces)} pas encore placé(s).`}
             >
-              <Bouton disabled={!quotaTotal || occupe} onClick={() => action("/enrolement/repartition/proposer", (r) => `${nf.format(r.ajoutes ?? 0)} candidat(s) proposé(s) dans le brouillon. Vérifiez et changez ce qu’il faut.`)}>
+              <Bouton disabled={!quotaTotal || occupe} onClick={() => action("/enrolement/repartition/proposer", (r) => `${pluriel(r.ajoutes ?? 0, "candidat proposé", "candidats proposés")} dans le brouillon${r.dontPrivilegies ? `, dont ${nf.format(r.dontPrivilegies)} des origines privilégiées` : ""}. Vérifiez et changez ce qu’il faut.`)}>
                 <Sparkles className="size-4" aria-hidden /> Proposer selon les choix
-                <Aide>Une aide, pas une décision : chaque case encore incomplète reçoit ceux qui ont demandé ce département en 1er choix, puis en 2e, puis en 3e (la promotion la plus ancienne d’abord). Tout reste modifiable.</Aide>
+                <Aide>Une aide, pas une décision : chaque case encore incomplète reçoit d’abord les candidats des origines privilégiées qui ont demandé ce département (1er, puis 2e, puis 3e choix), puis les autres dans le même ordre, la promotion la plus ancienne d’abord. Tout reste modifiable.</Aide>
               </Bouton>
+              {d.voitOrigine && (
+                <Bouton variante="discret" onClick={() => setVoirOrigines(true)}>
+                  <Star className="size-4" aria-hidden /> Origines privilégiées{d.originesPrivilegiees ? ` (${d.originesPrivilegiees})` : ""}
+                </Bouton>
+              )}
               {d.places > 0 && (
                 <Bouton variante="discret" disabled={occupe} onClick={() => setConfirmer("vider")}>
-                  <Trash2 className="size-4" aria-hidden /> Vider le brouillon
+                  <Trash2 className="size-4" aria-hidden /> Vider
                 </Bouton>
               )}
               {!quotaTotal && <Raison>« Proposer » s’active dès que des places sont fixées (étape 1).</Raison>}
@@ -171,14 +201,22 @@ function Repartition() {
           <Carte
             titre={
               <span className="inline-flex items-center gap-2">
-                Places par département
-                <Aide>Dans chaque case : les places (à taper), les candidats placés dans le brouillon, et ceux qui ont demandé ce département. Cliquez « Placer » pour choisir les noms.</Aide>
+                {d.fiche ? "Fiche de répartition" : "Places par département"}
+                <Aide>
+                  {d.fiche
+                    ? "Comme la fiche du chef : une ligne par cycle et spécialité (au collège et au lycée, la matière enseignée), une colonne par département. « Fixer les places » : tapez les nombres. « Choisir les noms » : chaque case montre placés / places ; cliquez-la pour choisir qui prend les places."
+                    : "Dans chaque case : les places (à taper), les candidats placés dans le brouillon, et ceux qui ont demandé ce département. Cliquez « Placer » pour choisir les noms."}
+                </Aide>
               </span>
             }
             actions={
               <div className="flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
                 Croiser le département avec :
-                <Segments valeur={critere ?? d.critere} changer={(c) => setCritere(c)} options={Object.entries(d.criteres).map(([valeur, libelle]) => ({ valeur, libelle }))} />
+                <Segments
+                  valeur={critere ?? d.critere}
+                  changer={(c) => setCritere(c)}
+                  options={Object.entries(d.criteres).map(([valeur, libelle]) => ({ valeur, libelle }))}
+                />
               </div>
             }
           >
@@ -190,8 +228,39 @@ function Repartition() {
             )}
             {!d.candidats ? (
               <Alerte ton="jaune">Aucun retenu à répartir dans cette campagne (les retenus déjà dans une note ne sont plus ici).</Alerte>
+            ) : d.fiche ? (
+              <div className={cx("transition-opacity", calcul && "pointer-events-none opacity-40")}>
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <Segments
+                    valeur={mode}
+                    changer={setMode}
+                    options={[
+                      { valeur: "places" as const, libelle: "1. Fixer les places" },
+                      { valeur: "noms" as const, libelle: "2. Choisir les noms" },
+                    ]}
+                  />
+                  <span className="text-[12px] text-zinc-500">
+                    {mode === "places" ? (
+                      "Tapez le nombre de places, puis Entrée ou cliquez ailleurs : c’est enregistré."
+                    ) : (
+                      <span className="inline-flex flex-wrap items-center gap-1.5">
+                        Placés / places :<span className="rounded bg-or-100 px-1.5 text-or-800">en cours</span>
+                        <span className="rounded bg-emerald-100 px-1.5 text-emerald-800">complet</span>
+                        <span className="rounded bg-rouge-100 px-1.5 text-rouge-700">trop</span> · cliquez une case pour choisir les noms.
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <TitreFiche fiche={d.fiche} />
+                <FicheRepartitionTableau
+                  fiche={d.fiche}
+                  mode={mode}
+                  fixer={(dep, l, n) => fixer(dep, l.valeur, n)}
+                  ouvrir={(dep, l) => setOuverte({ departementId: dep.id, departement: dep.nom, valeur: l.valeur, titre: `${dep.nom} · ${libelleLigne(l)}` })}
+                />
+              </div>
             ) : (
-              <div className={`overflow-x-auto rounded-xl ring-1 ring-zinc-200 transition-opacity ${calcul ? "pointer-events-none opacity-40" : ""}`}>
+              <div className={cx("overflow-x-auto rounded-xl ring-1 ring-zinc-200 transition-opacity", calcul && "pointer-events-none opacity-40")}>
                 <table className="w-full border-collapse text-[12.5px]">
                   <thead>
                     <tr className="bg-zinc-50 text-zinc-600">
@@ -207,21 +276,23 @@ function Repartition() {
                     {d.grille.map((l) => (
                       <tr key={l.departementId} className="border-t border-zinc-100 align-top">
                         <td className="sticky left-0 z-10 bg-white px-3 py-2 font-medium text-zinc-900">{l.departement}</td>
-                        {l.cases.map((x) => (
-                          <CaseGrille
-                            key={x.valeur}
-                            c={x}
-                            fixer={(n) => fixer(l.departementId, x.valeur, n)}
-                            ouvrir={() => setOuverte({ departementId: l.departementId, departement: l.departement, valeur: x.valeur })}
-                          />
-                        ))}
+                        {l.cases.map((x) =>
+                          (
+                            <CaseGrille
+                              key={x.valeur}
+                              c={x}
+                              fixer={(n) => fixer(l.departementId, x.valeur, n)}
+                              ouvrir={() => setOuverte({ departementId: l.departementId, departement: l.departement, valeur: x.valeur, titre: `${l.departement}${x.valeur !== "Tous" ? ` · ${x.valeur}` : ""}` })}
+                            />
+                          ),
+                        )}
                       </tr>
                     ))}
                     <tr className="border-t-2 border-zinc-200 bg-zinc-50 font-semibold text-zinc-800">
                       <td className="sticky left-0 z-10 bg-zinc-50 px-3 py-2">Total</td>
                       {d.parColonne.map((c) => (
                         <td key={c.valeur} className="border-l border-zinc-200 px-3 py-2 text-[12px]">
-                          <div>{nf.format(c.quota)} place(s)</div>
+                          <div>{pluriel(c.quota, "place")}</div>
                           <div className="font-normal text-zinc-500">
                             {nf.format(c.places)} placé(s) · {nf.format(c.candidats)} retenus
                           </div>
@@ -235,13 +306,22 @@ function Repartition() {
           </Carte>
         </>
       )}
-      {ouverte && campagne && d && (
+      {ouverte && campagne && (
         <FenetreCase
           campagne={campagne.id}
           ouverte={ouverte}
-          critere={d.criteres[d.critere]}
           fermer={() => setOuverte(null)}
           apres={() => g.recharger()}
+        />
+      )}
+      {voirOrigines && campagne && (
+        <FenetreOrigines
+          campagne={campagne.id}
+          fermer={() => setVoirOrigines(false)}
+          apres={(n) => {
+            setMessage(n ? `${pluriel(n, "origine privilégiée", "origines privilégiées")} : leurs candidats passent en tête dans chaque case et sont proposés en premier.` : "Plus aucune origine privilégiée.");
+            g.recharger();
+          }}
         />
       )}
       {confirmer && d && (
@@ -296,30 +376,12 @@ function Raison({ children }: { children: React.ReactNode }) {
   return <p className="w-full text-[11.5px] leading-snug text-zinc-500">{children}</p>;
 }
 
-/** Une case : les places (à taper), la jauge des placés, les demandeurs, et le bouton « Placer ». */
-function CaseGrille({ c, fixer, ouvrir }: { c: Case; fixer: (n: number) => void; ouvrir: () => void }) {
-  const [valeur, setValeur] = useState(c.quota ? String(c.quota) : "");
+/** La jauge des placés sur les places d'une case. */
+function JaugePlaces({ c, ouvrir, libelle }: { c: Case; ouvrir: () => void; libelle: string }) {
   const depasse = c.quota > 0 && c.places > c.quota;
   const complet = c.quota > 0 && c.places === c.quota;
   return (
-    <td className="border-l border-zinc-100 px-3 py-2">
-      <div className="flex items-center gap-2">
-        <Saisie
-          value={valeur}
-          onChange={(e) => setValeur(e.target.value.replace(/\D/g, ""))}
-          onBlur={(e) => {
-            // La valeur de la case elle-même (pas l’état, qui peut avoir un temps de retard)
-            const n = Number(e.target.value.replace(/\D/g, "") || 0);
-            if (n !== c.quota) fixer(n);
-          }}
-          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-          placeholder="0"
-          inputMode="numeric"
-          className="!h-8 !w-16 !px-2 text-right"
-          aria-label="Places"
-        />
-        <span className="text-[11.5px] text-zinc-400">places</span>
-      </div>
+    <>
       {c.quota > 0 && (
         <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-zinc-100">
           <div className={`h-full ${depasse ? "bg-rouge-600" : complet ? "bg-emerald-500" : "bg-marque-500"}`} style={{ width: `${Math.min(100, (c.places / c.quota) * 100)}%` }} />
@@ -331,138 +393,338 @@ function CaseGrille({ c, fixer, ouvrir }: { c: Case; fixer: (n: number) => void;
           {nf.format(c.places)}
           {c.quota ? ` / ${nf.format(c.quota)}` : ""} placé(s)
         </span>
-        <span className="text-marque-700">Placer →</span>
+        <span className="whitespace-nowrap text-marque-700">{libelle}</span>
       </button>
       <div className="px-1.5 text-[11px] text-zinc-400" title="Candidats qui ont demandé ce département (dont en 1er choix)">
         {c.demandeurs ? `${nf.format(c.demandeurs)} ${c.demandeurs > 1 ? "l’ont" : "l’a"} demandé (${nf.format(c.premierChoix)} en 1er choix)` : "Personne ne l’a demandé"}
       </div>
+    </>
+  );
+}
+
+/** Le nombre de places d'une case : tapé, puis enregistré en quittant la case (ou Entrée). */
+function SaisiePlaces({ quota, fixer, libelle }: { quota: number; fixer: (n: number) => void; libelle: string }) {
+  const [valeur, setValeur] = useState(quota ? String(quota) : "");
+  return (
+    <Saisie
+      value={valeur}
+      onChange={(e) => setValeur(e.target.value.replace(/\D/g, ""))}
+      onBlur={(e) => {
+        // La valeur de la case elle-même (pas l’état, qui peut avoir un temps de retard)
+        const n = Number(e.target.value.replace(/\D/g, "") || 0);
+        if (n !== quota) fixer(n);
+      }}
+      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+      placeholder="0"
+      inputMode="numeric"
+      className="!h-8 !w-16 !px-2 text-right"
+      aria-label={libelle}
+    />
+  );
+}
+
+/** Une case : les places (à taper), la jauge des placés, les demandeurs, et le bouton « Placer ». */
+function CaseGrille({ c, fixer, ouvrir }: { c: Case; fixer: (n: number) => void; ouvrir: () => void }) {
+  return (
+    <td className="border-l border-zinc-100 px-3 py-2">
+      <div className="flex items-center gap-2">
+        <SaisiePlaces key={c.quota} quota={c.quota} fixer={fixer} libelle="Places" />
+        <span className="text-[11.5px] text-zinc-400">places</span>
+      </div>
+      <JaugePlaces c={c} ouvrir={ouvrir} libelle="Placer →" />
     </td>
   );
 }
 
-/** Les candidats d'une case : on les place ici, on les retire, ou on les déplace d'un autre département. */
-function FenetreCase({
-  campagne,
-  ouverte,
-  critere,
-  fermer,
-  apres,
-}: {
-  campagne: number;
-  ouverte: { departementId: number; departement: string; valeur: string };
-  critere: string;
-  fermer: () => void;
-  apres: () => void;
-}) {
-  const [tous, setTous] = useState(false);
-  const [recherche, setRecherche] = useState("");
-  const [coches, setCoches] = useState<string[]>([]);
-  const [erreur, setErreur] = useState<string | null>(null);
-  const r = useApi<{ departement: string; valeur: string; quota: number; lignes: Candidat[] }>(
-    `/enrolement/repartition/case${qs({ campagne, departement: ouverte.departementId, valeur: ouverte.valeur, tous: tous ? 1 : "" })}`,
-  );
-  const ici = r.donnees?.lignes.filter((x) => x.placeA === ouverte.departementId).length ?? 0;
-  const quota = r.donnees?.quota ?? 0;
-  const lignes = (r.donnees?.lignes ?? []).filter((x) => !recherche.trim() || x.nom.toLowerCase().includes(recherche.trim().toLowerCase()));
+/* ------------------------- Choisir qui prend les places ------------------------- */
 
-  async function placer(ids: string[], dep: number | null) {
+type Filtre = "DEMANDE" | "PREMIER" | "ICI" | "TOUS";
+
+/**
+ * Les candidats d'une case en cartes : ceux qui ont demandé le département d'abord (origines
+ * privilégiées en tête), un clic pour placer, retirer ou déplacer. Filtres en segments, avec les
+ * nombres ; recherche souple sur le nom et l'origine.
+ */
+function FenetreCase({ campagne, ouverte, fermer, apres }: { campagne: number; ouverte: Ouverte; fermer: () => void; apres: () => void }) {
+  const dep = ouverte.departementId;
+  const r = useApi<{ departement: string; valeur: string; quota: number; voitOrigine: boolean; lignes: Candidat[] }>(
+    `/enrolement/repartition/case${qs({ campagne, departement: dep, valeur: ouverte.valeur })}`,
+  );
+  const [filtre, setFiltre] = useState<Filtre | null>(null);
+  const [origine, setOrigine] = useState("TOUTES");
+  const [recherche, setRecherche] = useState("");
+  const [combien, setCombien] = useState(60);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [occupe, setOccupe] = useState(false);
+  const lignes = useMemo(() => r.donnees?.lignes ?? [], [r.donnees]);
+  const quota = r.donnees?.quota ?? 0;
+  const ici = lignes.filter((x) => x.placeA === dep).length;
+  const demande = (x: Candidat) => x.rang !== null || x.placeA === dep;
+  const compte = {
+    DEMANDE: lignes.filter(demande).length,
+    PREMIER: lignes.filter((x) => x.rang === 1).length,
+    ICI: ici,
+    TOUS: lignes.length,
+  };
+  const f: Filtre = filtre ?? (compte.DEMANDE ? "DEMANDE" : "TOUS");
+  const parFiltre = lignes.filter((x) => (f === "DEMANDE" ? demande(x) : f === "PREMIER" ? x.rang === 1 : f === "ICI" ? x.placeA === dep : true));
+  // Les origines présentes, avec leurs nombres (sur le filtre choisi)
+  const comptesOrigines = new Map<string, { libelle: string; n: number }>();
+  for (const x of parFiltre) if (x.origineCle) comptesOrigines.set(x.origineCle, { libelle: x.origine ?? x.origineCle, n: (comptesOrigines.get(x.origineCle)?.n ?? 0) + 1 });
+  const origines = [...comptesOrigines.entries()].sort((a, b) => b[1].n - a[1].n);
+  const parOrigine = parFiltre.filter((x) =>
+    origine === "TOUTES" ? true : origine === "PRIVILEGIEES" ? x.privilegie : origine === "SANS" ? !x.origineCle : x.origineCle === origine,
+  );
+  const prepares = useMemo(
+    () => lignes.map((x) => ({ item: x, prepare: preparer(texteCherchable([x.nom, x.origine].filter(Boolean).join(" "))), texte: texteCherchable([x.nom, x.origine].filter(Boolean).join(" ")) })),
+    [lignes],
+  );
+  const gardes = new Set(parOrigine);
+  const visibles = recherche.trim() ? filtrerSouple(recherche, prepares.filter((p) => gardes.has(p.item)), 500) : parOrigine;
+  const manque = Math.max(0, quota - ici);
+  const libres = visibles.filter((x) => !x.placeA).slice(0, manque);
+
+  async function placer(ids: string[], cible: number | null) {
     setErreur(null);
+    setOccupe(true);
     try {
-      await api.post("/enrolement/repartition/placer", { campagne, ids, departement: dep });
-      setCoches([]);
+      await api.post("/enrolement/repartition/placer", { campagne, ids, departement: cible });
       r.recharger();
       apres();
     } catch (e) {
       setErreur((e as Error).message);
+    } finally {
+      setOccupe(false);
+    }
+  }
+
+  const ton = quota && ici > quota ? "bg-rouge-100 text-rouge-600 ring-rouge-600/30" : quota && ici === quota ? "bg-emerald-50 text-emerald-800 ring-emerald-200" : "bg-marque-50 text-marque-900 ring-marque-200";
+  const nomDep = r.donnees?.departement || ouverte.departement;
+
+  return (
+    <Modale titre={ouverte.titre} ouverte fermer={fermer} ecran>
+      <div className="mb-3 flex flex-wrap items-center gap-3">
+        <span className={`rounded-full px-3 py-1 text-[13px] font-semibold ring-1 ${ton}`}>
+          <MapPin className="mr-1 inline size-4" aria-hidden />
+          {nf.format(ici)} placé(s){quota ? ` sur ${pluriel(quota, "place")}` : " (places pas encore fixées)"}
+        </span>
+        {quota > 0 && ici > quota && <span className="text-[12px] font-medium text-rouge-600">Plus que les places : retirez-en {ici - quota}.</span>}
+        {libres.length > 0 && (
+          <Bouton variante="principal" disabled={occupe} onClick={() => placer(libres.map((x) => x.id), dep)}>
+            Placer {libres.length > 1 ? `les ${libres.length} premiers` : "le premier"} de la liste
+            <Aide>Ceux qui ne sont placés nulle part, dans l’ordre de la liste affichée (filtres compris) : origines privilégiées et 1er choix d’abord, puis la promotion la plus ancienne. Chacun reste modifiable.</Aide>
+          </Bouton>
+        )}
+      </div>
+
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Segments
+          valeur={f}
+          changer={(v) => (setFiltre(v), setCombien(60))}
+          options={[
+            { valeur: "DEMANDE" as Filtre, libelle: `Ont demandé ${nomDep} (${nf.format(compte.DEMANDE)})` },
+            { valeur: "PREMIER" as Filtre, libelle: `En 1er choix (${nf.format(compte.PREMIER)})` },
+            { valeur: "ICI" as Filtre, libelle: `Placés ici (${nf.format(compte.ICI)})` },
+            { valeur: "TOUS" as Filtre, libelle: `Tous les candidats (${nf.format(compte.TOUS)})` },
+          ]}
+        />
+        <div className="relative min-w-[240px] flex-1">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" />
+          <Saisie value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder={r.donnees?.voitOrigine ? "Chercher un nom ou une origine" : "Chercher un nom"} className="!pl-9" />
+        </div>
+      </div>
+      {r.donnees?.voitOrigine && (
+        <div className="mb-3 flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
+          Origine :
+          <Segments
+            valeur={["TOUTES", "PRIVILEGIEES", "SANS"].includes(origine) ? origine : "UNE"}
+            changer={(v) => v !== "UNE" && setOrigine(v)}
+            options={[
+              { valeur: "TOUTES", libelle: "Toutes" },
+              { valeur: "PRIVILEGIEES", libelle: `★ Privilégiées (${nf.format(parFiltre.filter((x) => x.privilegie).length)})` },
+              { valeur: "SANS", libelle: `Sans origine (${nf.format(parFiltre.filter((x) => !x.origineCle).length)})` },
+            ]}
+          />
+          {origines.length > 0 && (
+            <select
+              value={["TOUTES", "PRIVILEGIEES", "SANS"].includes(origine) ? "" : origine}
+              onChange={(e) => setOrigine(e.target.value || "TOUTES")}
+              className={cx("h-9 rounded-xl bg-white px-3 text-[13px] ring-1 ring-zinc-200", !["TOUTES", "PRIVILEGIEES", "SANS"].includes(origine) && "font-semibold text-encre ring-nuit")}
+              aria-label="Une origine précise"
+            >
+              <option value="">Une origine précise…</option>
+              {origines.map(([cle, o]) => (
+                <option key={cle} value={cle}>
+                  {o.libelle} ({o.n})
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+      {erreur && <Alerte>{erreur}</Alerte>}
+
+      <div className="h-[58vh] overflow-auto rounded-2xl bg-zinc-50 p-3 ring-1 ring-zinc-200">
+        {!r.donnees ? (
+          <Chargement />
+        ) : !visibles.length ? (
+          <p className="px-3 py-10 text-center text-[13px] text-zinc-500">
+            {f === "DEMANDE" && !compte.DEMANDE ? "Personne n’a demandé ce département. Ouvrez « Tous les candidats »." : "Personne ne correspond à ces filtres."}
+          </p>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              {visibles.slice(0, combien).map((x) => (
+                <CarteCandidat key={x.id} x={x} dep={dep} occupe={occupe} placer={placer} />
+              ))}
+            </div>
+            {visibles.length > combien && (
+              <div className="mt-3 text-center">
+                <Bouton onClick={() => setCombien((n) => n + 60)}>Afficher {Math.min(60, visibles.length - combien)} de plus ({nf.format(visibles.length - combien)} restants)</Bouton>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12px] text-zinc-500">Ordre : placés ici, puis ceux qui ont demandé ce département (origines privilégiées d’abord, puis 1er, 2e, 3e choix), puis la promotion la plus ancienne.</span>
+        <Bouton onClick={fermer}>Fermer</Bouton>
+      </div>
+    </Modale>
+  );
+}
+
+function CarteCandidat({ x, dep, occupe, placer }: { x: Candidat; dep: number; occupe: boolean; placer: (ids: string[], cible: number | null) => void }) {
+  const ici = x.placeA === dep;
+  return (
+    <div className={cx("flex flex-col rounded-2xl bg-white p-3 ring-1", ici ? "ring-2 ring-emerald-400" : x.privilegie ? "ring-or-300" : "ring-zinc-200")}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="truncate text-[13px] font-semibold text-encre" title={x.nom}>
+            {x.nom}
+          </div>
+          <div className="truncate text-[11.5px] text-zinc-500">{[x.diplome, x.specialite, x.promotion && `promotion ${x.promotion}`].filter(Boolean).join(" · ")}</div>
+        </div>
+        {x.privilegie && <Star className="size-4 shrink-0 fill-or-400 text-or-400" aria-label="Origine privilégiée" />}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1">
+        {x.rang ? <Badge ton={x.rang === 1 ? "vert" : "bleu"}>{x.rang === 1 ? "1er choix" : `${x.rang}e choix`}</Badge> : <Badge>pas demandé</Badge>}
+        {x.origine && (
+          <Badge ton={x.privilegie ? "jaune" : "gris"} titre="Origine : qui a transmis le dossier">
+            {x.origine}
+          </Badge>
+        )}
+      </div>
+      <div className="mt-1.5 truncate text-[11.5px] text-zinc-500" title={x.souhaits.map((s, i) => `${i + 1}. ${s}`).join("  ")}>
+        {x.souhaits.length ? `Choix : ${x.souhaits.map((s, i) => `${i + 1}. ${s}`).join(" · ")}` : "Aucun département demandé"}
+      </div>
+      <div className="mt-auto flex items-center justify-between gap-2 pt-2.5">
+        <span className={cx("text-[11.5px] font-medium", ici ? "text-emerald-700" : x.placeA ? "text-or-700" : "text-zinc-400")}>
+          {ici ? "Placé ici" : x.placeA ? `Placé à ${x.placeANom}` : "Pas encore placé"}
+        </span>
+        {ici ? (
+          <Bouton variante="discret" disabled={occupe} onClick={() => placer([x.id], null)}>
+            <X className="size-3.5" aria-hidden /> Retirer
+          </Bouton>
+        ) : x.placeA ? (
+          <Bouton disabled={occupe} onClick={() => placer([x.id], dep)}>
+            Déplacer ici <ArrowRight className="size-3.5" aria-hidden />
+          </Bouton>
+        ) : (
+          <Bouton variante="principal" disabled={occupe} onClick={() => placer([x.id], dep)}>
+            Placer ici
+          </Bouton>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------ Origines privilégiées ------------------------------ */
+
+interface OriginesRepartition {
+  privilegiees: string[];
+  origines: { cle: string; libelle: string; candidats: number; places: number; cycles: Record<string, number> }[];
+  sansOrigine: number;
+  candidats: number;
+}
+
+/** Cocher les origines à privilégier : leurs candidats passent en tête et sont proposés en premier. */
+function FenetreOrigines({ campagne, fermer, apres }: { campagne: number; fermer: () => void; apres: (n: number) => void }) {
+  const o = useApi<OriginesRepartition>(`/enrolement/repartition/origines${qs({ campagne })}`);
+  const [choix, setChoix] = useState<string[] | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [occupe, setOccupe] = useState(false);
+  const actuel = choix ?? o.donnees?.privilegiees ?? [];
+  const parCle = new Map((o.donnees?.origines ?? []).map((g) => [g.cle, g]));
+  const elements = useMemo(
+    () =>
+      (o.donnees?.origines ?? []).map((g) => ({
+        cle: g.cle,
+        titre: g.libelle,
+        detail: Object.entries(g.cycles)
+          .sort((a, b) => b[1] - a[1])
+          .map(([c, n]) => `${c} ${n}`)
+          .join(" · "),
+        mots: g.cle,
+        fin: `${pluriel(g.candidats, "à répartir", "à répartir")}${g.places ? ` · ${nf.format(g.places)} placé(s)` : ""}`,
+      })),
+    [o.donnees],
+  );
+  const basculer = (cle: string) => setChoix(actuel.includes(cle) ? actuel.filter((c) => c !== cle) : [...actuel, cle]);
+
+  async function enregistrer() {
+    setErreur(null);
+    setOccupe(true);
+    try {
+      await api.put("/enrolement/repartition/origines", { campagne, origines: actuel });
+      apres(actuel.length);
+      fermer();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setOccupe(false);
     }
   }
 
   return (
-    <Modale titre={`${ouverte.departement}${critere && ouverte.valeur !== "Tous" ? ` · ${ouverte.valeur}` : ""}`} ouverte fermer={fermer} ecran>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <span className={`rounded-full px-3 py-1 text-[13px] font-semibold ring-1 ${quota && ici > quota ? "bg-rouge-100 text-rouge-600 ring-rouge-600/30" : quota && ici === quota ? "bg-emerald-50 text-emerald-800 ring-emerald-200" : "bg-marque-50 text-marque-900 ring-marque-200"}`}>
-          <MapPin className="mr-1 inline size-4" aria-hidden />
-          {nf.format(ici)} placé(s){quota ? ` sur ${nf.format(quota)} place(s)` : " (places pas encore fixées)"}
-        </span>
-        {quota > 0 && ici > quota && <span className="text-[12px] font-medium text-rouge-600">Plus que les places : retirez-en {ici - quota}.</span>}
-        <Saisie value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Chercher un nom" className="max-w-xs" />
-        <label className="flex items-center gap-2 text-[12.5px] text-zinc-600">
-          <input type="checkbox" className="size-4 accent-marque-600" checked={tous} onChange={(e) => setTous(e.target.checked)} />
-          Voir aussi ceux qui n’ont pas demandé ce département
-        </label>
-      </div>
+    <Modale titre="Origines privilégiées" ouverte fermer={fermer} large>
+      <p className="mb-3 text-[13px] leading-relaxed text-zinc-600">
+        L’origine, c’est l’institution qui a transmis le dossier. Les candidats des origines cochées passent en tête dans chaque case (★) et « Proposer selon les choix » les place en premier.
+        Rien d’autre ne change.
+      </p>
+      {!o.donnees ? (
+        <Chargement />
+      ) : (
+        <>
+          <div className="mb-3 flex min-h-8 flex-wrap items-center gap-1.5">
+            {actuel.length ? (
+              actuel.map((cle) => (
+                <button key={cle} type="button" onClick={() => basculer(cle)} className="inline-flex items-center gap-1 rounded-full bg-or-100 px-2.5 py-1 text-[12px] font-medium text-or-700 hover:bg-or-200" title="Retirer">
+                  <Star className="size-3 fill-current" aria-hidden /> {parCle.get(cle)?.libelle ?? cle} <X className="size-3" aria-hidden />
+                </button>
+              ))
+            ) : (
+              <span className="text-[12px] text-zinc-500">Aucune origine privilégiée pour l’instant : cochez-en dans la liste.</span>
+            )}
+          </div>
+          <ListeCherchable elements={elements} valeurs={actuel} choisir={basculer} placeholder="Chercher une origine (CDEP, DRSC, une DDEPPSA…)" autoFocus />
+          <p className="mt-2 text-[12px] text-zinc-500">
+            {pluriel(o.donnees.origines.length, "origine")} chez les {nf.format(o.donnees.candidats)} candidats à répartir ; {nf.format(o.donnees.sansOrigine)} n’ont pas d’origine écrite. Deux
+            écritures pour la même origine (ex. « AJOUT CDEP » et « CDEP ») ? Regroupez-les dans{" "}
+            <Link href="/enrolement/base" className="font-medium text-marque-700 hover:underline">
+              Base des enrôlés › Origines
+            </Link>
+            .
+          </p>
+        </>
+      )}
       {erreur && <Alerte>{erreur}</Alerte>}
-      <div className="h-[56vh] overflow-auto rounded-xl ring-1 ring-zinc-200">
-        {!r.donnees ? (
-          <Chargement />
-        ) : (
-          <table className="w-full text-[12.5px]">
-            <thead className="sticky top-0 z-10 bg-zinc-50 text-left text-[12px] text-zinc-500">
-              <tr>
-                <th className="w-8 px-3 py-2">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-marque-600"
-                    checked={!!lignes.length && lignes.every((x) => coches.includes(x.id))}
-                    onChange={(e) => setCoches(e.target.checked ? lignes.map((x) => x.id) : [])}
-                    aria-label="Tout cocher"
-                  />
-                </th>
-                <th className="px-3 py-2 font-medium">Candidat</th>
-                <th className="px-3 py-2 font-medium">Diplôme · spécialité · promotion</th>
-                <th className="px-3 py-2 font-medium">Ses choix</th>
-                <th className="px-3 py-2 text-right font-medium">Brouillon</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lignes.map((x) => {
-                const icic = x.placeA === ouverte.departementId;
-                return (
-                  <tr key={x.id} className={`border-t border-zinc-100 ${icic ? "bg-emerald-50/60" : ""}`}>
-                    <td className="px-3 py-2">
-                      <input type="checkbox" className="size-4 accent-marque-600" checked={coches.includes(x.id)} onChange={() => setCoches((c) => (c.includes(x.id) ? c.filter((y) => y !== x.id) : [...c, x.id]))} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <div className="font-medium text-zinc-900">{x.nom}</div>
-                      {x.rang ? <Badge ton={x.rang === 1 ? "vert" : "bleu"}>{x.rang === 1 ? "1er choix" : `${x.rang}e choix`}</Badge> : <Badge ton="gris">pas demandé</Badge>}
-                    </td>
-                    <td className="px-3 py-2 text-zinc-600">{[x.diplome, x.specialite, x.promotion && `promotion ${x.promotion}`].filter(Boolean).join(" · ")}</td>
-                    <td className="px-3 py-2 text-[12px] text-zinc-600">{x.souhaits.map((s, i) => `${i + 1}. ${s}`).join("  ") || "—"}</td>
-                    <td className="px-3 py-2 text-right">
-                      {icic ? (
-                        <Bouton variante="discret" onClick={() => placer([x.id], null)}>Retirer</Bouton>
-                      ) : x.placeA ? (
-                        <span className="inline-flex items-center gap-2">
-                          <span className="text-[11.5px] text-zinc-500">placé à {x.placeANom}</span>
-                          <Bouton onClick={() => placer([x.id], ouverte.departementId)}>Déplacer ici</Bouton>
-                        </span>
-                      ) : (
-                        <Bouton variante="principal" onClick={() => placer([x.id], ouverte.departementId)}>Placer ici</Bouton>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-              {!lignes.length && (
-                <tr>
-                  <td colSpan={5} className="px-3 py-8 text-center text-zinc-500">
-                    {tous ? "Personne." : "Personne n’a demandé ce département. Cochez « Voir aussi ceux qui n’ont pas demandé ce département »."}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        )}
-      </div>
-      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] text-zinc-500">Ceux qui ont demandé ce département en 1er choix sont en haut, puis la promotion la plus ancienne.</span>
-        <div className="flex gap-2">
-          <Bouton disabled={!coches.length} onClick={() => placer(coches, null)}>Retirer les cochés</Bouton>
-          <Bouton variante="principal" disabled={!coches.length} onClick={() => placer(coches, ouverte.departementId)}>
-            Placer les {coches.length || ""} cochés ici
-          </Bouton>
-          <Bouton onClick={fermer}>Fermer</Bouton>
-        </div>
+      <div className="mt-5 flex justify-end gap-2">
+        <Bouton onClick={fermer}>Annuler</Bouton>
+        <Bouton variante="principal" disabled={occupe || !o.donnees || choix === null} onClick={enregistrer}>
+          Enregistrer
+        </Bouton>
       </div>
     </Modale>
   );

@@ -66,6 +66,7 @@ export function filtrerSouple<T>(q: string, prepares: { item: T; prepare: Return
 export function ListeCherchable({
   elements,
   valeur,
+  valeurs,
   choisir,
   placeholder = "Chercher…",
   hauteur = "max-h-72",
@@ -74,6 +75,8 @@ export function ListeCherchable({
 }: {
   elements: ElementCherchable[];
   valeur?: string | null;
+  /** Plusieurs choix à la fois (cases à cocher) : choisir() coche ou décoche. */
+  valeurs?: string[];
   choisir: (cle: string) => void;
   placeholder?: string;
   hauteur?: string;
@@ -109,7 +112,7 @@ export function ListeCherchable({
   }, [actif, cherche, choisissables]);
 
   const ligne = (e: ElementCherchable) => {
-    const choisi = e.cle === valeur;
+    const choisi = valeurs ? valeurs.includes(e.cle) : e.cle === valeur;
     const surligne = !!cherche && choisissables[actif]?.cle === e.cle;
     return (
       <button
@@ -124,7 +127,7 @@ export function ListeCherchable({
           choisi ? "bg-marque-50" : surligne ? "bg-zinc-100" : "hover:bg-zinc-50",
         )}
       >
-        <span className={cx("flex size-4 shrink-0 items-center justify-center rounded-full", choisi ? "bg-marque-600 text-white" : "ring-1 ring-zinc-300")}>
+        <span className={cx("flex size-4 shrink-0 items-center justify-center", valeurs ? "rounded" : "rounded-full", choisi ? "bg-marque-600 text-white" : "ring-1 ring-zinc-300")}>
           {choisi && <Check className="size-3" strokeWidth={3} />}
         </span>
         <span className="min-w-0 flex-1">

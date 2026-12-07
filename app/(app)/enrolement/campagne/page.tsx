@@ -1,8 +1,9 @@
 "use client";
 
-import { PencilLine, Plus, Trash2, UserPlus } from "lucide-react";
+import { ArrowLeft, ArrowRight, PencilLine, Plus, Trash2, UserPlus } from "lucide-react";
 import { useState } from "react";
 import { type Campagne, SelecteurCampagne, useCampagne } from "@/components/enrolement/commun";
+import { type Fiche, FicheRepartitionTableau, type LigneFiche, TitreFiche } from "@/components/enrolement/fiche-repartition";
 import { useSession } from "@/components/session";
 import { Aide, Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, EnTete, Jauge, Modale, Saisie, Tableau, Vide } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
@@ -64,6 +65,12 @@ export default function CampagneEnrolement() {
   const bourse = (c: string) => config.donnees?.boursesParCycle[c] ?? 0;
   const budget = useApi<Budget>(campagne ? `/enrolement/campagnes/${campagne.id}/compteurs` : null);
   const [edition, setEdition] = useState<Edition | null>(null);
+  // Collège et lycée : places par matière et par département (DG, 07/12/2026), les mêmes que dans la répartition
+  const [voirFiche, setVoirFiche] = useState(false);
+  const fiche = useApi<Fiche>(edition?.id ? `/enrolement/campagnes/${edition.id}/fiche-repartition` : null);
+  // Places de la fiche pour un cycle de la campagne (le DEMA compte au collège)
+  const placesFiche = (c: string) =>
+    (fiche.donnees?.groupes ?? []).flatMap((g) => g.lignes).filter((l) => l.valeur === c || l.valeur.startsWith(`${c} · `)).reduce((s, l) => s + l.effectif, 0);
   const [membre, setMembre] = useState<{ id: string | null; nom: string; fonction: string; places: string } | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
@@ -92,6 +99,22 @@ export default function CampagneEnrolement() {
     } catch (e) {
       setErreur((e as Error).message);
     }
+  }
+
+  async function fixerFiche(departementId: number, l: LigneFiche, places: number) {
+    if (!edition?.id) return;
+    try {
+      await api.put(`/enrolement/campagnes/${edition.id}/fiche-repartition`, { departement: departementId, valeur: l.valeur, places });
+      fiche.recharger();
+    } catch (e) {
+      setErreur((e as Error).message);
+    }
+  }
+
+  function fermerEdition() {
+    setEdition(null);
+    setVoirFiche(false);
+    setErreur(null);
   }
 
   async function enregistrerMembre() {
@@ -316,8 +339,32 @@ export default function CampagneEnrolement() {
         </Carte>
       )}
 
-      <Modale titre={edition?.id ? `Campagne ${edition.annee}` : "Ouvrir une campagne d’enrôlement"} ouverte={!!edition} fermer={() => setEdition(null)}>
-        {edition && (
+      <Modale titre={edition?.id ? `Campagne ${edition.annee}` : "Ouvrir une campagne d’enrôlement"} ouverte={!!edition} fermer={fermerEdition} ecran={voirFiche}>
+        {edition?.id && voirFiche ? (
+          <div>
+            <button type="button" onClick={() => setVoirFiche(false)} className="mb-3 inline-flex items-center gap-1 text-[13px] font-medium text-marque-700 hover:underline">
+              <ArrowLeft className="size-4" aria-hidden /> Retour à la campagne
+            </button>
+            <p className="mb-3 text-[12px] leading-relaxed text-zinc-500">
+              Places par spécialité et par département, par exemple 9 places en français au collège de Brazzaville. Chaque nombre est enregistré dès que vous quittez la case. Ce sont les mêmes places
+              que dans Répartition par département, où l’on choisit ensuite qui les prend.
+            </p>
+            {erreur && <Alerte>{erreur}</Alerte>}
+            {fiche.donnees ? (
+              <>
+                <TitreFiche fiche={fiche.donnees} />
+                <FicheRepartitionTableau fiche={fiche.donnees} mode="places" fixer={fixerFiche} />
+              </>
+            ) : (
+              <Chargement />
+            )}
+            <div className="mt-5 flex justify-end">
+              <Bouton variante="principal" onClick={() => setVoirFiche(false)}>
+                Retour à la campagne
+              </Bouton>
+            </div>
+          </div>
+        ) : edition && (
           <div className="grid gap-3 md:grid-cols-2">
             <Champ libelle="Année de la campagne *">
               <Saisie inputMode="numeric" value={edition.annee} onChange={(e) => setEdition({ ...edition, annee: e.target.value.replace(/\D/g, "").slice(0, 4) })} disabled={!!edition.id} />
@@ -350,7 +397,19 @@ export default function CampagneEnrolement() {
                   <tbody>
                     {CYCLES.map((c) => (
                       <tr key={c}>
-                        <td className="font-medium">{c}</td>
+                        <td className="font-medium">
+                          {c}
+                          {placesFiche(c) > 0 && nombre(edition.places[c]) !== placesFiche(c) && (
+                            <button
+                              type="button"
+                              onClick={() => setEdition({ ...edition, places: { ...edition.places, [c]: String(placesFiche(c)) } })}
+                              className="mt-0.5 block text-left text-[11px] font-normal text-or-700 hover:underline"
+                              title="Mettre dans « Places » le total de ce cycle dans la fiche de répartition"
+                            >
+                              Fiche : {placesFiche(c)} places · reprendre
+                            </button>
+                          )}
+                        </td>
                         <td>
                           <Saisie inputMode="numeric" className="w-24" value={edition.places[c]} onChange={(e) => setEdition({ ...edition, places: { ...edition.places, [c]: e.target.value.replace(/\D/g, "") } })} placeholder="0" />
                         </td>
@@ -372,6 +431,22 @@ export default function CampagneEnrolement() {
                   </p>
                 );
               })()}
+              {edition.id && (
+                <button
+                  type="button"
+                  onClick={() => setVoirFiche(true)}
+                  className="mt-3 flex w-full items-center justify-between gap-3 rounded-2xl bg-marque-50 px-4 py-3 text-left ring-1 ring-marque-200 hover:bg-marque-100"
+                >
+                  <span>
+                    <span className="block text-[13px] font-semibold text-marque-900">Fiche de répartition par département</span>
+                    <span className="block text-[12px] text-marque-800">
+                      Les places de chaque spécialité dans chaque département (au collège et au lycée, matière par matière)
+                      {fiche.donnees?.general.effectif ? ` : ${fiche.donnees.general.effectif} places fixées` : ""}.
+                    </span>
+                  </span>
+                  <ArrowRight className="size-4 shrink-0 text-marque-700" aria-hidden />
+                </button>
+              )}
             </div>
             <Champ libelle="Ou seulement le nombre total de volontaires" aide="Utilisé si vous ne donnez pas les places cycle par cycle. 0 : pas encore connu." className="md:col-span-2">
               <Saisie inputMode="numeric" value={edition.quota} onChange={(e) => setEdition({ ...edition, quota: e.target.value.replace(/\D/g, "") })} placeholder="Ex. 500" />
@@ -389,12 +464,14 @@ export default function CampagneEnrolement() {
             )}
           </div>
         )}
-        <div className="mt-6 flex justify-end gap-2">
-          <Bouton onClick={() => setEdition(null)}>Annuler</Bouton>
-          <Bouton variante="principal" disabled={!edition?.annee} onClick={enregistrerCampagne}>
-            Enregistrer
-          </Bouton>
-        </div>
+        {!voirFiche && (
+          <div className="mt-6 flex justify-end gap-2">
+            <Bouton onClick={fermerEdition}>Annuler</Bouton>
+            <Bouton variante="principal" disabled={!edition?.annee} onClick={enregistrerCampagne}>
+              Enregistrer
+            </Bouton>
+          </div>
+        )}
       </Modale>
 
       <Modale titre={membre?.id ? "Modifier le membre" : "Ajouter un membre de la commission"} ouverte={!!membre} fermer={() => setMembre(null)}>
