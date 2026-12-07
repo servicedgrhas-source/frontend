@@ -46,23 +46,25 @@ export default function AccueilPortail() {
   return (
     <>
       {/* ——— La DGRHAS d'abord : qui elle est, ce qu'elle fait ——— */}
-      <section className="relative overflow-hidden border-b border-zinc-200 bg-linear-to-b from-marque-50/70 to-white">
-        <Image src="/armoiries.png" alt="" width={520} height={520} aria-hidden className="pointer-events-none absolute -right-24 -bottom-24 hidden w-[460px] opacity-[0.05] lg:block" />
+      <section className="relative overflow-hidden border-b border-zinc-200 bg-nuit">
+        {/* Le siège de la DGRHAS en fond (photo nettoyée et agrandie le 07/12/2026), assombri pour lire le texte */}
+        <Image src="/portail/siege-dgrhas.webp" alt="" fill priority sizes="100vw" aria-hidden className="pointer-events-none object-cover object-[center_35%]" />
+        <div aria-hidden className="pointer-events-none absolute inset-0 bg-linear-to-r from-nuit/85 via-nuit/60 to-nuit/25" />
         <div className="relative mx-auto grid max-w-6xl gap-10 px-4 py-10 sm:px-6 sm:py-16 lg:grid-cols-[1.45fr_1fr] lg:items-center lg:gap-14">
           <div>
-            <p className="text-[13px] font-semibold tracking-wider text-marque-700 uppercase">
+            <p className="text-[13px] font-semibold tracking-wider text-marque-200 uppercase">
               {CONTENU.republique} · {CONTENU.sigleMinistere}
             </p>
-            <h1 className="mt-3 text-[30px] leading-[1.12] font-bold tracking-tight text-encre sm:text-[44px]">{CONTENU.direction}</h1>
-            <figure className="mt-6 max-w-2xl border-l-4 border-marque-500 pl-4 sm:pl-5">
-              <blockquote className="text-justify text-[16px] leading-relaxed text-zinc-700 sm:text-[18px]">{`«\u202f${CONTENU.role.texte}\u202f»`}</blockquote>
-              <figcaption className="mt-2 text-[12px] text-zinc-500">{CONTENU.role.source}</figcaption>
+            <h1 className="mt-3 text-[30px] leading-[1.12] font-bold tracking-tight text-white sm:text-[44px]">{CONTENU.direction}</h1>
+            <figure className="mt-6 max-w-2xl border-l-4 border-marque-400 pl-4 sm:pl-5">
+              <blockquote className="text-justify text-[16px] leading-relaxed text-zinc-100 sm:text-[18px]">{`«\u202f${CONTENU.role.texte}\u202f»`}</blockquote>
+              <figcaption className="mt-2 text-[12px] text-zinc-300">{CONTENU.role.source}</figcaption>
             </figure>
             <div className="mt-7 flex flex-wrap gap-3">
               <Link href="/portail/direction" className="inline-flex items-center gap-2 rounded-full bg-marque-600 px-5 py-3 text-[15px] font-semibold text-white hover:bg-marque-700">
                 Découvrir la Direction <ArrowRight className="size-4" />
               </Link>
-              <a href="#missions" className="inline-flex items-center gap-2 rounded-full border border-zinc-300 bg-white px-5 py-3 text-[15px] font-semibold hover:border-marque-500 hover:text-marque-700">
+              <a href="#missions" className="inline-flex items-center gap-2 rounded-full border border-white/40 bg-white/10 px-5 py-3 text-[15px] font-semibold text-white backdrop-blur-sm hover:border-white hover:bg-white/20">
                 Ses missions
               </a>
             </div>
