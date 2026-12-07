@@ -2,7 +2,7 @@
 
 import { ArrowRight, CheckCircle2, Download, Loader2, MapPin, Search, Sparkles, Star, Trash2, Users, X } from "lucide-react";
 import Link from "next/link";
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useMemo, useRef, useState } from "react";
 import { SelecteurCampagne, useCampagne } from "@/components/enrolement/commun";
 import { type Fiche, FicheRepartitionTableau, TitreFiche, libelleLigne } from "@/components/enrolement/fiche-repartition";
 import { ListeCherchable, filtrerSouple, texteCherchable } from "@/components/liste-cherchable";
@@ -91,7 +91,9 @@ function Repartition() {
   const { liste, campagne, choisir } = useCampagne();
   const [critere, setCritere] = useState<string | null>(null);
   const g = useApi<Grille>(campagne ? `/enrolement/repartition${qs({ campagne: campagne.id, critere: critere ?? "" })}` : null);
-  const [mode, setMode] = useState<"places" | "noms">("places");
+  // Places déjà fixées : la page s’ouvre sur « 2. Choisir les noms », là où l’on place les gens
+  const [mode, setMode] = useState<"places" | "noms" | null>(null);
+  const ficheRef = useRef<HTMLDivElement>(null);
   const [ouverte, setOuverte] = useState<Ouverte | null>(null);
   const [voirOrigines, setVoirOrigines] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -102,6 +104,11 @@ function Repartition() {
   const d = g.donnees;
   const dg = profil.role === "DG";
   const quotaTotal = d?.parColonne.reduce((t, c) => t + c.quota, 0) ?? 0;
+  const modeVu = mode ?? (quotaTotal > 0 ? "noms" : "places");
+  const allerPlacer = () => {
+    setMode("noms");
+    ficheRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   // Changement de critère en cours : l'ancienne grille reste visible, grisée, avec un bandeau
   const calcul = !!d && (g.chargement || (critere !== null && critere !== d.critere));
 
@@ -182,6 +189,12 @@ function Repartition() {
               fait={d.places > 0}
               texte={`${nf.format(d.places)} placé(s) sur ${nf.format(d.candidats)} retenus${d.dejaUnDepartement ? `, dont ${nf.format(d.dejaUnDepartement)} à leur département déjà retenu` : ""} · ${nf.format(d.nonPlaces)} pas encore placé(s)${d.dansUneNote ? ` · ${nf.format(d.dansUneNote)} déjà dans une note (${d.dansUneNote > 1 ? "comptés à leur département" : "compté à son département"})` : ""}.`}
             >
+              {d.fiche && (
+                <Bouton variante="principal" onClick={allerPlacer}>
+                  <Users className="size-4" aria-hidden /> Placer des personnes
+                  <Aide>Ouvre « 2. Choisir les noms » : cliquez la case du département et de la matière, puis « Placer ici » sur une carte, ou cochez-en plusieurs.</Aide>
+                </Bouton>
+              )}
               <Bouton disabled={!quotaTotal || occupe} onClick={() => action("/enrolement/repartition/proposer", (r) => `${pluriel(r.ajoutes ?? 0, "candidat proposé", "candidats proposés")} dans le brouillon${r.dontPrivilegies ? `, dont ${nf.format(r.dontPrivilegies)} des origines privilégiées` : ""}. Vérifiez et changez ce qu’il faut.`)}>
                 <Sparkles className="size-4" aria-hidden /> Proposer selon les choix
                 <Aide>Une aide, pas une décision : chaque case encore incomplète reçoit d’abord les candidats des origines privilégiées qui ont demandé ce département (1er, puis 2e, puis 3e choix), puis les autres dans le même ordre, la promotion la plus ancienne d’abord. Tout reste modifiable.</Aide>
@@ -254,10 +267,10 @@ function Repartition() {
             {!d.candidats ? (
               <Alerte ton="jaune">Aucun retenu à répartir dans cette campagne (les retenus déjà dans une note ne sont plus ici).</Alerte>
             ) : d.fiche ? (
-              <div className={cx("transition-opacity", calcul && "pointer-events-none opacity-40")}>
+              <div ref={ficheRef} className={cx("scroll-mt-4 transition-opacity", calcul && "pointer-events-none opacity-40")}>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <Segments
-                    valeur={mode}
+                    valeur={modeVu}
                     changer={setMode}
                     options={[
                       { valeur: "places" as const, libelle: "1. Fixer les places" },
@@ -265,8 +278,14 @@ function Repartition() {
                     ]}
                   />
                   <span className="text-[12px] text-zinc-500">
-                    {mode === "places" ? (
-                      "Tapez le nombre de places, puis Entrée ou cliquez ailleurs : c’est enregistré."
+                    {modeVu === "places" ? (
+                      <>
+                        Tapez le nombre de places, puis Entrée : c’est enregistré. Pour placer des personnes :{" "}
+                        <button type="button" onClick={() => setMode("noms")} className="font-medium text-marque-700 hover:underline">
+                          2. Choisir les noms
+                        </button>
+                        .
+                      </>
                     ) : (
                       <span className="inline-flex flex-wrap items-center gap-1.5">
                         Placés / places :<span className="rounded bg-or-100 px-1.5 text-or-800">en cours</span>
@@ -279,7 +298,7 @@ function Repartition() {
                 <TitreFiche fiche={d.fiche} />
                 <FicheRepartitionTableau
                   fiche={d.fiche}
-                  mode={mode}
+                  mode={modeVu}
                   fixer={(dep, l, n) => fixer(dep, l.valeur, n)}
                   oublierPrevu={(cycle) => oublierPrevu(cycle)}
                   ouvrir={(dep, l) => setOuverte({ departementId: dep.id, departement: dep.nom, valeur: l.valeur, titre: `${dep.nom} · ${libelleLigne(l)}` })}
@@ -485,6 +504,7 @@ function FenetreCase({ campagne, ouverte, fermer, apres }: { campagne: number; o
   const [origine, setOrigine] = useState("TOUTES");
   const [recherche, setRecherche] = useState("");
   const [combien, setCombien] = useState(60);
+  const [coches, setCoches] = useState<string[]>([]);
   const [erreur, setErreur] = useState<string | null>(null);
   const [occupe, setOccupe] = useState(false);
   const lignes = useMemo(() => r.donnees?.lignes ?? [], [r.donnees]);
@@ -514,12 +534,17 @@ function FenetreCase({ campagne, ouverte, fermer, apres }: { campagne: number; o
   const visibles = recherche.trim() ? filtrerSouple(recherche, prepares.filter((p) => gardes.has(p.item)), 500) : parOrigine;
   const manque = Math.max(0, quota - ici);
   const libres = visibles.filter((x) => !x.placeA).slice(0, manque);
+  // Cases à cocher : sur les cartes affichées (sauf ceux déjà dans une note)
+  const cochables = visibles.slice(0, combien).filter((x) => !x.dansNote);
+  const toutCoche = cochables.length > 0 && cochables.every((x) => coches.includes(x.id));
+  const cocher = (id: string) => setCoches((c) => (c.includes(id) ? c.filter((y) => y !== id) : [...c, id]));
 
   async function placer(ids: string[], cible: number | null) {
     setErreur(null);
     setOccupe(true);
     try {
       await api.post("/enrolement/repartition/placer", { campagne, ids, departement: cible });
+      setCoches([]);
       r.recharger();
       apres();
     } catch (e) {
@@ -606,7 +631,7 @@ function FenetreCase({ campagne, ouverte, fermer, apres }: { campagne: number; o
           <>
             <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               {visibles.slice(0, combien).map((x) => (
-                <CarteCandidat key={x.id} x={x} dep={dep} occupe={occupe} placer={placer} />
+                <CarteCandidat key={x.id} x={x} dep={dep} occupe={occupe} placer={placer} coche={coches.includes(x.id)} cocher={() => cocher(x.id)} />
               ))}
             </div>
             {visibles.length > combien && (
@@ -618,9 +643,28 @@ function FenetreCase({ campagne, ouverte, fermer, apres }: { campagne: number; o
         )}
       </div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[12px] text-zinc-500">Ordre : placés ici, puis ceux qui ont demandé ce département (origines privilégiées d’abord, puis 1er, 2e, 3e choix), puis la promotion la plus ancienne.</span>
-        <Bouton onClick={fermer}>Fermer</Bouton>
+        <label className="inline-flex items-center gap-2 text-[12.5px] text-zinc-600">
+          <input
+            type="checkbox"
+            className="size-4 accent-marque-600"
+            checked={toutCoche}
+            disabled={!cochables.length}
+            onChange={() => setCoches(toutCoche ? [] : cochables.map((x) => x.id))}
+          />
+          Tout cocher ({nf.format(cochables.length)} affichés)
+          {coches.length > 0 && <span className="font-medium text-encre">· {nf.format(coches.length)} coché(s)</span>}
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Bouton disabled={!coches.length || occupe} onClick={() => placer(coches, null)}>
+            Retirer les cochés
+          </Bouton>
+          <Bouton variante="principal" disabled={!coches.length || occupe} onClick={() => placer(coches, dep)}>
+            Placer les {coches.length || ""} cochés ici
+          </Bouton>
+          <Bouton onClick={fermer}>Fermer</Bouton>
+        </div>
       </div>
+      <p className="mt-1.5 text-[11.5px] text-zinc-500">Ordre : placés ici, puis ceux qui ont demandé ce département (origines privilégiées d’abord, puis 1er, 2e, 3e choix), puis la promotion la plus ancienne.</p>
     </Modale>
   );
 }
@@ -633,12 +677,27 @@ function situationCandidat(x: Candidat, ici: boolean) {
   return x.retenuA ? `Retiré de ${x.retenuANom}, à valider` : "Pas encore placé";
 }
 
-function CarteCandidat({ x, dep, occupe, placer }: { x: Candidat; dep: number; occupe: boolean; placer: (ids: string[], cible: number | null) => void }) {
+function CarteCandidat({
+  x,
+  dep,
+  occupe,
+  placer,
+  coche,
+  cocher,
+}: {
+  x: Candidat;
+  dep: number;
+  occupe: boolean;
+  placer: (ids: string[], cible: number | null) => void;
+  coche: boolean;
+  cocher: () => void;
+}) {
   const ici = x.placeA === dep;
   return (
-    <div className={cx("flex flex-col rounded-2xl bg-white p-3 ring-1", ici ? "ring-2 ring-emerald-400" : x.privilegie ? "ring-or-300" : "ring-zinc-200")}>
+    <div className={cx("flex flex-col rounded-2xl bg-white p-3 ring-1", coche ? "ring-2 ring-marque-500" : ici ? "ring-2 ring-emerald-400" : x.privilegie ? "ring-or-300" : "ring-zinc-200")}>
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
+        {!x.dansNote && <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-marque-600" checked={coche} onChange={cocher} aria-label={`Cocher ${x.nom}`} />}
+        <div className="min-w-0 flex-1">
           <div className="truncate text-[13px] font-semibold text-encre" title={x.nom}>
             {x.nom}
           </div>
