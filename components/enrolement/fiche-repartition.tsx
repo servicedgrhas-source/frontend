@@ -147,7 +147,12 @@ export function FicheRepartitionTableau({
   const cycleDe: Record<string, string> = { COLLEGE: "Collège", LYCEE: "Lycée" };
   const rappels = fiche.groupes
     .filter((g) => g.prevuParDepartement?.some((n, i) => n !== g.somme.parDepartement[i]))
-    .map((g) => ({ cycle: cycleDe[g.code], total: g.prevuParDepartement!.reduce((t, n) => t + n, 0) }));
+    .map((g) => {
+      const prevu = g.prevuParDepartement!;
+      // Un exemple pris dans la fiche : le premier département où les deux nombres diffèrent
+      const i = prevu.findIndex((n, j) => n !== g.somme.parDepartement[j]);
+      return { cycle: cycleDe[g.code], total: prevu.reduce((t, n) => t + n, 0), ex: { dep: deps[i].court, matieres: g.somme.parDepartement[i], avant: prevu[i] } };
+    });
   const ligneTotal = (texte: string, s: SommeFiche, general = false, prevu?: number[] | null) => (
     <tr className={cx("font-semibold text-zinc-900", general ? "bg-zinc-300" : "bg-zinc-200")}>
       <td colSpan={2} className={cx(td, "sticky left-0 z-10 border-zinc-300 text-[11px] whitespace-normal uppercase", general ? "bg-zinc-300" : "bg-zinc-200")}>
@@ -177,8 +182,9 @@ export function FicheRepartitionTableau({
         rappels.map((x) => (
           <div key={x.cycle} className="mb-2 flex flex-wrap items-center gap-2 rounded-xl bg-or-100 px-3 py-2 text-[12.5px] text-or-800">
             <span>
-              Avant la fiche par matière, {nf.format(x.total)} places avaient été tapées pour tout le {x.cycle.toLowerCase()}. Sur « Total {x.cycle.toLowerCase()} », le petit
-              nombre orange les rappelle (ex. 7/9 : 7 places par matière, 9 tapées avant) tant que les deux diffèrent.
+              {x.cycle} : {nf.format(x.total)} places avaient été tapées pour tout le {x.cycle.toLowerCase()}, sans matière ; elles ne comptent plus. Sur « Total{" "}
+              {x.cycle.toLowerCase()} », le nombre orange les rappelle : à {x.ex.dep}, {x.ex.matieres}/{x.ex.avant} veut dire {x.ex.matieres} place(s) tapée(s) par matière pour {x.ex.avant}{" "}
+              tapée(s) avant. Tapez les matières, puis cliquez « Ne plus les rappeler ».
             </span>
             {oublierPrevu && (
               <button type="button" onClick={() => oublierPrevu(x.cycle)} className="font-semibold underline underline-offset-2 hover:text-or-900">

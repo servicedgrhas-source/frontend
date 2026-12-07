@@ -50,6 +50,7 @@ interface Grille {
   changements: number;
   /** Retenus déjà dans une note, comptés à leur département. */
   dansUneNote: number;
+  nonRetenusAvecDepartement?: number;
   voitOrigine: boolean;
   originesPrivilegiees: number;
   modifiePar: string | null;
@@ -180,6 +181,11 @@ function Repartition() {
       {campagne && !d && !g.erreur && <Chargement />}
       {d && (
         <>
+          {!!d.nonRetenusAvecDepartement && (
+            <Alerte ton="jaune">
+              {pluriel(d.nonRetenusAvecDepartement, "dossier non retenu garde", "dossiers non retenus gardent")} un département retenu : ni la répartition ni les notes ne les comptent. Dans la Base des enrôlés, retirez ce département ou retenez le dossier.
+            </Alerte>
+          )}
           {/* Les trois étapes, et où on en est */}
           <div className="grid gap-3 md:grid-cols-3">
             <Etape
