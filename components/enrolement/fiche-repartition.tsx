@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Aide, cx } from "@/components/ui";
 
 /**
@@ -62,17 +62,31 @@ const fcfa = (n: number) => nf.format(n);
 export const libelleLigne = (l: LigneFiche) => (l.cycle === l.specialite ? l.cycle : `${l.cycle} · ${l.specialite}`);
 
 /** Une case à taper : enregistrée en quittant la case, ou avec Entrée. */
-function CasePlaces({ quota, places, fixer, libelle }: { quota: number; places: number; fixer: (n: number) => void; libelle: string }) {
+function CasePlaces({ quota, places, fixer, libelle, source }: { quota: number; places: number; fixer: (n: number) => void; libelle: string; source: object }) {
   const [valeur, setValeur] = useState(quota ? String(quota) : "");
+  const champ = useRef<HTMLInputElement>(null);
+  const enEnvoi = useRef(false);
+  // À chaque rechargement de la fiche, la case montre ce qui est vraiment enregistré (08/12/2026 : un
+  // chiffre non enregistré restait affiché en gris, et le total semblait faux) ; sauf pendant la frappe
+  // ou l'envoi de cette case (sa propre réponse rechargera la fiche)
+  useEffect(() => {
+    if (!enEnvoi.current && champ.current !== document.activeElement) setValeur(quota ? String(quota) : "");
+  }, [quota, source]);
   return (
     <div className="flex items-center gap-0.5">
       <input
+        ref={champ}
         value={valeur}
         onChange={(e) => setValeur(e.target.value.replace(/\D/g, ""))}
         onBlur={(e) => {
           // La valeur de la case elle-même (pas l’état, qui peut avoir un temps de retard)
           const n = Number(e.target.value.replace(/\D/g, "") || 0);
-          if (n !== quota) fixer(n);
+          if (n !== quota) {
+            enEnvoi.current = true;
+            Promise.resolve(fixer(n)).finally(() => {
+              enEnvoi.current = false;
+            });
+          }
         }}
         onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         onFocus={(e) => e.target.select()}
@@ -255,9 +269,10 @@ export function FicheRepartitionTableau({
                         <td key={deps[j].id} className={cx(td, "px-0.5 text-center", c.quota > 0 && mode === "places" && "bg-marque-50/50")}>
                           {mode === "places" ? (
                             <CasePlaces
-                              key={`${l.valeur}-${c.quota}`}
+                              key={l.valeur}
                               quota={c.quota}
                               places={c.places}
+                              source={c}
                               fixer={(x) => fixer?.(deps[j].id, l, x)}
                               libelle={`${deps[j].nom} · ${libelleLigne(l)} : places`}
                             />

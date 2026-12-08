@@ -108,6 +108,8 @@ export default function CampagneEnrolement() {
       fiche.recharger();
     } catch (e) {
       setErreur((e as Error).message);
+      // La case revient à ce qui est enregistré : pas de chiffre affiché qui ne compte pas
+      fiche.recharger();
     }
   }
 
