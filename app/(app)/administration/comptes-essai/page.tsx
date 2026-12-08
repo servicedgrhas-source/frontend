@@ -188,7 +188,7 @@ export default function ComptesEssai() {
               </Bouton>
             </div>
             <p className="mt-3 text-[12px] text-zinc-500">
-              Au plus {donnees.dureeMaxJours} jours. Un compte qui existe déjà reçoit un nouveau mot de passe et un nouveau code : l’ancien Word ne sert plus.
+              Au plus {donnees.dureeMaxJours} jours. Chaque compte reçoit un testeur fictif (Testeur ALPHA, Testeur BRAVO…) : c’est le nom qui apparaît dans les historiques et les visas. Un compte qui existe déjà garde son testeur, mais reçoit un nouveau mot de passe et un nouveau code : l’ancien Word ne sert plus.
             </p>
           </Carte>
 
@@ -209,7 +209,8 @@ export default function ComptesEssai() {
                 <table className="w-full text-[13px]">
                   <thead>
                     <tr className="text-left text-[11px] uppercase text-zinc-400">
-                      <th className="py-2 pr-3 font-medium">Compte</th>
+                      <th className="py-2 pr-3 font-medium">Testeur</th>
+                      <th className="py-2 pr-3 font-medium">Poste</th>
                       <th className="py-2 pr-3 font-medium">Adresse de connexion</th>
                       <th className="py-2 pr-3 font-medium">Fin d’accès</th>
                       <th className="py-2 font-medium">Dernière connexion</th>
@@ -222,7 +223,10 @@ export default function ComptesEssai() {
                         <tr key={e.id} className="border-t border-zinc-100">
                           <td className="py-2 pr-3 text-encre">
                             <FlaskConical className="mr-1.5 inline size-3.5 text-or-600" aria-hidden />
-                            {e.nom.replace(/^Essai – /, "")}
+                            {e.nom}
+                          </td>
+                          <td className="py-2 pr-3 text-zinc-600">
+                            {donnees.profils.find((p) => p.email === e.email.toLowerCase())?.poste ?? e.nom.replace(/^Essai – /, "")}
                           </td>
                           <td className="py-2 pr-3 font-mono text-[12px] text-zinc-600">{e.email}</td>
                           <td className={`py-2 pr-3 ${termine ? "text-rouge-600" : "text-zinc-600"}`}>
