@@ -640,7 +640,7 @@ function PrisEnCompte({ d }: { d: ReponseEdt }) {
       </div>
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
         {ligne(`Classes ouvertes (${d.annee})`, classes.length, "onglet « Classes » de l’école")}
-        {ligne("Programme de ces classes", `${programme} h par semaine`, "Référentiels › Programmes")}
+        {ligne("Programme de ces classes", `${programme} h par semaine`, "Référentiels › Quota horaire")}
         {ligne("Enseignants en poste", ens.length, sansMatiere.length ? <span className="text-rouge-600">{sansMatiere.length} sans matière reconnue : aucune heure</span> : "tous avec leur matière")}
         {ligne(
           "Plages horaires saisies",

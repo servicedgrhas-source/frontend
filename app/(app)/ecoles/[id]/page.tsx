@@ -517,7 +517,7 @@ function CarteBesoins({ b, annee }: { b: Besoins; annee: string }) {
           "Un maître par classe : il faut autant d’enseignants que de classes ouvertes."
         ) : (
           <>
-            <strong>Comment le besoin est calculé.</strong> Pour chaque matière, on additionne ses heures de cours dans toutes les classes ouvertes (quotas horaires des Référentiels › Programmes :
+            <strong>Comment le besoin est calculé.</strong> Pour chaque matière, on additionne ses heures de cours dans toutes les classes ouvertes (quotas horaires des Référentiels › Quota horaire :
             par exemple 3 classes de 6ème × 8 h de français = 24 h). On divise par {b.heuresEnseignant} h, les heures de cours d’un enseignant par semaine (réglables dans les paramètres) : 24 h ÷{" "}
             {b.heuresEnseignant} h = {decimal(Math.round((24 / b.heuresEnseignant) * 10) / 10)} enseignant. On compare aux enseignants de cette matière rattachés à l’école (d’après la spécialité de
             leur fiche) : l’écart négatif est le déficit.

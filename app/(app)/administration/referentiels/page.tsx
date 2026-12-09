@@ -67,7 +67,7 @@ export default function Referentiels() {
     <div className="space-y-5">
       <EnTete
         titre="Référentiels"
-        sousTitre="Les listes où l’on choisit une valeur dans l’application, avec une recherche : localités, matières, postes… (une autre valeur reste toujours possible). Et le référentiel de la carte scolaire : cycles, niveaux, matières et programmes (heures par semaine et coefficient), qui servira au calcul du déficit d’enseignants. Les écoles et les inspections sont dans l’Organigramme."
+        sousTitre="Les listes où l’on choisit une valeur dans l’application, avec une recherche : localités, matières, postes… (une autre valeur reste toujours possible). Et le référentiel de la carte scolaire : cycles, niveaux, matières et quota horaire (heures par semaine et coefficient), qui sert au calcul du déficit d’enseignants au collège et au lycée. Les écoles et les inspections sont dans l’Organigramme."
         actions={
           dg && (
             <Bouton
@@ -132,6 +132,17 @@ export default function Referentiels() {
           <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher…" />
           {parCycle && <Liste value={cycle} onChange={(e) => setCycle(e.target.value)} vide="Tous les cycles" options={(cycles.donnees ?? []).map((c) => ({ valeur: c.code, libelle: c.libelle }))} />}
         </div>
+        {type === "PROGRAMME" && (
+          <QuotaHoraire
+            cycles={cycles.donnees ?? []}
+            cycleListe={cycle}
+            dg={dg}
+            apres={() => {
+              valeurs.recharger();
+              resume.recharger();
+            }}
+          />
+        )}
         {!valeurs.donnees ? (
           <Chargement />
         ) : !valeurs.donnees.length ? (
@@ -226,6 +237,160 @@ function ListeValeurs({ type, valeurs, modifier }: { type: string; valeurs: Vale
 }
 
 /** Programmes : un tableau par cycle, niveaux en lignes, matières en colonnes, « heures (coefficient) ». */
+interface Quota {
+  cycle: string;
+  niveau: string | null;
+  niveaux: { code: string; libelle: string; matieres: number; heures: number }[];
+  matieres: { code: string; libelle: string; heures: number | null; coefficient: number | null }[];
+}
+
+/** Cycles où un maître tient toute sa classe : le quota horaire n'y change aucun chiffre. */
+const POLYVALENTS = ["PRESCOLAIRE", "PRIMAIRE", "ALPHABETISATION", "RESCOLARISATION"];
+
+/**
+ * Saisie du quota horaire d'un niveau en un seul tableau (09/12/2026) : on choisit le cycle et le
+ * niveau, puis on écrit les heures et le coefficient de chaque matière du cycle. Une case vide
+ * retire la matière de ce niveau. Plus aucun code à taper.
+ */
+function QuotaHoraire({ cycles, cycleListe, dg, apres }: { cycles: Valeur[]; cycleListe: string; dg: boolean; apres: () => void }) {
+  const [cycle, setCycle] = useState(cycleListe || "LYCEE");
+  const [niveau, setNiveau] = useState("");
+  // Seules les cases changées depuis le dernier enregistrement ; les autres montrent la base
+  const [saisie, setSaisie] = useState<Record<string, { heures?: string; coefficient?: string }>>({});
+  const [cycleVu, setCycleVu] = useState(cycleListe);
+  const [message, setMessage] = useState<string | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const q = useApi<Quota>(cycle ? `/referentiels/quota-horaire${qs({ cycle, niveau })}` : null);
+  const d = q.donnees && q.donnees.cycle === cycle && (q.donnees.niveau ?? "") === niveau ? q.donnees : null;
+  // Le filtre « cycle » de la liste choisit aussi le cycle du tableau
+  if (cycleListe !== cycleVu) {
+    setCycleVu(cycleListe);
+    if (cycleListe && cycleListe !== cycle) {
+      setCycle(cycleListe);
+      setNiveau("");
+      setSaisie({});
+    }
+  }
+  const modifie = Object.keys(saisie).length > 0;
+  const valeur = (m: Quota["matieres"][number], k: "heures" | "coefficient") => saisie[m.code]?.[k] ?? (m[k] === null ? "" : String(m[k]).replace(".", ","));
+  const nombre = (t: string) => {
+    const x = Number(t.replace(",", ".").trim());
+    return t.trim() === "" || !Number.isFinite(x) ? null : x;
+  };
+  const total = (d?.matieres ?? []).reduce((t, m) => t + (nombre(valeur(m, "heures")) ?? 0), 0);
+  const choisi = d?.niveaux.find((n) => n.code === niveau);
+  const changer = (m: string, k: "heures" | "coefficient", v: string) => {
+    setSaisie({ ...saisie, [m]: { ...saisie[m], [k]: v } });
+    setMessage(null);
+  };
+  const enregistrer = async () => {
+    setErreur(null);
+    setEnvoi(true);
+    try {
+      const r = await api.put<Quota & { changements: number }>("/referentiels/quota-horaire", {
+        cycle,
+        niveau,
+        lignes: (d?.matieres ?? []).map((m) => ({ matiere: m.code, heures: nombre(valeur(m, "heures")), coefficient: nombre(valeur(m, "coefficient")) })),
+      });
+      setMessage(r.changements ? `${choisi?.libelle ?? niveau} : ${r.changements} matière(s) enregistrée(s).` : "Rien n’a changé.");
+      setSaisie({});
+      q.recharger();
+      apres();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  };
+  return (
+    <div className="mb-6 rounded-lg border border-zinc-200 p-4">
+      <div className="mb-1 text-[13px] font-semibold">Saisir le quota horaire d’un niveau</div>
+      <p className="mb-3 text-[12px] text-zinc-500">
+        Choisissez le cycle et le niveau, puis écrivez les heures par semaine et le coefficient de chaque matière. Une case d’heures vide retire la matière de ce niveau.
+      </p>
+      <div className="mb-3 grid gap-3 sm:grid-cols-2">
+        <Champ libelle="Cycle">
+          <Liste
+            value={cycle}
+            onChange={(e) => {
+              if (modifie && !window.confirm("Les heures écrites pour ce niveau ne sont pas enregistrées. Changer de cycle quand même ?")) return;
+              setCycle(e.target.value);
+              setNiveau("");
+              setSaisie({});
+              setMessage(null);
+            }}
+            options={cycles.map((c) => ({ valeur: c.code, libelle: c.libelle }))}
+          />
+        </Champ>
+        <Champ libelle="Niveau">
+          <Liste
+            value={niveau}
+            onChange={(e) => {
+              if (modifie && !window.confirm("Les heures écrites pour ce niveau ne sont pas enregistrées. Changer de niveau quand même ?")) return;
+              setNiveau(e.target.value);
+              setSaisie({});
+              setMessage(null);
+            }}
+            vide="— Choisir un niveau —"
+            options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} (${n.code}) · ${n.matieres ? `${n.matieres} matière(s), ${String(n.heures).replace(".", ",")} h` : "rien de saisi"}` }))}
+          />
+        </Champ>
+      </div>
+      {POLYVALENTS.includes(cycle) && (
+        <p className="mb-3 rounded bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+          Dans ce cycle, un maître tient toute sa classe : le besoin en enseignants se compte en classes. Le quota horaire y est gardé comme référence, il ne change aucun chiffre.
+        </p>
+      )}
+      {q.donnees?.cycle === cycle && !q.donnees.niveaux.length && <Vide>Aucun niveau dans ce cycle : ajoutez-les d’abord dans l’onglet « Niveaux ».</Vide>}
+      {niveau && !d && <Chargement />}
+      {niveau && d && !d.matieres.length && <Vide>Aucune matière dans ce cycle : ajoutez-les d’abord dans l’onglet « Matières ».</Vide>}
+      {niveau && d && d.matieres.length > 0 && (
+        <>
+          <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
+          {erreur && <Alerte>{erreur}</Alerte>}
+          <Tableau>
+            <thead>
+              <tr>
+                <th>Matière</th>
+                <th className="w-36">Heures par semaine</th>
+                <th className="w-28">Coefficient</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.matieres.map((m) => (
+                <tr key={m.code}>
+                  <td>
+                    {m.libelle} <span className="text-[11px] text-zinc-400">{m.code}</span>
+                  </td>
+                  <td>
+                    <Saisie inputMode="decimal" disabled={!dg} value={valeur(m, "heures")} onChange={(e) => changer(m.code, "heures", e.target.value)} placeholder="—" className="text-right" />
+                  </td>
+                  <td>
+                    <Saisie inputMode="numeric" disabled={!dg} value={valeur(m, "coefficient")} onChange={(e) => changer(m.code, "coefficient", e.target.value)} placeholder="—" className="text-right" />
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td className="font-semibold">Total par semaine</td>
+                <td className="text-right font-semibold tabular-nums">{String(Math.round(total * 100) / 100).replace(".", ",")} h</td>
+                <td />
+              </tr>
+            </tbody>
+          </Tableau>
+          {dg && (
+            <div className="mt-3 flex justify-end">
+              <Bouton variante="principal" disabled={!modifie || envoi} onClick={enregistrer}>
+                {envoi ? "Enregistrement…" : `Enregistrer ${choisi?.libelle ?? niveau}`}
+              </Bouton>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Programmes({ valeurs, modifier }: { valeurs: Valeur[]; modifier?: (v: Valeur) => void }) {
   const parCycle = new Map<string, Valeur[]>();
   for (const v of valeurs) parCycle.set(v.parent ?? "", [...(parCycle.get(v.parent ?? "") ?? []), v]);
@@ -260,7 +425,7 @@ function Programmes({ valeurs, modifier }: { valeurs: Valeur[]; modifier?: (v: V
                           <td key={m} className="text-center text-[12px]">
                             {c ? (
                               <button type="button" disabled={!modifier} onClick={() => modifier?.(c)} className="rounded px-1 hover:bg-marque-50 disabled:hover:bg-transparent">
-                                {String(c.donnees.heures)} h <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span>
+                                {String(c.donnees.heures).replace(".", ",")} h {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
                               </button>
                             ) : (
                               <span className="text-zinc-300">—</span>
@@ -268,7 +433,7 @@ function Programmes({ valeurs, modifier }: { valeurs: Valeur[]; modifier?: (v: V
                           </td>
                         );
                       })}
-                      <td className="text-center font-medium tabular-nums">{Math.round(total * 10) / 10} h</td>
+                      <td className="text-center font-medium tabular-nums">{String(Math.round(total * 10) / 10).replace(".", ",")} h</td>
                     </tr>
                   );
                 })}
@@ -278,7 +443,7 @@ function Programmes({ valeurs, modifier }: { valeurs: Valeur[]; modifier?: (v: V
         );
       })}
       <p className="text-[11px] text-zinc-400">
-        Heures par semaine et coefficient (« c ») de chaque matière à chaque niveau. Les programmes manquants (préscolaire, primaire au-delà du CP1, une partie du lycée) sont à compléter avec « Ajouter ».
+        Vue d’ensemble : heures par semaine et coefficient (« c ») de chaque matière à chaque niveau. Pour compléter ou corriger un niveau, utilisez le tableau « Saisir le quota horaire d’un niveau » ci-dessus.
       </p>
     </div>
   );
