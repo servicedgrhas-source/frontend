@@ -739,9 +739,23 @@ const cleRecherche = (t: string) =>
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, " ");
 
+/** Familles de structures du filtre « Type » (09/12/2026), dans l'ordre d'affichage. */
+const FAMILLES_STRUCTURE: { code: string; libelle: string; types: string[] | null }[] = [
+  { code: "DEPARTEMENT", libelle: "Direction départementale et ses services", types: ["DDEPPSA", "SERVICE_DEPARTEMENTAL"] },
+  { code: "INSPECTION", libelle: "Inspections", types: ["INSPECTION"] },
+  { code: "ECOLE", libelle: "Écoles", types: ["ETABLISSEMENT"] },
+  { code: "CENTRALE", libelle: "Administration centrale (DGRHAS, directions, services, bureaux…)", types: null },
+];
+/** Une structure d'un département qui n'est ni une école ni une inspection va avec sa direction départementale. */
+const familleDe = (s: StructureCourte) => FAMILLES_STRUCTURE.find((f) => f.types?.includes(s.type))?.code ?? (s.departementId != null ? "DEPARTEMENT" : "CENTRALE");
+/** Nombre de structures montrées d'un coup ; « Voir les suivantes » en ajoute autant. */
+const PAR_PAGE = 100;
+
 /**
  * Choix d'une structure de l'organigramme avec recherche : des milliers d'écoles ne tiennent pas
- * dans une liste déroulante. On filtre par département et on tape quelques lettres du nom.
+ * dans une liste déroulante. On filtre par département (ou l'administration centrale) et par type,
+ * puis on tape quelques lettres : nom, sigle, localité, ou l'inspection d'une école. Toutes les
+ * structures sont atteignables (09/12/2026 : avant, seules les 60 premières s'affichaient).
  */
 export function ChoixStructure({
   structures,
@@ -762,12 +776,25 @@ export function ChoixStructure({
   const [dep, setDep] = useState<string>(choisie?.departementId ? String(choisie.departementId) : "");
   const [q, setQ] = useState("");
   const [ouvert, setOuvert] = useState(false);
+  const [famille, setFamille] = useState("");
+  const [nombre, setNombre] = useState(PAR_PAGE);
   const parId = new Map(structures.map((s) => [s.id, s]));
   const mots = cleRecherche(q).split(/\s+/).filter(Boolean);
-  const trouvees = structures
-    .filter((s) => !dep || String(s.departementId) === dep)
-    .filter((s) => mots.every((m) => cleRecherche(`${s.nom} ${s.sigle} ${s.localite ?? ""}`).includes(m)))
-    .slice(0, 60);
+  const ordreFamille = (s: StructureCourte) => FAMILLES_STRUCTURE.findIndex((f) => f.code === familleDe(s));
+  // Le département (ou l'administration centrale, sans département) et le type d'abord
+  const dansDep = structures.filter((s) => !dep || (dep === "CENTRALE" ? s.departementId == null : String(s.departementId) === dep));
+  const toutes = dansDep
+    .filter((s) => !famille || familleDe(s) === famille)
+    .filter((s) => {
+      if (!mots.length) return true;
+      const parent = s.parentId ? parId.get(s.parentId) : undefined;
+      const cle = cleRecherche(`${s.nom} ${s.sigle} ${s.localite ?? ""} ${parent?.sigle ?? ""} ${parent?.nom ?? ""}`);
+      return mots.every((m) => cle.includes(m));
+    })
+    // Par type, puis dans l'ordre de l'organigramme (le serveur les sert ainsi : DGRHAS avant ses bureaux…)
+    .sort((a, b) => ordreFamille(a) - ordreFamille(b));
+  const trouvees = toutes.slice(0, nombre);
+  const parFamille = new Map(FAMILLES_STRUCTURE.map((f) => [f.code, dansDep.filter((s) => familleDe(s) === f.code).length]));
   const decrire = (s: StructureCourte) => {
     const parent = s.parentId ? parId.get(s.parentId) : undefined;
     return [parent?.sigle, s.localite, refs.departements.find((d) => d.id === s.departementId)?.nom].filter(Boolean).join(" · ");
@@ -805,13 +832,48 @@ export function ChoixStructure({
       )}
       {ouvert && !desactive && (
         <div className="space-y-2 rounded-xl bg-zinc-100/80 p-2">
-          <div className="grid gap-2 sm:grid-cols-[12rem_1fr]">
-            <Liste value={dep} onChange={(e) => setDep(e.target.value)} vide="Tous les départements" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} className="bg-white" />
-            <Saisie autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nom de l’école, de l’inspection, localité…" className="bg-white" />
+          <div className="grid gap-2 sm:grid-cols-[12rem_14rem_1fr]">
+            <Liste
+              value={dep}
+              onChange={(e) => {
+                setDep(e.target.value);
+                setNombre(PAR_PAGE);
+              }}
+              vide="Tous les départements"
+              options={[{ valeur: "CENTRALE", libelle: "Administration centrale" }, ...refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))]}
+              className="bg-white"
+            />
+            <Liste
+              value={famille}
+              onChange={(e) => {
+                setFamille(e.target.value);
+                setNombre(PAR_PAGE);
+              }}
+              vide="Tous les types"
+              options={FAMILLES_STRUCTURE.filter((f) => parFamille.get(f.code)).map((f) => ({ valeur: f.code, libelle: `${f.libelle} (${parFamille.get(f.code)})` }))}
+              className="bg-white"
+            />
+            <Saisie
+              autoFocus
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+                setNombre(PAR_PAGE);
+              }}
+              placeholder="Nom de l’école, sigle de l’inspection, localité…"
+              className="bg-white"
+            />
           </div>
-          <ul className="max-h-64 divide-y divide-zinc-200/60 overflow-y-auto rounded-lg bg-white">
-            {trouvees.map((s) => (
+          <div className="px-1 text-[11px] text-zinc-500">
+            {toutes.length} structure(s){toutes.length > trouvees.length ? ` : les ${trouvees.length} premières sont affichées, tapez quelques lettres ou choisissez un type pour réduire la liste` : ""}.
+          </div>
+          <ul className="max-h-80 divide-y divide-zinc-200/60 overflow-y-auto rounded-lg bg-white">
+            {trouvees.map((s, i) => (
               <li key={s.id}>
+                {/* Titre de chaque type quand la liste les mélange */}
+                {!famille && (i === 0 || familleDe(trouvees[i - 1]) !== familleDe(s)) && (
+                  <div className="sticky top-0 bg-zinc-50 px-3 py-1 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">{FAMILLES_STRUCTURE.find((f) => f.code === familleDe(s))?.libelle}</div>
+                )}
                 <button
                   type="button"
                   className="w-full px-3 py-1.5 text-left text-[13px] hover:bg-marque-50"
@@ -825,8 +887,17 @@ export function ChoixStructure({
                 </button>
               </li>
             ))}
+            {toutes.length > trouvees.length && (
+              <li>
+                <button type="button" className="w-full px-3 py-2 text-center text-[12px] font-medium text-marque-700 hover:bg-marque-50" onClick={() => setNombre(nombre + PAR_PAGE)}>
+                  Voir les {Math.min(PAR_PAGE, toutes.length - trouvees.length)} suivantes ({toutes.length - trouvees.length} restantes)
+                </button>
+              </li>
+            )}
             {!trouvees.length && (
-              <li className="px-3 py-2 text-[12px] text-zinc-500">Aucune structure trouvée. L’école n’est peut-être pas encore dans l’organigramme (Administration › Organigramme › importer les établissements).</li>
+              <li className="px-3 py-2 text-[12px] text-zinc-500">
+                Aucune structure trouvée{dep || famille ? " avec ces filtres : essayez « Tous les départements » ou « Tous les types »" : ""}. Si l’école n’est pas encore dans l’organigramme, le DG l’ajoute dans Administration › Organigramme.
+              </li>
             )}
           </ul>
         </div>

@@ -18,6 +18,9 @@ export interface Evaluation {
   commentaireProfessionnel: string | null;
   commentaireSocial: string | null;
   evaluateur: string | null;
+  /** Fonction de l'évaluateur et lieu de l'évaluation, écrits en clair à l'évaluation. */
+  fonctionEvaluateur: string | null;
+  lieu: string | null;
   lecture: string;
   /** Validée : close, plus modifiable (sinon brouillon). */
   valideeLe: string | null;
@@ -92,6 +95,8 @@ export function ModaleEvaluation({
   annee,
   existante,
   decisions,
+  evaluateur,
+  lieuActuel,
   fermer,
   apres,
 }: {
@@ -100,6 +105,10 @@ export function ModaleEvaluation({
   annee: string;
   existante?: Partial<Evaluation> | null;
   decisions: Record<string, string[]>;
+  /** Qui évalue (le compte connecté) et sa fonction proposée. */
+  evaluateur?: { nom: string; fonction: string | null };
+  /** École ou structure de l'agent aujourd'hui : le lieu de l'évaluation. */
+  lieuActuel?: string | null;
   fermer: () => void;
   apres: () => void;
 }) {
@@ -109,6 +118,14 @@ export function ModaleEvaluation({
   const [cPro, setCPro] = useState(existante?.commentaireProfessionnel ?? "");
   const [cSocial, setCSocial] = useState(existante?.commentaireSocial ?? "");
   const [date, setDate] = useState(existante?.date?.slice(0, 10) ?? new Date().toISOString().slice(0, 10));
+  // Ouverte depuis la campagne d'évaluation : l'évaluateur, sa fonction et le lieu se lisent ici
+  const info = useApi<{ evaluations: Evaluation[]; evaluateur: { nom: string; fonction: string | null }; lieuActuel: string | null }>(evaluateur ? null : `/evaluations/agents/${agentId}`);
+  const ev = evaluateur ?? info.donnees?.evaluateur;
+  const lieuAujourdhui = lieuActuel !== undefined ? lieuActuel : info.donnees?.lieuActuel;
+  const enregistree = existante?.id ? existante : info.donnees?.evaluations.find((x) => x.annee === annee);
+  // Tant que rien n'est écrit : la fonction enregistrée, sinon celle que le serveur propose
+  const [fonctionSaisie, setFonction] = useState<string | null>(null);
+  const fonction = fonctionSaisie ?? enregistree?.fonctionEvaluateur ?? ev?.fonction ?? "";
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const [confirmation, demander] = useConfirmation();
@@ -131,6 +148,7 @@ export function ModaleEvaluation({
         decision: decision || null,
         commentaireProfessionnel: cPro || null,
         commentaireSocial: cSocial || null,
+        fonctionEvaluateur: fonction.trim() || null,
         valider,
       });
       apres();
@@ -155,13 +173,13 @@ export function ModaleEvaluation({
         )}
         <div>
           <div className="mb-1 text-[13px] font-semibold">Compétence professionnelle</div>
-          <p className="mb-2 text-[12px] text-zinc-500">Maîtrise du métier : préparation et conduite des cours, résultats, ponctualité, respect des consignes.</p>
+          <p className="mb-2 text-[12px] text-zinc-500">Maîtrise du métier : qualité du service (administration), préparation et conduite des cours (enseignement), résultats, ponctualité, respect des consignes.</p>
           <Notes valeur={pro} changer={setPro} fige={fige} />
           <Zone className="mt-2 w-full" value={cPro} disabled={fige} onChange={(e) => setCPro(e.target.value)} placeholder="Ce qui justifie la note (facultatif)" />
         </div>
         <div>
           <div className="mb-1 text-[13px] font-semibold">Compétence sociale</div>
-          <p className="mb-2 text-[12px] text-zinc-500">Relations avec les collègues, les chefs, les élèves et les parents ; comportement dans le service et dans la cité.</p>
+          <p className="mb-2 text-[12px] text-zinc-500">Relations avec les chefs, avec les collègues, avec les collaborateurs, avec les élèves et les parents ; comportement dans le service et dans la cité.</p>
           <Notes valeur={social} changer={setSocial} fige={fige} />
           <Zone className="mt-2 w-full" value={cSocial} disabled={fige} onChange={(e) => setCSocial(e.target.value)} placeholder="Ce qui justifie la note (facultatif)" />
         </div>
@@ -198,6 +216,19 @@ export function ModaleEvaluation({
             <Saisie type="date" value={date} disabled={fige} onChange={(e) => setDate(e.target.value)} />
           </Champ>
         </div>
+        {/* Qui évalue, avec sa fonction, et où (DG, 09/12/2026) : repris sur la fiche imprimable de l'agent */}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Champ libelle="Évaluateur" aide="Le compte qui évalue.">
+            <Saisie value={enregistree?.evaluateur ?? ev?.nom ?? ""} disabled />
+          </Champ>
+          <Champ libelle="Fonction de l’évaluateur *" aide="Ex. Directeur d’école, Chef de service. Exigée pour valider.">
+            <Saisie value={fonction} disabled={fige} onChange={(e) => setFonction(e.target.value)} placeholder="Votre fonction" />
+          </Champ>
+        </div>
+        <p className="text-[12px] text-zinc-500">
+          Lieu de l’évaluation : <strong className="text-encre">{(fige ? enregistree?.lieu : lieuAujourdhui) ?? "lieu de service non renseigné"}</strong>
+          {!fige && " (l’école ou la structure de l’agent aujourd’hui, gardée avec l’évaluation)."}
+        </p>
         {erreur && <Alerte>{erreur}</Alerte>}
       </div>
       <div className="mt-5 flex justify-end gap-2">
@@ -207,7 +238,7 @@ export function ModaleEvaluation({
             <Bouton disabled={!pro || !social || envoi} onClick={() => enregistrer(false)}>
               Enregistrer le brouillon
             </Bouton>
-            <Bouton variante="principal" disabled={!pro || !social || envoi} onClick={() => enregistrer(true)}>
+            <Bouton variante="principal" disabled={!pro || !social || !fonction.trim() || envoi} onClick={() => enregistrer(true)} title={!fonction.trim() ? "Écrivez d’abord votre fonction." : undefined}>
               Valider définitivement
             </Bouton>
           </>
@@ -220,7 +251,7 @@ export function ModaleEvaluation({
 
 /** Évaluations d'un agent, dans sa fiche. */
 export function CarteEvaluations({ agentId, nom }: { agentId: number; nom: string }) {
-  const d = useApi<{ evaluations: Evaluation[]; anneeCourante: string; decisions: Record<string, string[]> }>(`/evaluations/agents/${agentId}`);
+  const d = useApi<{ evaluations: Evaluation[]; anneeCourante: string; decisions: Record<string, string[]>; evaluateur: { nom: string; fonction: string | null }; lieuActuel: string | null }>(`/evaluations/agents/${agentId}`);
   const [ouvert, setOuvert] = useState(false);
   const [confirmation, demander] = useConfirmation();
   const [erreur, setErreur] = useState<string | null>(null);
@@ -269,6 +300,8 @@ export function CarteEvaluations({ agentId, nom }: { agentId: number; nom: strin
                 {e.evaluateur && (
                   <div className="text-[11px] text-zinc-400">
                     par {e.evaluateur}
+                    {e.fonctionEvaluateur && `, ${e.fonctionEvaluateur}`}
+                    {e.lieu && ` · à ${e.lieu}`}
                     {e.valideeLe && ` · validée le ${dateFr(e.valideeLe)}${e.valideePar && e.valideePar !== e.evaluateur ? ` par ${e.valideePar}` : ""}`}
                   </div>
                 )}
@@ -307,6 +340,8 @@ export function CarteEvaluations({ agentId, nom }: { agentId: number; nom: strin
           annee={d.donnees.anneeCourante}
           existante={courante}
           decisions={d.donnees.decisions}
+          evaluateur={d.donnees.evaluateur}
+          lieuActuel={d.donnees.lieuActuel}
           fermer={() => setOuvert(false)}
           apres={() => {
             setOuvert(false);

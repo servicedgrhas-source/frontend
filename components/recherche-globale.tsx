@@ -17,7 +17,7 @@ interface Dossiers {
 }
 interface Personnel {
   total: number;
-  lignes: { id: number; nomComplet: string; statut: string; dateNaissance: string | null; matricule: string | null; structureNom: string | null }[];
+  lignes: { id: number; nomComplet: string; statut: string; dateNaissance: string | null; matricule: string | null; lieuNaissance?: string | null; structureNom: string | null }[];
 }
 interface Registre {
   total: number;
@@ -155,7 +155,7 @@ export function RechercheGlobale() {
                         <span className="min-w-0 flex-1">
                           <span className="block text-[13px] font-medium">{x.nomComplet}</span>
                           <span className="block text-[11px] text-zinc-400">
-                            {[x.dateNaissance && `Né(e) le ${dateCourte(x.dateNaissance)}`, x.matricule && `matricule ${x.matricule}`, x.structureNom].filter(Boolean).join(" · ") || "—"}
+                            {[(x.dateNaissance || x.lieuNaissance) && `Né(e)${x.dateNaissance ? ` le ${dateCourte(x.dateNaissance)}` : ""}${x.lieuNaissance ? ` à ${x.lieuNaissance}` : ""}`, x.matricule && `matricule ${x.matricule}`, x.structureNom].filter(Boolean).join(" · ") || "—"}
                           </span>
                         </span>
                         <span className="shrink-0 rounded-full bg-zinc-100 px-2.5 py-0.5 text-[11px] text-zinc-600">{STATUTS[x.statut] ?? x.statut}</span>

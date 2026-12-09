@@ -59,6 +59,7 @@ function construire(d: DossierCarriere) {
   const val = (k: string) => v[k]?.valeur ?? "—";
   const av = d.situation.avancement;
   const f = d.famille;
+  const evaluations = d.evaluations ?? [];
   const ligne = (l: string, x: React.ReactNode) => (
     <div className="flex gap-2 py-0.5 text-[10pt]">
       <div className="w-[38%] text-zinc-700">{l}</div>
@@ -86,6 +87,31 @@ function construire(d: DossierCarriere) {
           <th>Né(e) le</th>
           <th>Père</th>
           <th>Mère</th>
+        </tr>
+      ),
+    },
+    evaluations: {
+      className: "text-[8.5pt]",
+      colonnes: (
+        <colgroup>
+          <col style={{ width: "11%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "9%" }} />
+          <col style={{ width: "12%" }} />
+          <col style={{ width: "20%" }} />
+          <col style={{ width: "21%" }} />
+          <col style={{ width: "18%" }} />
+        </colgroup>
+      ),
+      entete: (
+        <tr>
+          <th>Date</th>
+          <th>Comp. profes­sionnelle</th>
+          <th>Comp. sociale</th>
+          <th>Comp. globale</th>
+          <th>Décision prise</th>
+          <th>Évaluateur (nom, fonction)</th>
+          <th>Lieu de l’évaluation</th>
         </tr>
       ),
     },
@@ -206,7 +232,8 @@ function construire(d: DossierCarriere) {
       garderAvecSuivant: true,
       contenu: <div className="mt-3">{titre("4. Étapes de la carrière")}</div>,
     },
-    ...d.elements.map((e, i): Bloc => ({
+    // Les évaluations ont leur partie (5) : elles ne se répètent pas dans les étapes
+    ...d.elements.filter((e) => e.genre !== "EVALUATION").map((e, i): Bloc => ({
       cle: `e${i}`,
       type: "ligne",
       tableau: "frise",
@@ -221,6 +248,41 @@ function construire(d: DossierCarriere) {
             {e.commentaire && <div className="italic">{e.commentaire}</div>}
           </td>
           <td>{e.acte ?? "—"}</td>
+        </tr>
+      ),
+    })),
+    {
+      cle: "titre-evaluations",
+      type: "libre",
+      garderAvecSuivant: true,
+      contenu: (
+        <div className="mt-3">
+          {titre("5. Évaluations successives")}
+          <div className="mb-1 text-[9pt] italic text-zinc-700">
+            {evaluations.length ? `Les ${evaluations.length > 1 ? `${evaluations.length} dernières évaluations validées` : "dernière évaluation validée"}, notées de 1 (très faible) à 5 (excellent).` : "Aucune évaluation validée."}
+          </div>
+        </div>
+      ),
+    },
+    ...evaluations.map((e, i): Bloc => ({
+      cle: `ev${i}`,
+      type: "ligne",
+      tableau: "evaluations",
+      contenu: (
+        <tr data-ligne={`ev${i}`}>
+          <td className="text-center">
+            {dateFr(e.date)}
+            <div className="text-[7.5pt]">({e.annee})</div>
+          </td>
+          <td className="text-center">{e.professionnelle}/5</td>
+          <td className="text-center">{e.sociale}/5</td>
+          <td className="text-center">
+            <strong>{String(e.globale).replace(".", ",")}/5</strong>
+            <div className="text-[7.5pt]">{e.appreciation}</div>
+          </td>
+          <td>{e.decision ?? "—"}</td>
+          <td>{[e.evaluateur, e.fonctionEvaluateur].filter(Boolean).join(", ") || "—"}</td>
+          <td>{e.lieu ?? "—"}</td>
         </tr>
       ),
     })),

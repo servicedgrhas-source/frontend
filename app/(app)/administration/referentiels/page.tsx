@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, PencilLine, Plus } from "lucide-react";
+import { Download, PencilLine, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
@@ -461,6 +461,7 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
     donnees: { ...(v.donnees ?? {}) } as Record<string, unknown>,
   });
   const [erreur, setErreur] = useState<string | null>(null);
+  const [confirmation, demander] = useConfirmation();
   const type = v.type!;
   const d = (k: string) => String(f.donnees[k] ?? "");
   const setD = (k: string, val: unknown) => setF({ ...f, donnees: { ...f.donnees, [k]: val } });
@@ -569,6 +570,25 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
         </label>
       </div>
       <div className="mt-5 flex justify-end gap-2">
+        {/* Supprimer (DG, 09/12/2026) : refusé par le serveur quand autre chose en dépend */}
+        {v.id && (
+          <Bouton
+            className="mr-auto"
+            variante="danger"
+            onClick={async () => {
+              if (!(await demander(`Supprimer « ${v.libelle} » ? Les fiches gardent ce qui y est écrit ; la valeur ne sera plus proposée dans les listes. Ce qui en dépend encore empêche la suppression.`, "Supprimer"))) return;
+              setErreur(null);
+              try {
+                await api.delete(`/referentiels/valeurs/${v.id}`);
+                apres();
+              } catch (e) {
+                setErreur((e as Error).message);
+              }
+            }}
+          >
+            <Trash2 /> Supprimer
+          </Bouton>
+        )}
         <Bouton onClick={fermer}>Annuler</Bouton>
         <Bouton
           variante="principal"
@@ -597,6 +617,7 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
           Enregistrer
         </Bouton>
       </div>
+      {confirmation}
     </Modale>
   );
 }

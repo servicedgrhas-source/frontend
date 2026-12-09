@@ -62,6 +62,19 @@ export interface DossierCarriere {
     nombreEnfants: string | null;
     enfants: { nom: string | null; naissance: string | null; pere: string | null; mere: string | null }[];
   };
+  /** Les cinq dernières évaluations validées, de la plus récente à la plus ancienne. */
+  evaluations?: {
+    annee: string;
+    date: string;
+    professionnelle: number;
+    sociale: number;
+    globale: number;
+    appreciation: string;
+    decision: string | null;
+    evaluateur: string | null;
+    fonctionEvaluateur: string | null;
+    lieu: string | null;
+  }[];
   /** Signature de la fiche imprimée : le Directeur général. */
   signature: { titre: string; nom: string | null; lieu: string };
   situation: {

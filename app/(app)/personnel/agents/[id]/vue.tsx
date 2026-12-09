@@ -180,6 +180,9 @@ function Formulaire({
   // Le lieu de service EST la structure choisie (29/11/2026) : il n'est écrit à la main que sans structure
   const structureChoisie = structures.find((s) => String(s.id) === structureId) ?? null;
   const lieuDeStructure = structureChoisie ? (structureChoisie.type === "DDEPPSA" ? structureChoisie.sigle?.trim() || structureChoisie.nom : structureChoisie.nom) : null;
+  // Agent d'une direction départementale, d'un service départemental, d'une inspection ou d'une école
+  // (structure d'un département) : ni « Direction générale » ni « Direction centrale » (DG, 09/12/2026)
+  const horsCentrale = !!structureChoisie && structureChoisie.departementId != null;
   const manquants = champs.filter((ch) => obligatoire(ch, statut, d) && estVide(nettoyer(ch, d[ch.code])));
 
   /** Envoie les actes choisis avant l'enregistrement ; rend le nombre d'envois manqués. */
@@ -399,7 +402,7 @@ function Formulaire({
       </Carte>
 
       {c.sections.map((sec) => {
-        const liste = champs.filter((ch) => ch.section === sec.code);
+        const liste = champs.filter((ch) => ch.section === sec.code && !(horsCentrale && ["DIRECTION_GENERALE", "DIRECTION_CENTRALE"].includes(ch.code)));
         if (!liste.length) return null;
         return (
           <Carte key={sec.code} titre={sec.libelle}>
@@ -453,6 +456,9 @@ function Formulaire({
 
       {a && <Parcours c={c} fiche={fiche!} recharger={recharger} />}
 
+      {/* Au-dessus du dossier de carrière (DG, 09/12/2026) */}
+      {a && <CarteEvaluations agentId={a.id} nom={a.nomComplet} />}
+
       {a && (
         <div id="bloc-carriere" className="scroll-mt-24 transition-shadow">
           <CarteCarriere
@@ -465,8 +471,6 @@ function Formulaire({
           />
         </div>
       )}
-
-      {a && <CarteEvaluations agentId={a.id} nom={a.nomComplet} />}
 
       {a && (
         <div id="bloc-memes" className="scroll-mt-24 transition-shadow">
