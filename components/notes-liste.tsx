@@ -2,6 +2,7 @@
 
 import { ChevronRight, CornerDownRight, FilePen, FileSignature, Layers, Lock, Send, Unlink, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Fragment, useMemo, useState } from "react";
 import { useCampagne } from "./enrolement/commun";
 import { useSession } from "./session";
@@ -33,7 +34,7 @@ const ETAPES: { statut: StatutNote; texte: string; icone: LucideIcon; ton: Ton }
 const TITRES = {
   AFFECTATION: {
     titre: "Notes d’affectation",
-    aide: "Une note par type (préscolaire, primaire, DEMA, établissements, personnel administratif, décrets) et par lot (un lot = un quota et un type de texte dans un paquet). Les notes se préparent depuis l’écran « Traitement des affectations ».",
+    aide: "Une note par type (préscolaire, primaire, DEMA, établissements, personnel administratif, décrets) et par lot (un lot = un quota et un type de texte dans un paquet). Pour préparer une note : « Préparer les notes d’affectation » ouvre le traitement des affectations, où l’on coche les lots puis clique « Préparer les notes de ce(s) lot(s) ».",
   },
   MUTATION: { titre: "Notes de mutation", aide: "Une note par motif et par groupe de cycles, avec les demandes accordées par le Ministre." },
   NOMINATION: {
@@ -96,6 +97,7 @@ function PreparerEnrolement({ fermer, apres }: { fermer: () => void; apres: (tex
 
 export function NotesListe({ module }: { module: "AFFECTATION" | "MUTATION" | "ENROLEMENT" | "NOMINATION" }) {
   const { profil, refs } = useSession();
+  const router = useRouter();
   const { donnees: toutes, erreur, recharger } = useApi<NoteResume[]>(`/notes${qs({ module })}`);
   // Notes de mutation : trier par motif (rapprochement de conjoints, raisons de santé…), 07/11/2026
   const [motif, setMotif] = useState("");
@@ -180,6 +182,10 @@ export function NotesListe({ module }: { module: "AFFECTATION" | "MUTATION" | "E
           ) : module === "NOMINATION" ? (
             <Bouton variante="principal" onClick={preparerNominations}>
               Préparer les notes de nomination
+            </Bouton>
+          ) : module === "AFFECTATION" ? (
+            <Bouton variante="principal" onClick={() => router.push("/affectations")}>
+              Préparer les notes d’affectation
             </Bouton>
           ) : module === "ENROLEMENT" ? (
             <Bouton variante="principal" onClick={() => setEnrolement(true)}>
