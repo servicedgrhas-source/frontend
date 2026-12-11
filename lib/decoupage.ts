@@ -46,6 +46,11 @@ export function decouperPages(
     const suite = derniere.type === "ligne" ? suiteDe(page, k, derniere.tableau) : 0;
     let n = Math.min(2, suite) || 1;
     if (suite - n === 1) n = suite;
+    // Jamais une page qui ne garderait que l'en-tête et l'introduction (DG 11/12/2026 : une note de
+    // 3 personnes avait sa page 1 vide) : s'il n'y a pas d'autre ligne de tableau avant, une ligne
+    // au moins reste sur la page, les autres partent avec la signature
+    const autresLignes = page.slice(0, k - suite).some((c) => parCle.get(c)!.type === "ligne");
+    if (!autresLignes && suite >= 2 && n >= suite) n = suite - 1;
     return retirer(page, k - n);
   };
   /** Lignes du tableau à la fin de la page (jusqu'à l'indice k exclu). */

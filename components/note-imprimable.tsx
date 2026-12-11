@@ -97,8 +97,9 @@ export function NoteImprimable({
 }) {
   const { blocs, tableaux, plafond } = useMemo(() => construire(note, visas), [note, visas]);
   // Toujours en A4 portrait (DG, 07/11/2026) : la police ne dépasse pas la taille qui fait tenir le
-  // tableau en largeur ; elle peut encore baisser pour la mise en page (notes d'enrôlement et de mutation)
-  const base = note.module === "ENROLEMENT" || note.module === "MUTATION" ? ECHELLES : [1];
+  // tableau en largeur ; elle peut encore baisser pour la mise en page
+  // Toutes les notes, affectation et nomination comprises (DG 11/12/2026 : une note de 3 personnes laissait sa page 1 vide)
+  const base = ECHELLES;
   const echelles = base.filter((x) => x <= plafond + 1e-9);
   const essais = echelles.length ? echelles : [plafond];
   const sylfaen = note.entete.police === "Sylfaen";
