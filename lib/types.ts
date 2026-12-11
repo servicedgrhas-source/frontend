@@ -199,6 +199,19 @@ export interface Affectation {
   traitePar: string | null;
   derive: Derive;
   recommandationEnAttente: boolean;
+  /** Note où la personne figure (validée ou signée). */
+  note?: { numero: string | null; statut: string; dateSignature: string | null } | null;
+  /** Notes signées quittées pour changer de département (11/12/2026). */
+  notesQuittees?: {
+    noteId: string;
+    numero: string | null;
+    dateSignature: string | null;
+    departement: string | null;
+    etablissement: string | null;
+    motif: string;
+    le: string;
+    par: string;
+  }[];
 }
 
 export interface Recommandation {

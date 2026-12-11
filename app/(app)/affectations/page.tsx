@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ArrowRightLeft,
   Ban,
   CheckCircle2,
   Download,
@@ -77,7 +78,7 @@ export default function Affectations() {
   const probleme = problemeChoisi ?? (problemeUrl === "bloquant" ? "bloquant" : "");
   const [recherche, setRecherche] = useState("");
   const [action, setAction] = useState<{
-    type: "modifier" | "recommander" | "exclure" | "resoudre" | "anomalies";
+    type: "modifier" | "recommander" | "exclure" | "resoudre" | "anomalies" | "departement";
     aff: Affectation;
     /** Problème cliqué (fenêtre « Régler le problème »). */
     focus?: string;
@@ -756,6 +757,13 @@ export default function Affectations() {
                             Origine : {a.origine}
                           </div>
                         )}
+                        {(a.notesQuittees ?? []).map((q) => (
+                          <div key={q.le} className="text-[11px] text-amber-700" title={`Motif : ${q.motif} — par ${q.par}`}>
+                            A quitté la note n° {q.numero ?? "?"}
+                            {q.dateSignature && ` du ${q.dateSignature.split("-").reverse().join("/")}`} ({q.departement ?? "sans département"}) le{" "}
+                            {new Date(q.le).toLocaleDateString("fr-FR")}
+                          </div>
+                        ))}
                       </td>
                       <td className="max-w-72 text-[11px] leading-relaxed">
                         <Badge ton={STATUT_AFFECTATION[a.statut].ton}>
@@ -834,6 +842,17 @@ export default function Affectations() {
                                 <Ban />
                               </BoutonIcone>
                             </div>
+                          )}
+                        {peut.traiter(profil.role) &&
+                          a.statut === "AFFECTE" &&
+                          a.note?.statut === "SIGNEE" && (
+                            <BoutonIcone
+                              libelle="Changer de département (quitte la note signée)"
+                              ton="vert"
+                              onClick={() => setAction({ type: "departement", aff: a })}
+                            >
+                              <ArrowRightLeft />
+                            </BoutonIcone>
                           )}
                         {peut.traiter(profil.role) && a.statut === "EXCLU" && (
                           <BoutonIcone
@@ -936,6 +955,17 @@ export default function Affectations() {
       {action?.type === "anomalies" && (
         <CorrectionAnomalies
           agent={action.aff.agent}
+          fermer={() => setAction(null)}
+          apres={(texte) => {
+            setAction(null);
+            rafraichir();
+            setMessage({ ton: "vert", texte });
+          }}
+        />
+      )}
+      {action?.type === "departement" && (
+        <ChangerDepartement
+          aff={action.aff}
           fermer={() => setAction(null)}
           apres={(texte) => {
             setAction(null);
@@ -1165,6 +1195,103 @@ function Recommander({
           <Bouton onClick={fermer}>Annuler</Bouton>
           <Bouton variante="principal" onClick={ok}>
             Soumettre au DG
+          </Bouton>
+        </div>
+      </div>
+    </Modale>
+  );
+}
+
+/**
+ * Changer de département après la signature (DG, 11/12/2026) : la personne quitte la note signée
+ * (le papier reste tel quel, la trace est gardée) et redevient prête pour une nouvelle note.
+ */
+function ChangerDepartement({
+  aff,
+  fermer,
+  apres,
+}: {
+  aff: Affectation;
+  fermer: () => void;
+  apres: (texte: React.ReactNode) => void;
+}) {
+  const { refs } = useSession();
+  const [f, setF] = useState({ departementId: "", etablissement: "", structure: "", motif: "" });
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const note = aff.note;
+  const signee = note?.dateSignature ? ` du ${note.dateSignature.split("-").reverse().join("/")}` : "";
+  const nouveau = refs.departements.find((d) => String(d.id) === f.departementId);
+  async function ok() {
+    setEnvoi(true);
+    setErreur(null);
+    try {
+      await api.post(`/affectations/${aff.id}/changer-departement`, {
+        departementId: Number(f.departementId),
+        etablissement: f.etablissement || null,
+        structure: f.structure || null,
+        motif: f.motif,
+      });
+      apres(
+        <>
+          <strong>{aff.agent.nomComplet}</strong> a quitté la note n° {note?.numero ?? "?"} et passe dans le département <strong>{nouveau?.nom}</strong>. Elle est de nouveau
+          « prête » : elle entre dans la note de ce lot en préparation, sinon préparez une nouvelle note (Notes de service › Préparer).
+        </>,
+      );
+    } catch (e) {
+      setErreur((e as Error).message);
+      setEnvoi(false);
+    }
+  }
+  return (
+    <Modale titre={`Changer de département – ${aff.agent.nomComplet}`} ouverte fermer={fermer}>
+      <div className="space-y-3">
+        {erreur && <Alerte>{erreur}</Alerte>}
+        <p className="text-sm leading-relaxed text-zinc-600">
+          Aujourd’hui : <strong>{aff.departement?.nom ?? "sans département"}</strong>
+          {aff.etablissement && <> · {aff.etablissement}</>}, dans la note n° <strong>{note?.numero ?? "?"}</strong>
+          {signee} (signée).
+        </p>
+        <Alerte ton="jaune">
+          La personne <strong>quitte cette note signée</strong> et entre dans une <strong>nouvelle note</strong> de son lot (celle en préparation, ou une note à
+          préparer). Le papier déjà signé ne change pas ; son dossier garde la trace de la note quittée et du motif.
+        </Alerte>
+        <div className="grid grid-cols-2 gap-3">
+          <Champ libelle="Nouveau département *">
+            <Liste
+              value={f.departementId}
+              onChange={(e) => setF({ ...f, departementId: e.target.value, etablissement: "" })}
+              vide="Choisir…"
+              options={refs.departements
+                .filter((d) => d.id !== aff.departementId)
+                .map((d) => ({ valeur: d.id, libelle: d.nom }))}
+            />
+          </Champ>
+          {aff.typeNote === "PERS_ADM" && (
+            <Champ libelle="Structure administrative">
+              <SaisieReferentiel
+                liste="STRUCTURE"
+                valeur={f.structure}
+                changer={(v) => setF({ ...f, structure: v })}
+                placeholder={nouveau ? `Vide : DDEPPSA ${nouveau.nom}` : "Ex. DGEB, DDEPPSA…"}
+              />
+            </Champ>
+          )}
+          <Champ libelle="Établissement" className="col-span-2">
+            <ChoixEtablissement
+              departementId={f.departementId ? Number(f.departementId) : null}
+              valeur={f.etablissement}
+              changer={(v) => setF({ ...f, etablissement: v })}
+            />
+          </Champ>
+        </div>
+        <Champ libelle="Motif *" aide="Ex. oublié lors de la répartition, rapprochement de conjoint, décision du DG…">
+          <Zone value={f.motif} onChange={(e) => setF({ ...f, motif: e.target.value })} rows={2} />
+        </Champ>
+        <div className="flex justify-end gap-2">
+          <Bouton onClick={fermer}>Annuler</Bouton>
+          <Bouton variante="principal" disabled={envoi || !f.departementId || f.motif.trim().length < 5} onClick={ok}>
+            Changer de département
           </Bouton>
         </div>
       </div>
