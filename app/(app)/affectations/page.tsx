@@ -1224,10 +1224,22 @@ function ChangerDepartement({
     etablissement: "",
     structure: "",
     motif: "",
+    // Grade au personnel administratif : celui déjà choisi pour elle, sinon à choisir (DG, 11/12/2026)
+    gradeCode: aff.typeNote === "PERS_ADM" ? (aff.agent.gradeChoisi?.code ?? "") : "",
   });
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const note = aff.note;
+  // Grades que permet son diplôme (Règles des diplômes et grades) : celui du diplôme et les autres rattachés
+  const regle = refs.regles.find((r) => r.code === aff.agent.diplomeCode);
+  const gradesPermis = [regle?.gradeCode, ...(regle?.gradesAutres ?? [])].filter((c): c is string => !!c);
+  const nomGrade = (code: string | null | undefined) => {
+    const g = (refs.grades ?? []).find((x) => x.code === code);
+    return g ? `${g.libelle} (${g.abreviation}) · cat. ${g.categorie ?? "?"}` : (code ?? "aucun");
+  };
+  const versAdm = f.typeNote === "PERS_ADM";
+  // Quitte le personnel administratif avec un grade choisi : retour au grade de son diplôme
+  const repriseGrade = !versAdm && aff.typeNote === "PERS_ADM" && !!aff.agent.gradeChoisi;
   const signee = note?.dateSignature ? ` du ${note.dateSignature.split("-").reverse().join("/")}` : "";
   const nouveau = refs.departements.find((d) => String(d.id) === f.departementId);
   const libelleNote = (t: string) => refs.typesNote.find((x) => x.code === t)?.libelle ?? t;
@@ -1244,11 +1256,13 @@ function ChangerDepartement({
         etablissement: f.etablissement || null,
         structure: f.typeNote === "PERS_ADM" ? f.structure || null : null,
         motif: f.motif,
+        gradeCode: versAdm ? f.gradeCode : null,
       });
       apres(
         <>
           <strong>{aff.agent.nomComplet}</strong> a quitté la note n° {note?.numero ?? "?"} : elle va dans la note <strong>{libelleNote(f.typeNote)}</strong>,
-          département <strong>{nouveau?.nom}</strong>. Elle est de nouveau « prête » : elle entre dans la note de ce lot en préparation, sinon préparez une
+          département <strong>{nouveau?.nom}</strong>
+          {versAdm ? <>, grade <strong>{nomGrade(f.gradeCode)}</strong></> : repriseGrade ? <>, avec le grade de son diplôme</> : null}. Elle est de nouveau « prête » : elle entre dans la note de ce lot en préparation, sinon préparez une
           nouvelle note (bouton « Préparer les notes de ce lot »).
         </>,
       );
@@ -1292,6 +1306,32 @@ function ChangerDepartement({
               }))}
             />
           </Champ>
+          {versAdm && (
+            <Champ
+              libelle="Grade *"
+              className="col-span-2"
+              aide={`Grades que permet son diplôme (${regle?.libelle ?? aff.agent.diplomeCode ?? "sans diplôme"}). Un autre grade se rattache au diplôme dans Règles des diplômes et grades.`}
+            >
+              {gradesPermis.length ? (
+                <Liste
+                  value={f.gradeCode}
+                  onChange={(e) => setF({ ...f, gradeCode: e.target.value })}
+                  vide="— Choisir le grade —"
+                  options={gradesPermis.map((c) => ({ valeur: c, libelle: c === regle?.gradeCode ? `${nomGrade(c)} — grade du diplôme` : nomGrade(c) }))}
+                />
+              ) : (
+                <div className="rounded-xl bg-or-100/40 px-3 py-2 text-[13px] text-zinc-700">
+                  Aucun grade n’est rattaché à son diplôme : rattachez-en un dans Administration › Règles des diplômes et grades.
+                </div>
+              )}
+            </Champ>
+          )}
+          {repriseGrade && (
+            <p className="col-span-2 text-[12px] text-zinc-500">
+              Elle quitte le personnel administratif : elle reprend le grade de son diplôme, <strong>{nomGrade(regle?.gradeCode)}</strong> (au lieu de{" "}
+              {aff.agent.gradeChoisi?.abreviation}).
+            </p>
+          )}
           {f.typeNote === "PERS_ADM" && (
             <Champ libelle="Structure administrative" className="col-span-2">
               <SaisieReferentiel
@@ -1314,9 +1354,10 @@ function ChangerDepartement({
           <Zone value={f.motif} onChange={(e) => setF({ ...f, motif: e.target.value })} rows={2} />
         </Champ>
         {!change && <p className="text-[12px] text-zinc-500">Choisissez un autre département, une autre note, ou les deux.</p>}
+        {change && versAdm && !f.gradeCode && <p className="text-[12px] text-zinc-500">Choisissez son grade au personnel administratif.</p>}
         <div className="flex justify-end gap-2">
           <Bouton onClick={fermer}>Annuler</Bouton>
-          <Bouton variante="principal" disabled={envoi || !f.departementId || !change || f.motif.trim().length < 5} onClick={ok}>
+          <Bouton variante="principal" disabled={envoi || !f.departementId || !change || f.motif.trim().length < 5 || (versAdm && !f.gradeCode)} onClick={ok}>
             {autreNote && !autreDep ? "Changer de note" : autreDep && !autreNote ? "Changer de département" : "Enregistrer le changement"}
           </Bouton>
         </div>

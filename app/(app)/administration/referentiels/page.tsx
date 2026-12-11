@@ -1,8 +1,8 @@
 "use client";
 
-import { Download, PencilLine, Plus, Trash2 } from "lucide-react";
+import { Download, PencilLine, Plus, Settings2, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, cx, useConfirmation } from "@/components/ui";
@@ -57,9 +57,8 @@ export default function Referentiels() {
   const niveaux = useApi<Valeur[]>(["NIVEAU", "PROGRAMME"].includes(type) ? "/referentiels/valeurs?type=NIVEAU" : null);
   const series = useApi<Valeur[]>(["NIVEAU", "PROGRAMME"].includes(type) ? "/referentiels/valeurs?type=SERIE" : null);
   const [niveauEdite, setNiveauEdite] = useState<Partial<Valeur> | null>(null);
-  // Un niveau cliqué dans la vue d'ensemble des quotas : ouvert dans le tableau de saisie
-  const [demandeQuota, setDemandeQuota] = useState<{ cycle: string; niveau: string; n: number } | null>(null);
-  const saisieQuota = useRef<HTMLDivElement>(null);
+  // Saisie du quota horaire d'un niveau : dans une fenêtre (« Ajouter » ou crayon d'un niveau)
+  const [saisieQuota, setSaisieQuota] = useState<{ cycle: string; niveau: string } | null>(null);
   // Échelles : la suivante se choisit parmi les autres
   const echelles = useApi<Valeur[]>("/referentiels/valeurs?type=ECHELLE");
   const [edition, setEdition] = useState<Partial<Valeur> | null>(null);
@@ -134,12 +133,17 @@ export default function Referentiels() {
       <Carte
         titre={t?.libelle ?? ""}
         actions={
-          // Quotas horaires : la saisie se fait dans le tableau d'un niveau (une seule façon de faire)
-          dg &&
-          type !== "PROGRAMME" && (
+          // Quotas horaires : « Ajouter » ouvre la fenêtre de saisie, qui demande le cycle puis le niveau
+          dg && (
             <Bouton
               variante="principal"
-              onClick={() => (type === "NIVEAU" ? setNiveauEdite({ type, actif: true, donnees: {}, parent: null }) : setEdition({ type, actif: true, donnees: {}, parent: parCycle ? cycle || null : null }))}
+              onClick={() =>
+                type === "PROGRAMME"
+                  ? setSaisieQuota({ cycle: "", niveau: "" })
+                  : type === "NIVEAU"
+                    ? setNiveauEdite({ type, actif: true, donnees: {}, parent: null })
+                    : setEdition({ type, actif: true, donnees: {}, parent: parCycle ? cycle || null : null })
+              }
             >
               <Plus /> Ajouter
             </Bouton>
@@ -153,24 +157,16 @@ export default function Referentiels() {
             {parCycle && <Liste value={cycle} onChange={(e) => setCycle(e.target.value)} vide="Tous les cycles" options={(cycles.donnees ?? []).map((c) => ({ valeur: c.code, libelle: c.libelle }))} />}
           </div>
         )}
-        {type === "PROGRAMME" && (
-          <div ref={saisieQuota} className="scroll-mt-24">
-            <QuotaHoraire cycles={cycles.donnees ?? []} demande={demandeQuota} dg={dg} apres={rechargerTout} />
-          </div>
-        )}
         {!valeurs.donnees ? (
           <Chargement />
-        ) : !valeurs.donnees.length && type !== "NIVEAU" ? (
+        ) : !valeurs.donnees.length && type !== "NIVEAU" && type !== "PROGRAMME" ? (
           <Vide>Aucune valeur.</Vide>
         ) : type === "PROGRAMME" ? (
           <Programmes
             valeurs={valeurs.donnees}
             cycles={cycles.donnees ?? []}
             niveaux={niveaux.donnees ?? []}
-            choisir={(cycleCode, niveau) => {
-              setDemandeQuota((x) => ({ cycle: cycleCode, niveau, n: (x?.n ?? 0) + 1 }));
-              saisieQuota.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-            }}
+            choisir={dg ? (cycleCode, niveau) => setSaisieQuota({ cycle: cycleCode, niveau }) : undefined}
             modifierNiveau={dg ? setNiveauEdite : undefined}
           />
         ) : type === "NIVEAU" ? (
@@ -191,6 +187,7 @@ export default function Referentiels() {
           }}
         />
       )}
+      {saisieQuota && <QuotaHoraire cycles={cycles.donnees ?? []} depart={saisieQuota} dg={dg} fermer={() => setSaisieQuota(null)} apres={rechargerTout} />}
       {niveauEdite && (
         <EditionNiveau
           v={niveauEdite}
@@ -292,28 +289,21 @@ const POLYVALENTS = ["PRESCOLAIRE", "PRIMAIRE", "ALPHABETISATION", "RESCOLARISAT
  * niveau, puis on écrit les heures et le coefficient de chaque matière du cycle. Une case vide
  * retire la matière de ce niveau. Plus aucun code à taper.
  */
-function QuotaHoraire({ cycles, demande, dg, apres }: { cycles: Valeur[]; demande: { cycle: string; niveau: string; n: number } | null; dg: boolean; apres: () => void }) {
-  const [cycle, setCycle] = useState(demande?.cycle || "COLLEGE");
-  const [niveau, setNiveau] = useState("");
+/**
+ * Saisie du quota horaire d'un niveau, dans une fenêtre (DG, 11/12/2026) : ouverte par « Ajouter »
+ * (on choisit le cycle, puis le niveau) ou par le crayon d'un niveau de la vue d'ensemble.
+ */
+function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[]; depart: { cycle: string; niveau: string }; dg: boolean; fermer: () => void; apres: () => void }) {
+  const [cycle, setCycle] = useState(depart.cycle);
+  const [niveau, setNiveau] = useState(depart.niveau);
   // Seules les cases changées depuis le dernier enregistrement ; les autres montrent la base
   const [saisie, setSaisie] = useState<Record<string, { heures?: string; coefficient?: string }>>({});
-  const [demandeVue, setDemandeVue] = useState(demande?.n ?? 0);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const q = useApi<Quota>(cycle ? `/referentiels/quota-horaire${qs({ cycle, niveau })}` : null);
   const d = q.donnees && q.donnees.cycle === cycle && (q.donnees.niveau ?? "") === niveau ? q.donnees : null;
   const modifie = Object.keys(saisie).length > 0;
-  // Un niveau cliqué dans la vue d'ensemble : ouvert ici (sauf heures écrites non enregistrées)
-  if (demande && demande.n !== demandeVue) {
-    setDemandeVue(demande.n);
-    if (!modifie || window.confirm("Les heures écrites pour ce niveau ne sont pas enregistrées. Ouvrir l’autre niveau quand même ?")) {
-      setCycle(demande.cycle);
-      setNiveau(demande.niveau);
-      setSaisie({});
-      setMessage(null);
-    }
-  }
   const valeur = (m: Quota["matieres"][number], k: "heures" | "coefficient") => saisie[m.code]?.[k] ?? (m[k] === null ? "" : String(m[k]).replace(".", ","));
   const nombre = (t: string) => {
     const x = Number(t.replace(",", ".").trim());
@@ -324,6 +314,10 @@ function QuotaHoraire({ cycles, demande, dg, apres }: { cycles: Valeur[]; demand
   const changer = (m: string, k: "heures" | "coefficient", v: string) => {
     setSaisie({ ...saisie, [m]: { ...saisie[m], [k]: v } });
     setMessage(null);
+  };
+  const quitter = () => {
+    if (modifie && !window.confirm("Les heures écrites ne sont pas enregistrées. Fermer quand même ?")) return;
+    fermer();
   };
   const enregistrer = async () => {
     setErreur(null);
@@ -345,91 +339,90 @@ function QuotaHoraire({ cycles, demande, dg, apres }: { cycles: Valeur[]; demand
     }
   };
   return (
-    <div className="mb-6 rounded-lg border border-zinc-200 p-4">
-      <div className="mb-1 text-[13px] font-semibold">Saisir le quota horaire d’un niveau</div>
-      <p className="mb-3 text-[12px] text-zinc-500">
-        Choisissez le cycle et le niveau (ou cliquez sur un niveau dans les tableaux plus bas), puis écrivez les heures par semaine et le coefficient de chaque matière. Une case d’heures vide retire la
-        matière de ce niveau.
-      </p>
-      <div className="mb-3 grid gap-3 sm:grid-cols-2">
-        <Champ libelle="Cycle">
-          <Liste
-            value={cycle}
-            onChange={(e) => {
-              if (modifie && !window.confirm("Les heures écrites pour ce niveau ne sont pas enregistrées. Changer de cycle quand même ?")) return;
-              setCycle(e.target.value);
-              setNiveau("");
-              setSaisie({});
-              setMessage(null);
-            }}
-            options={cycles.map((c) => ({ valeur: c.code, libelle: c.libelle }))}
-          />
-        </Champ>
-        <Champ libelle="Niveau">
-          <Liste
-            value={niveau}
-            onChange={(e) => {
-              if (modifie && !window.confirm("Les heures écrites pour ce niveau ne sont pas enregistrées. Changer de niveau quand même ?")) return;
-              setNiveau(e.target.value);
-              setSaisie({});
-              setMessage(null);
-            }}
-            vide="— Choisir un niveau —"
-            options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} (${n.code}) · ${n.matieres ? `${n.matieres} matière(s), ${String(n.heures).replace(".", ",")} h` : "rien de saisi"}` }))}
-          />
-        </Champ>
-      </div>
-      {POLYVALENTS.includes(cycle) && (
-        <p className="mb-3 rounded bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
-          Dans ce cycle, un maître tient toute sa classe : le besoin en enseignants se compte en classes. Le quota horaire y est gardé comme référence, il ne change aucun chiffre.
-        </p>
-      )}
-      {q.donnees?.cycle === cycle && !q.donnees.niveaux.length && <Vide>Aucun niveau dans ce cycle : ajoutez-les d’abord dans l’onglet « Niveaux ».</Vide>}
-      {niveau && !d && <Chargement />}
-      {niveau && d && !d.matieres.length && <Vide>Aucune matière dans ce cycle : ajoutez-les d’abord dans l’onglet « Matières ».</Vide>}
-      {niveau && d && d.matieres.length > 0 && (
-        <>
-          <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
-          {erreur && <Alerte>{erreur}</Alerte>}
-          <Tableau>
-            <thead>
-              <tr>
-                <th>Matière</th>
-                <th className="w-36">Heures par semaine</th>
-                <th className="w-28">Coefficient</th>
-              </tr>
-            </thead>
-            <tbody>
-              {d.matieres.map((m) => (
-                <tr key={m.code}>
-                  <td>
-                    {m.libelle} <span className="text-[11px] text-zinc-400">{m.code}</span>
-                  </td>
-                  <td>
-                    <Saisie inputMode="decimal" disabled={!dg} value={valeur(m, "heures")} onChange={(e) => changer(m.code, "heures", e.target.value)} placeholder="—" className="text-right" />
-                  </td>
-                  <td>
-                    <Saisie inputMode="numeric" disabled={!dg} value={valeur(m, "coefficient")} onChange={(e) => changer(m.code, "coefficient", e.target.value)} placeholder="—" className="text-right" />
-                  </td>
+    <Modale titre={choisi ? `Quota horaire : ${choisi.libelle}` : "Quota horaire d’un niveau"} ouverte fermer={quitter} large>
+      <div className="space-y-3 text-[13px]">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Champ libelle="1. Cycle">
+            <Liste
+              value={cycle}
+              onChange={(e) => {
+                if (modifie && !window.confirm("Les heures écrites ne sont pas enregistrées. Changer de cycle quand même ?")) return;
+                setCycle(e.target.value);
+                setNiveau("");
+                setSaisie({});
+                setMessage(null);
+              }}
+              vide="— Choisir un cycle —"
+              options={cycles.map((c) => ({ valeur: c.code, libelle: c.libelle }))}
+            />
+          </Champ>
+          <Champ libelle="2. Niveau">
+            <Liste
+              value={niveau}
+              disabled={!cycle}
+              onChange={(e) => {
+                if (modifie && !window.confirm("Les heures écrites ne sont pas enregistrées. Changer de niveau quand même ?")) return;
+                setNiveau(e.target.value);
+                setSaisie({});
+                setMessage(null);
+              }}
+              vide="— Choisir un niveau —"
+              options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} · ${n.matieres ? `${n.matieres} matière(s), ${String(n.heures).replace(".", ",")} h` : "rien de saisi"}` }))}
+            />
+          </Champ>
+        </div>
+        {POLYVALENTS.includes(cycle) && (
+          <p className="rounded bg-amber-50 px-3 py-2 text-[12px] text-amber-800">
+            Dans ce cycle, un maître tient toute sa classe : le besoin en enseignants se compte en classes. Le quota horaire y est gardé comme référence, il ne change aucun chiffre.
+          </p>
+        )}
+        {q.donnees?.cycle === cycle && !q.donnees.niveaux.length && <Vide>Aucun niveau dans ce cycle : ajoutez-les d’abord dans l’onglet « Niveaux ».</Vide>}
+        {niveau && !d && <Chargement />}
+        {niveau && d && !d.matieres.length && <Vide>Aucune matière dans ce cycle : ajoutez-les d’abord dans l’onglet « Matières ».</Vide>}
+        {niveau && d && d.matieres.length > 0 && (
+          <>
+            <p className="text-[12px] text-zinc-500">Heures par semaine et coefficient de chaque matière. Une case d’heures vide retire la matière de ce niveau.</p>
+            <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
+            {erreur && <Alerte>{erreur}</Alerte>}
+            <Tableau>
+              <thead>
+                <tr>
+                  <th>Matière</th>
+                  <th className="w-36 text-center">Heures par semaine</th>
+                  <th className="w-28 text-center">Coefficient</th>
                 </tr>
-              ))}
-              <tr>
-                <td className="font-semibold">Total par semaine</td>
-                <td className="text-right font-semibold tabular-nums">{String(Math.round(total * 100) / 100).replace(".", ",")} h</td>
-                <td />
-              </tr>
-            </tbody>
-          </Tableau>
-          {dg && (
-            <div className="mt-3 flex justify-end">
-              <Bouton variante="principal" disabled={!modifie || envoi} onClick={enregistrer}>
-                {envoi ? "Enregistrement…" : `Enregistrer ${choisi?.libelle ?? niveau}`}
-              </Bouton>
-            </div>
+              </thead>
+              <tbody>
+                {d.matieres.map((m) => (
+                  <tr key={m.code}>
+                    <td>{m.libelle}</td>
+                    <td>
+                      <Saisie inputMode="decimal" disabled={!dg} value={valeur(m, "heures")} onChange={(e) => changer(m.code, "heures", e.target.value)} placeholder="—" className="text-center tabular-nums" />
+                    </td>
+                    <td>
+                      <Saisie inputMode="numeric" disabled={!dg} value={valeur(m, "coefficient")} onChange={(e) => changer(m.code, "coefficient", e.target.value)} placeholder="—" className="text-center tabular-nums" />
+                    </td>
+                  </tr>
+                ))}
+                <tr>
+                  <td className="font-semibold">Total par semaine</td>
+                  <td className="text-center font-semibold tabular-nums">{String(Math.round(total * 100) / 100).replace(".", ",")} h</td>
+                  <td />
+                </tr>
+              </tbody>
+            </Tableau>
+          </>
+        )}
+        <div className="flex justify-end gap-2 pt-1">
+          <Bouton onClick={quitter}>Fermer</Bouton>
+          {dg && niveau && d && d.matieres.length > 0 && (
+            <Bouton variante="principal" disabled={!modifie || envoi} onClick={enregistrer}>
+              {envoi ? "Enregistrement…" : `Enregistrer ${choisi?.libelle ?? niveau}`}
+            </Bouton>
           )}
-        </>
-      )}
-    </div>
+        </div>
+      </div>
+    </Modale>
   );
 }
 
@@ -441,11 +434,12 @@ const rangNiveau = (a: Valeur, b: Valeur) =>
   a.libelle.localeCompare(b.libelle, "fr");
 /** « 1re année », « 2e année »… */
 const annee = (n: number) => (n === 1 ? "1re année" : `${n}e année`);
+const heures = (x: unknown) => `${String(Math.round(Number(x ?? 0) * 100) / 100).replace(".", ",")} h`;
 
 /**
- * Vue d'ensemble des quotas horaires : un tableau par cycle (dans l'ordre des cycles), niveaux en
- * lignes dans l'ordre des années d'études (6e, 5e, 4e, 3e ; seconde, première, terminale), matières
- * en colonnes. Un clic sur un niveau l'ouvre dans le tableau de saisie (11/12/2026).
+ * Quotas horaires en consultation (DG, 11/12/2026) : on choisit un cycle, seul ce cycle s'affiche
+ * (ses niveaux en lignes, ses matières en colonnes) ; on choisit un niveau, seul son détail
+ * s'affiche (matière, heures par semaine, coefficient). La saisie se fait dans une fenêtre.
  */
 function Programmes({
   valeurs,
@@ -457,90 +451,145 @@ function Programmes({
   valeurs: Valeur[];
   cycles: Valeur[];
   niveaux: Valeur[];
-  choisir: (cycle: string, niveau: string) => void;
+  choisir?: (cycle: string, niveau: string) => void;
   modifierNiveau?: (v: Valeur) => void;
 }) {
-  const parCycle = new Map<string, Valeur[]>();
-  for (const v of valeurs) parCycle.set(v.parent ?? "", [...(parCycle.get(v.parent ?? "") ?? []), v]);
-  const rangCycle = (c: string) => {
-    const i = cycles.findIndex((x) => x.code === c);
-    return i < 0 ? 999 : i;
-  };
+  // Cycle montré au départ : le premier qui a des heures saisies
+  const defaut = cycles.find((c) => valeurs.some((v) => v.parent === c.code))?.code ?? cycles[0]?.code ?? "";
+  const [choixCycle, setChoixCycle] = useState("");
+  const [niveau, setNiveau] = useState("");
+  const cycle = choixCycle || defaut;
+  const liste = valeurs.filter((v) => (v.parent ?? "") === cycle);
+  const duCycle = niveaux.filter((n) => n.parent === cycle).sort(rangNiveau);
+  const codes = [...new Set(liste.map((v) => String(v.donnees.niveau)))];
+  // Les niveaux connus dans leur ordre, puis ceux qui ne sont plus dans la liste des niveaux
+  const ordonnes = [...duCycle.filter((n) => codes.includes(n.code)), ...codes.filter((c) => !duCycle.some((n) => n.code === c)).map((c) => ({ code: c, libelle: c }) as Valeur)];
+  const matieres = [...new Set(liste.map((v) => v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)))];
+  const cellule = (n: string, m: string) => liste.find((v) => String(v.donnees.niveau) === n && (v.libelle.split(" · ")[1] ?? "") === m);
+  const choisiNiveau = [...duCycle, ...ordonnes].find((n) => n.code === niveau);
+  const lignesNiveau = liste.filter((v) => String(v.donnees.niveau) === niveau);
+  const crayon = (n: Valeur) =>
+    choisir && (
+      <BoutonIcone libelle={`Saisir les heures de « ${n.libelle} »`} onClick={() => choisir(cycle, n.code)}>
+        <PencilLine />
+      </BoutonIcone>
+    );
   return (
-    <div className="space-y-6">
-      {[...parCycle.entries()]
-        .sort(([a], [b]) => rangCycle(a) - rangCycle(b))
-        .map(([cycle, liste]) => {
-          const duCycle = niveaux.filter((n) => n.parent === cycle);
-          const codes = [...new Set(liste.map((v) => String(v.donnees.niveau)))];
-          // Les niveaux connus dans leur ordre, puis ceux qui ne sont plus dans la liste des niveaux
-          const ordonnes = [
-            ...[...duCycle].sort(rangNiveau).filter((n) => codes.includes(n.code)),
-            ...codes.filter((c) => !duCycle.some((n) => n.code === c)).map((c) => ({ code: c, libelle: c }) as Valeur),
-          ];
-          const matieres = [...new Set(liste.map((v) => v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)))];
-          const cellule = (n: string, m: string) => liste.find((v) => String(v.donnees.niveau) === n && (v.libelle.split(" · ")[1] ?? "") === m);
-          return (
-            <div key={cycle}>
-              <div className="mb-2 text-[13px] font-semibold">{cycles.find((c) => c.code === cycle)?.libelle ?? cycle}</div>
-              <Tableau>
-                <thead>
-                  <tr>
-                    <th>Niveau</th>
-                    {matieres.map((m) => (
-                      <th key={m}>{m}</th>
-                    ))}
-                    <th>Total / semaine</th>
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Champ libelle="Cycle">
+          <Liste
+            value={cycle}
+            onChange={(e) => {
+              setChoixCycle(e.target.value);
+              setNiveau("");
+            }}
+            options={cycles.map((c) => ({ valeur: c.code, libelle: c.libelle }))}
+          />
+        </Champ>
+        <Champ libelle="Niveau">
+          <Liste
+            value={niveau}
+            onChange={(e) => setNiveau(e.target.value)}
+            vide="Tous les niveaux du cycle"
+            options={duCycle.map((n) => ({ valeur: n.code, libelle: `${n.libelle}${codes.includes(n.code) ? "" : " · rien de saisi"}` }))}
+          />
+        </Champ>
+      </div>
+
+      {niveau ? (
+        // Un niveau : son détail seulement
+        <div>
+          <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold">
+            {choisiNiveau?.libelle ?? niveau}
+            {choisiNiveau && crayon(choisiNiveau)}
+          </div>
+          {!lignesNiveau.length ? (
+            <Vide>Rien de saisi pour ce niveau.{choisir ? " Le crayon ouvre la saisie de ses heures." : ""}</Vide>
+          ) : (
+            <Tableau>
+              <thead>
+                <tr>
+                  <th>Matière</th>
+                  <th className="w-40 text-center">Heures par semaine</th>
+                  <th className="w-28 text-center">Coefficient</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lignesNiveau.map((v) => (
+                  <tr key={v.id}>
+                    <td>{v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)}</td>
+                    <td className="text-center tabular-nums">{heures(v.donnees.heures)}</td>
+                    <td className="text-center tabular-nums">{v.donnees.coefficient ? String(v.donnees.coefficient) : "—"}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {ordonnes.map((n) => {
-                    const total = liste.filter((v) => String(v.donnees.niveau) === n.code).reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0);
+                ))}
+                <tr>
+                  <td className="font-semibold">Total par semaine</td>
+                  <td className="text-center font-semibold tabular-nums">{heures(lignesNiveau.reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0))}</td>
+                  <td />
+                </tr>
+              </tbody>
+            </Tableau>
+          )}
+        </div>
+      ) : !ordonnes.length ? (
+        <Vide>Rien de saisi pour ce cycle.{choisir ? " Le bouton « Ajouter » ouvre la saisie d’un niveau." : ""}</Vide>
+      ) : (
+        // Tout le cycle : niveaux en lignes, matières en colonnes
+        <Tableau>
+          <thead>
+            <tr>
+              <th>Niveau</th>
+              {matieres.map((m) => (
+                <th key={m} className="text-center">
+                  {m}
+                </th>
+              ))}
+              <th className="text-center">Total / semaine</th>
+            </tr>
+          </thead>
+          <tbody>
+            {ordonnes.map((n) => {
+              const total = liste.filter((v) => String(v.donnees.niveau) === n.code).reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0);
+              return (
+                <tr key={n.code}>
+                  <td className="whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1">
+                      <button type="button" onClick={() => setNiveau(n.code)} title="Voir le détail de ce niveau" className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline">
+                        {n.libelle}
+                      </button>
+                      {crayon(n)}
+                      {modifierNiveau && n.id && (
+                        <BoutonIcone libelle={`Renommer ou supprimer le niveau « ${n.libelle} »`} onClick={() => modifierNiveau(n)}>
+                          <Settings2 />
+                        </BoutonIcone>
+                      )}
+                    </span>
+                  </td>
+                  {matieres.map((m) => {
+                    const c = cellule(n.code, m);
                     return (
-                      <tr key={n.code}>
-                        <td className="whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => choisir(cycle, n.code)}
-                              title="Ouvrir ce niveau dans le tableau de saisie, plus haut"
-                              className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline"
-                            >
-                              {n.libelle}
-                            </button>
-                            {modifierNiveau && n.id && (
-                              <BoutonIcone libelle={`Modifier ou supprimer le niveau « ${n.libelle} »`} onClick={() => modifierNiveau(n)}>
-                                <PencilLine />
-                              </BoutonIcone>
-                            )}
-                          </span>
-                        </td>
-                        {matieres.map((m) => {
-                          const c = cellule(n.code, m);
-                          return (
-                            <td key={m} className="text-center text-[12px]">
-                              {c ? (
-                                <button type="button" onClick={() => choisir(cycle, n.code)} className="rounded px-1 hover:bg-marque-50">
-                                  {String(c.donnees.heures).replace(".", ",")} h {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
-                                </button>
-                              ) : (
-                                <span className="text-zinc-300">—</span>
-                              )}
-                            </td>
-                          );
-                        })}
-                        <td className="text-center font-medium tabular-nums">{String(Math.round(total * 10) / 10).replace(".", ",")} h</td>
-                      </tr>
+                      <td key={m} className="text-center text-[12px] tabular-nums">
+                        {c ? (
+                          <>
+                            {heures(c.donnees.heures)} {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
+                          </>
+                        ) : (
+                          <span className="text-zinc-300">—</span>
+                        )}
+                      </td>
                     );
                   })}
-                </tbody>
-              </Tableau>
-            </div>
-          );
-        })}
+                  <td className="text-center font-medium tabular-nums">{heures(total)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Tableau>
+      )}
       <p className="text-[11px] text-zinc-400">
-        Vue d’ensemble : heures par semaine et coefficient (« c ») de chaque matière à chaque niveau. Cliquez sur un niveau pour corriger ses heures dans le tableau de saisie ; le crayon le renomme ou le
-        supprime.
+        Heures par semaine et coefficient (« c ») de chaque matière. Cliquez sur un niveau pour ne voir que lui
+        {choisir ? " ; le crayon ouvre la saisie de ses heures, la roue renomme ou supprime le niveau" : ""}.
       </p>
     </div>
   );
