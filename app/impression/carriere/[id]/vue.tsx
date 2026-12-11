@@ -5,6 +5,7 @@ import { useEffect, useMemo } from "react";
 import { EnteteOfficielle, SignatureOfficielle, editeLe } from "@/components/impression-officielle";
 import { PagesA4, StyleImpressionA4, type Bloc, type Tableau } from "@/components/pages-a4";
 import { dateEntree, dateFr, type DossierCarriere, echelonEnClair, GENRES, LIBELLE_ENTREE, retraiteEnClair } from "@/components/recensement/carriere";
+import { appreciation } from "@/components/recensement/evaluation";
 import { Alerte, Bouton, Chargement } from "@/components/ui";
 import { lireSession, useApi } from "@/lib/api";
 
@@ -259,7 +260,7 @@ function construire(d: DossierCarriere) {
         <div className="mt-3">
           {titre("5. Évaluations successives")}
           <div className="mb-1 text-[9pt] italic text-zinc-700">
-            {evaluations.length ? `Les ${evaluations.length > 1 ? `${evaluations.length} dernières évaluations validées` : "dernière évaluation validée"}, notées de 1 (très faible) à 5 (excellent).` : "Aucune évaluation validée."}
+            {evaluations.length ? `Les dernières évaluations validées (${evaluations.length} à ce jour), notées de 1 (très faible) à 5 (excellent).` : "Aucune évaluation validée."}
           </div>
         </div>
       ),
@@ -274,8 +275,14 @@ function construire(d: DossierCarriere) {
             {dateFr(e.date)}
             <div className="text-[7.5pt]">({e.annee})</div>
           </td>
-          <td className="text-center">{e.professionnelle}/5</td>
-          <td className="text-center">{e.sociale}/5</td>
+          <td className="text-center">
+            {e.professionnelle}/5
+            <div className="text-[7.5pt]">{appreciation(Number(e.professionnelle))}</div>
+          </td>
+          <td className="text-center">
+            {e.sociale}/5
+            <div className="text-[7.5pt]">{appreciation(Number(e.sociale))}</div>
+          </td>
           <td className="text-center">
             <strong>{String(e.globale).replace(".", ",")}/5</strong>
             <div className="text-[7.5pt]">{e.appreciation}</div>
