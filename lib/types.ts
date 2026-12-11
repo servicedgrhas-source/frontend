@@ -206,6 +206,7 @@ export interface Affectation {
     noteId: string;
     numero: string | null;
     dateSignature: string | null;
+    typeNote?: string;
     departement: string | null;
     etablissement: string | null;
     motif: string;

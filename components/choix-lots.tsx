@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, ArchiveRestore, Check } from "lucide-react";
+import { Archive, ArchiveRestore, Check, CheckSquare } from "lucide-react";
 import { useState } from "react";
 import { Aide, Badge, Segments } from "@/components/ui";
 import { romain } from "@/lib/libelles";
@@ -84,6 +84,24 @@ export function ChoixLots({
         <div className="mb-2 flex flex-wrap items-center gap-3">
           <span className="text-[13px] font-medium text-zinc-600">2. Lot(s) à traiter</span>
           <span className="text-[12px] text-zinc-400">Cliquez sur un lot ; cliquez sur un autre pour les traiter ensemble (ex. décrets lots III et IV).</span>
+          {visibles.length > 1 &&
+            (visibles.every((l) => selection.includes(l.numero)) ? (
+              <button
+                type="button"
+                className="rounded-xl px-2.5 py-1 text-[12px] font-semibold text-zinc-600 ring-1 ring-zinc-200 hover:bg-zinc-50"
+                onClick={() => choisir(plusRecent ? [plusRecent.numero] : [])}
+              >
+                Tout décocher (garder le plus récent)
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-marque-50 px-2.5 py-1 text-[12px] font-semibold text-marque-700 ring-1 ring-marque-200 hover:bg-marque-100"
+                onClick={() => choisir(visibles.map((l) => l.numero))}
+              >
+                <CheckSquare className="size-3.5" /> Tout cocher ({visibles.length} lots)
+              </button>
+            ))}
           {archives > 0 && (
             <label className="ml-auto flex items-center gap-1.5 text-[12px] text-zinc-500">
               <input type="checkbox" checked={voirArchives} onChange={(e) => setVoirArchives(e.target.checked)} />

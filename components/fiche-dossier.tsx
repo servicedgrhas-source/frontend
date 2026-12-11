@@ -2,10 +2,10 @@
 
 import { ArrowRight, Check, Circle, FileText, History, Paperclip, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, BoutonIcone, Chargement, Modale, ZoneFichier, useConfirmation } from "@/components/ui";
-import { api, useApi } from "@/lib/api";
+import { api, prelire, useApi } from "@/lib/api";
 import { dateCourte, peut, STATUT_NOTE } from "@/lib/libelles";
 import type { StatutNote } from "@/lib/types";
 
@@ -104,11 +104,39 @@ const ACTIONS: Record<string, string> = {
   MODIFICATION_AFFECTATION: "Affectation modifiée",
 };
 
+/** Dossier lu d'avance, au survol du nom : il s'ouvre aussitôt au clic. */
+export function prechargerDossier(id: string) {
+  prelire(`/dossiers/${id}`);
+  prelire(`/dossiers/${id}/pieces`);
+}
+
+const OUVRIR_DOSSIER = "dgrhas:ouvrir-dossier";
+
+/**
+ * Ouvre le dossier sans redessiner la page qui l'appelle (DG 11/12/2026 : sur une liste de
+ * centaines de lignes, ouvrir la fenêtre redessinait toute la liste et prenait plusieurs secondes).
+ * La fenêtre est tenue par <FenetreDossier />, placée une fois dans la page.
+ */
+export function ouvrirDossier(id: string, nom?: string) {
+  window.dispatchEvent(new CustomEvent(OUVRIR_DOSSIER, { detail: { id, nom } }));
+}
+
+/** Porte la fenêtre du dossier ouverte par ouvrirDossier() ; son état ne touche pas la page. */
+export function FenetreDossier() {
+  const [ouvert, setOuvert] = useState<{ id: string; nom?: string } | null>(null);
+  useEffect(() => {
+    const ouvrir = (e: Event) => setOuvert((e as CustomEvent<{ id: string; nom?: string }>).detail);
+    window.addEventListener(OUVRIR_DOSSIER, ouvrir);
+    return () => window.removeEventListener(OUVRIR_DOSSIER, ouvrir);
+  }, []);
+  return ouvert ? <FicheDossier id={ouvert.id} nom={ouvert.nom} fermer={() => setOuvert(null)} /> : null;
+}
+
 /** Fenêtre « Fiche du dossier » : le fil du dossier et toutes ses informations. */
-export function FicheDossier({ id, fermer }: { id: string; fermer: () => void }) {
+export function FicheDossier({ id, nom, fermer }: { id: string; /** Nom affiché tout de suite en titre. */ nom?: string; fermer: () => void }) {
   const { donnees: d, erreur } = useApi<Dossier>(`/dossiers/${id}`);
   return (
-    <Modale titre={d ? d.identite.nomComplet : "Fiche du dossier"} ouverte large fermer={fermer}>
+    <Modale titre={d ? d.identite.nomComplet : (nom ?? "Fiche du dossier")} ouverte large fermer={fermer}>
       {erreur && <Alerte>{erreur}</Alerte>}
       {!d ? (
         <Chargement />

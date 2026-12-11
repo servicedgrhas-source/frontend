@@ -587,6 +587,14 @@ function lire(chemin: string, forcer = false): Promise<void> {
 }
 
 /**
+ * Lecture lancée d'avance (survol d'un nom…) : à l'ouverture, la donnée est déjà là ou en route,
+ * et le même appel est réutilisé.
+ */
+export function prelire(chemin: string) {
+  void lire(chemin);
+}
+
+/**
  * Chargement d'une ressource avec rechargement manuel. Une donnée déjà lue s'affiche tout de
  * suite ; en changeant de ressource (filtre…), les données précédentes restent affichées
  * jusqu'à l'arrivée des nouvelles.
