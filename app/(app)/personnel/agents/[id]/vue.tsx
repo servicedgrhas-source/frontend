@@ -183,6 +183,26 @@ function Formulaire({
   // Agent d'une direction départementale, d'un service départemental, d'une inspection ou d'une école
   // (structure d'un département) : ni « Direction générale » ni « Direction centrale » (DG, 09/12/2026)
   const horsCentrale = !!structureChoisie && structureChoisie.departementId != null;
+  // Administration centrale : la direction générale et la direction centrale se lisent dans
+  // l'organigramme, au-dessus de la structure choisie ; elles ne s'écrivent plus à la main (DG, 11/12/2026)
+  const chaine: StructureCourte[] = [];
+  for (let s: StructureCourte | null | undefined = structureChoisie, n = 0; s && n < 12; s = s.parentId ? structures.find((x) => x.id === s!.parentId) : undefined, n++) chaine.push(s);
+  const directions: Record<string, string> | null = structureChoisie
+    ? {
+        DIRECTION_GENERALE: chaine.find((s) => ["DIRECTION_GENERALE", "INSPECTION_GENERALE", "DGRHAS", "ORGANISME_TUTELLE"].includes(s.type))?.nom ?? "",
+        DIRECTION_CENTRALE: chaine.find((s) => ["DIRECTION_CENTRALE", "DIRECTION_DGRHAS"].includes(s.type))?.nom ?? "",
+      }
+    : null;
+  const allerAuRattachement = () => document.getElementById("carte-rattachement")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  /** Ce qui explique, sous une rubrique figée, d'où vient sa valeur et où la changer. */
+  const noteRattachement = (quoi: string) => (
+    <>
+      {quoi} : pour le changer, changez la structure en haut de la fiche, dans « Type d’agent et rattachement ».{" "}
+      <button type="button" className="font-medium text-marque-700 hover:underline" onClick={allerAuRattachement}>
+        Y aller
+      </button>
+    </>
+  );
   const manquants = champs.filter((ch) => obligatoire(ch, statut, d) && estVide(nettoyer(ch, d[ch.code])));
 
   /** Envoie les actes choisis avant l'enregistrement ; rend le nombre d'envois manqués. */
@@ -213,6 +233,8 @@ function Formulaire({
     setEnvoi(true);
     try {
       const donnees = Object.fromEntries(champs.map((ch) => [ch.code, nettoyer(ch, d[ch.code]) ?? null]));
+      // Directions de l'administration centrale : celles de l'organigramme, au-dessus de la structure
+      if (directions && !horsCentrale) for (const k of ["DIRECTION_GENERALE", "DIRECTION_CENTRALE"]) if (k in donnees) donnees[k] = directions[k] || null;
       const corps = { statut, structureId: structureId ? Number(structureId) : null, donnees, forcer, ...(a ? { recensement: viaRecensement } : { contentieux: horsBase }) };
       if (a) {
         await api.put(`/recensement/agents/${a.id}`, corps);
@@ -351,6 +373,7 @@ function Formulaire({
           : la fiche du registre s’ouvre déjà remplie, avec sa situation ; il reste à vérifier le cycle et le premier mois payé.
         </Alerte>
       )}
+      <div id="carte-rattachement" className="scroll-mt-24">
       <Carte titre="Type d’agent et rattachement">
         <div className="space-y-4">
           <Segments valeur={statut} changer={setStatut} options={statuts.map((s) => ({ valeur: s.code, libelle: s.libelle }))} />
@@ -400,6 +423,7 @@ function Formulaire({
           )}
         </div>
       </Carte>
+      </div>
 
       {c.sections.map((sec) => {
         const liste = champs.filter((ch) => ch.section === sec.code && !(horsCentrale && ["DIRECTION_GENERALE", "DIRECTION_CENTRALE"].includes(ch.code)));
@@ -413,8 +437,20 @@ function Formulaire({
                   <SaisieRubrique
                     key={ch.code}
                     ch={ch}
-                    valeur={ch.code === "LIEU_SERVICE" && lieuDeStructure ? lieuDeStructure : d[ch.code]}
-                    desactive={ch.code === "LIEU_SERVICE" && !!lieuDeStructure}
+                    valeur={ch.code === "LIEU_SERVICE" && lieuDeStructure ? lieuDeStructure : directions && ch.code in directions ? directions[ch.code] : d[ch.code]}
+                    fige={
+                      ch.code === "LIEU_SERVICE" && lieuDeStructure
+                        ? noteRattachement("Le lieu de service est la structure de rattachement de l’agent, choisie dans l’organigramme")
+                        : directions && ch.code in directions
+                          ? noteRattachement(
+                              directions[ch.code] === structureChoisie!.nom
+                                ? "C’est la structure de rattachement elle-même"
+                                : directions[ch.code]
+                                ? `Lue dans l’organigramme, au-dessus de « ${structureChoisie!.nom} »`
+                                : `« ${structureChoisie!.nom} » ne dépend d’aucune ${ch.code === "DIRECTION_GENERALE" ? "direction générale" : "direction centrale"}`,
+                            )
+                          : undefined
+                    }
                     changer={(v) => {
                       // Une ligne d'enfant supprimée décale les suivantes : les actes choisis sont à rechoisir
                       if (ch.code === "ENFANTS" && (Array.isArray(v) ? v.length : 0) < (Array.isArray(d.ENFANTS) ? d.ENFANTS.length : 0)) setActesEnAttente({});

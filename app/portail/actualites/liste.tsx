@@ -3,6 +3,7 @@
 import { Megaphone } from "lucide-react";
 import { ACompleter, dateLongue } from "@/components/portail";
 import { useContenuPortail } from "@/lib/portail";
+import { imageActualite } from "@/lib/portail-contenu";
 
 /** Actualités, communiqués et notes de service publiés par la DGRHAS (saisis dans Administration › Site public). */
 export function ListeActualites() {
@@ -20,6 +21,10 @@ export function ListeActualites() {
             </time>
           </div>
           <h2 className="mt-3 text-[20px] leading-snug font-bold">{a.titre}</h2>
+          {a.image && (
+            // eslint-disable-next-line @next/next/no-img-element -- image saisie dans le système, servie par l'API
+            <img src={imageActualite(a.image)} alt={a.titre} loading="lazy" className="mt-4 max-h-[28rem] w-full rounded-xl bg-zinc-100 object-cover" />
+          )}
           <p className="mt-2 text-[15px] leading-relaxed text-zinc-600">{a.resume}</p>
           {a.texte?.map((p) => (
             <p key={p} className="mt-3 text-[15px] leading-relaxed text-zinc-700">

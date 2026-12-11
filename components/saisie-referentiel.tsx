@@ -55,7 +55,7 @@ const NOMS: Record<ListeReference, string> = {
 };
 
 /** Ce qui s'affiche sous un champ dont la valeur n'est pas dans la liste (par défaut). */
-const HORS_LISTE = "Hors liste : gardé tel quel.";
+const HORS_LISTE = "Absent de la liste proposée : gardé tel que vous l’avez écrit.";
 
 const cle = (t: string) =>
   t

@@ -1,6 +1,6 @@
 "use client";
 
-import { ExternalLink, Megaphone, Pencil, Plus, Trash2 } from "lucide-react";
+import { ExternalLink, ImagePlus, Megaphone, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Bouton, BoutonIcone, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, SaisieDate, Segments, useConfirmation, Zone } from "@/components/ui";
@@ -8,7 +8,7 @@ import { api, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 import { appelPublic, oublierContenuPortail, type ReferencesPortail } from "@/lib/portail";
-import { CONTENU_VIDE, TYPES_ACTUALITE, type Actualite, type ContenuPortail } from "@/lib/portail-contenu";
+import { CONTENU_VIDE, TYPES_ACTUALITE, imageActualite, type Actualite, type ContenuPortail } from "@/lib/portail-contenu";
 
 type Volet = "presentation" | "mot" | "actualites" | "contact" | "departements";
 
@@ -233,6 +233,10 @@ function Edition({ initial }: { initial: ContenuPortail }) {
             <ul className="divide-y divide-zinc-100">
               {publie.actualites.map((a, i) => (
                 <li key={a.id} className="flex items-start gap-3 py-3">
+                  {a.image && (
+                    // eslint-disable-next-line @next/next/no-img-element -- image publiée, servie par l'API
+                    <img src={imageActualite(a.image)} alt="" className="h-16 w-24 shrink-0 rounded-lg bg-zinc-100 object-cover" />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-[12px]">
                       <span className="rounded-full bg-marque-50 px-2 py-0.5 font-semibold text-marque-700">{a.type}</span>
@@ -328,11 +332,36 @@ function Edition({ initial }: { initial: ContenuPortail }) {
   );
 }
 
-/** Ajouter ou modifier une actualité : type, date, titre, résumé, texte complet. */
+/** Ajouter ou modifier une actualité : type, date, titre, résumé, image, texte complet. */
 function FenetreActualite({ actu, fermer, enCours, enregistrer }: { actu: Actualite; fermer: () => void; enCours: boolean; enregistrer: (a: Actualite) => void }) {
   const [a, setA] = useState<Actualite>(actu);
   const [texte, setTexte] = useState(() => enTexte(actu.texte));
   const manque = !a.titre.trim() ? "le titre" : !a.resume.trim() ? "le résumé" : null;
+  // Image choisie dans cette fenêtre : montrée depuis l'ordinateur (elle n'est publiée qu'avec l'actualité)
+  const [apercu, setApercu] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const [erreurImage, setErreurImage] = useState<string | null>(null);
+  async function choisirImage(f: File | undefined) {
+    if (!f) return;
+    setErreurImage(null);
+    if (f.size > 5 * 1024 * 1024) {
+      setErreurImage(`Image trop lourde (${(f.size / 1024 / 1024).toFixed(1).replace(".", ",")} Mo) : 5 Mo au plus. Réduisez-la avant de l’envoyer.`);
+      return;
+    }
+    setEnvoi(true);
+    try {
+      const fd = new FormData();
+      fd.append("image", f);
+      const r = await api.post<{ image: string }>("/portail-contenu/image", fd);
+      setA((x) => ({ ...x, image: r.image }));
+      setApercu(URL.createObjectURL(f));
+    } catch (e) {
+      setErreurImage((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  }
+  const imageMontree = apercu ?? (a.image ? imageActualite(a.image) : null);
   return (
     <Modale titre={a.id ? "Modifier l’actualité" : "Nouvelle actualité"} ouverte fermer={fermer} large>
       <div className="space-y-4">
@@ -350,13 +379,47 @@ function FenetreActualite({ actu, fermer, enCours, enregistrer }: { actu: Actual
         <Champ libelle="Résumé" aide="Deux ou trois phrases : c’est ce qui paraît sur l’accueil du site.">
           <Zone rows={3} value={a.resume} onChange={(e) => setA({ ...a, resume: e.target.value })} maxLength={800} />
         </Champ>
+        <Champ libelle="Image (facultative)" aide="Photo JPEG, PNG ou WebP, 5 Mo au plus. Elle paraît en haut de la carte sur l’accueil du site et sous le titre dans la page Actualités.">
+          <div className="flex flex-wrap items-center gap-3">
+            {imageMontree && (
+              // eslint-disable-next-line @next/next/no-img-element -- aperçu de l'image choisie
+              <img src={imageMontree} alt="" className="h-24 w-40 rounded-lg bg-zinc-100 object-cover ring-1 ring-zinc-200" />
+            )}
+            <label className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border border-zinc-300 bg-white px-3 py-2 text-[13px] font-medium hover:border-marque-400 ${envoi ? "pointer-events-none opacity-60" : ""}`}>
+              <ImagePlus className="size-4" />
+              {envoi ? "Envoi de l’image…" : imageMontree ? "Changer l’image" : "Choisir une image"}
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                onChange={(e) => {
+                  void choisirImage(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            {imageMontree && !envoi && (
+              <button
+                type="button"
+                className="text-[13px] text-zinc-500 hover:text-rouge-600 hover:underline"
+                onClick={() => {
+                  setA((x) => ({ ...x, image: null }));
+                  setApercu(null);
+                }}
+              >
+                Retirer l’image
+              </button>
+            )}
+          </div>
+          {erreurImage && <p className="mt-2 text-[12px] text-rouge-600">{erreurImage}</p>}
+        </Champ>
         <Champ libelle="Texte complet (facultatif)" aide="Sur la page Actualités, sous le résumé. Laissez une ligne vide entre deux paragraphes.">
           <Zone rows={8} value={texte} onChange={(e) => setTexte(e.target.value)} />
         </Champ>
         <div className="flex flex-wrap items-center justify-end gap-3">
           {manque && <span className="text-[13px] text-zinc-500">Écrivez {manque} pour publier.</span>}
           <Bouton onClick={fermer}>Annuler</Bouton>
-          <Bouton variante="principal" chargement={enCours} disabled={!!manque || !a.date} onClick={() => enregistrer({ ...a, texte: enParagraphes(texte) })}>
+          <Bouton variante="principal" chargement={enCours} disabled={!!manque || !a.date || envoi} onClick={() => enregistrer({ ...a, texte: enParagraphes(texte) })}>
             Publier sur le site
           </Bouton>
         </div>

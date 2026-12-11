@@ -6,7 +6,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ACompleter, BlocACompleter, ICONE_FAMILLE, TitreSection, dateLongue } from "@/components/portail";
-import { CONTENU, CONTENU_VIDE } from "@/lib/portail-contenu";
+import { CONTENU, CONTENU_VIDE, imageActualite } from "@/lib/portail-contenu";
 import { FAMILLES, type DefinitionPrestation } from "@/lib/prestations";
 import { appelPublic, useContenuPortail } from "@/lib/portail";
 import { Apparitions } from "@/components/portail-animations";
@@ -307,7 +307,11 @@ export default function AccueilPortail() {
           {actualites.length
             ? actualites.slice(0, 3).map((a) => (
                 <li key={a.id}>
-                  <Link href={`/portail/actualites#${a.id}`} className="pa-carte flex h-full flex-col rounded-2xl border border-zinc-200 bg-white p-5 hover:border-marque-400">
+                  <Link href={`/portail/actualites#${a.id}`} className="pa-carte flex h-full flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white p-5 hover:border-marque-400">
+                    {a.image && (
+                      // eslint-disable-next-line @next/next/no-img-element -- image saisie dans le système, servie par l'API
+                      <img src={imageActualite(a.image)} alt="" loading="lazy" className="-mx-5 -mt-5 mb-4 aspect-[16/9] w-[calc(100%+2.5rem)] max-w-none bg-zinc-100 object-cover" />
+                    )}
                     <div className="flex items-center gap-2 text-[12px]">
                       <span className="rounded-full bg-marque-50 px-2.5 py-0.5 font-semibold text-marque-700">{a.type}</span>
                       <span className="text-zinc-500">{dateLongue(a.date)}</span>

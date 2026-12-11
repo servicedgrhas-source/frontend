@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Competences, ModaleEvaluation } from "@/components/recensement/evaluation";
+import { Competences, ModaleEvaluation, type Evaluation } from "@/components/recensement/evaluation";
 import { ChoixStructure, type StructureCourte } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Chargement, Chiffre, EnTete, Liste, Saisie, Segments, Tableau, Vide } from "@/components/ui";
@@ -26,6 +26,7 @@ interface Campagne {
     relations: number;
     metier: number;
     aSuivre: number;
+    aViser: number;
   };
   lignes: {
     id: number;
@@ -45,6 +46,10 @@ interface Campagne {
     commentaireSocial: string | null;
     valideeLe: string | null;
     valideePar: string | null;
+    avisDgrhas: string | null;
+    viseeLe: string | null;
+    viseePar: string | null;
+    annulations: Evaluation["annulations"];
   }[];
   decisions: Record<string, string[]>;
 }
@@ -66,14 +71,21 @@ export default function Evaluations() {
   const [page, setPage] = useState(1);
   const [annee, setAnnee] = useState("");
   const [evaluer, setEvaluer] = useState<Campagne["lignes"][number] | null>(null);
+  // Agents évalués pendant la séance : ils restent à leur place dans la liste, même hors du filtre (DG, 11/12/2026)
+  const [gardes, setGardes] = useState<number[]>([]);
+  const filtrer = () => {
+    setGardes([]);
+    setPage(1);
+  };
   useEffect(() => {
     const t = setTimeout(() => {
       setRecherche(q);
       setPage(1);
+      setGardes([]);
     }, 300);
     return () => clearTimeout(t);
   }, [q]);
-  const c = useApi<Campagne>(`/evaluations?structure=${structure}&etat=${etat}&appreciation=${encodeURIComponent(appreciation)}&q=${encodeURIComponent(recherche)}&page=${page}&annee=${annee}`);
+  const c = useApi<Campagne>(`/evaluations?structure=${structure}&etat=${etat}&appreciation=${encodeURIComponent(appreciation)}&q=${encodeURIComponent(recherche)}&page=${page}&annee=${annee}&garder=${gardes.join(",")}`);
   // L'année en cours et les quatre précédentes (une évaluation par an)
   const anneeCourante = Number(new Date().getFullYear());
   const annees = [0, 1, 2, 3, 4].map((i) => String(anneeCourante - i));
@@ -92,7 +104,7 @@ export default function Evaluations() {
             valeur={annee || c.donnees?.annee || String(anneeCourante)}
             changer={(x) => {
               setAnnee(x);
-              setPage(1);
+              filtrer();
             }}
             options={annees.map((a) => ({ valeur: a, libelle: a }))}
           />
@@ -108,7 +120,7 @@ export default function Evaluations() {
               valeur={structure}
               changer={(x) => {
                 setStructure(x);
-                setPage(1);
+                filtrer();
               }}
               vide="Toutes (mon périmètre)"
             />
@@ -124,7 +136,13 @@ export default function Evaluations() {
             <Chiffre
               libelle={`Évalués en ${c.donnees.annee}`}
               valeur={`${s.evalues} / ${s.total}`}
-              detail={[s.total ? `${part(s.evalues, s.total)} des agents (évaluations validées)` : "", s.brouillons ? `${s.brouillons} brouillon(s) à valider` : ""].filter(Boolean).join(" · ")}
+              detail={[
+                s.total ? `${part(s.evalues, s.total)} des agents (évaluations validées)` : "",
+                s.brouillons ? `${s.brouillons} brouillon(s) à valider` : "",
+                s.aViser ? `${s.aViser} en attente de l’avis de la DGRHAS` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             />
             {/* Les deux moyennes séparées : chacune sur 5, sur les agents évalués */}
             <div className="rounded-3xl bg-white p-5 shadow-doux">
@@ -164,7 +182,7 @@ export default function Evaluations() {
                 className="font-semibold underline"
                 onClick={() => {
                   setEtat("A_SUIVRE");
-                  setPage(1);
+                  filtrer();
                 }}
               >
                 Les voir
@@ -181,7 +199,7 @@ export default function Evaluations() {
                     title={appreciation === a ? "Voir tous les agents" : `Voir les agents « ${a} »`}
                     onClick={() => {
                       setAppreciation(appreciation === a ? "" : a);
-                      setPage(1);
+                      filtrer();
                     }}
                     className={`grid w-full grid-cols-[6rem_1fr_5rem] items-center gap-3 rounded-lg px-1 py-0.5 text-left text-[12px] transition hover:bg-zinc-50 ${appreciation === a ? "bg-marque-50 ring-1 ring-marque-200" : ""}`}
                   >
@@ -211,13 +229,14 @@ export default function Evaluations() {
                 value={etat}
                 onChange={(e) => {
                   setEtat(e.target.value);
-                  setPage(1);
+                  filtrer();
                 }}
                 vide="Tous les agents"
                 options={[
                   { valeur: "NON_EVALUE", libelle: "Pas encore évalués" },
                   { valeur: "BROUILLON", libelle: "Brouillons à valider" },
                   { valeur: "EVALUE", libelle: "Évalués (validées)" },
+                  { valeur: "A_VISER", libelle: "Validées, en attente de l’avis de la DGRHAS" },
                   { valeur: "A_SUIVRE", libelle: "À suivre : compétence globale inférieure à 2,5" },
                 ]}
               />
@@ -256,7 +275,8 @@ export default function Evaluations() {
                           <span className="flex items-center gap-2">
                             <strong>{virgule(l.globale)}</strong>
                             <Badge ton={TON_APPRECIATION[l.appreciation]}>{l.appreciation}</Badge>
-                            {l.valideeLe ? <Badge ton="vert">Validée</Badge> : <Badge ton="jaune">Brouillon</Badge>}
+                            {l.valideeLe ? <Badge ton="vert">Validée</Badge> : <Badge ton="jaune">{l.annulations?.length ? "Annulée : à reprendre" : "Brouillon"}</Badge>}
+                            {l.valideeLe && (l.viseeLe ? <Badge ton="bleu">Avis DGRHAS</Badge> : <Badge ton="gris">Attend l’avis DGRHAS</Badge>)}
                           </span>
                         )}
                       </td>
@@ -296,16 +316,22 @@ export default function Evaluations() {
                   date: evaluer.date ?? undefined,
                   commentaireProfessionnel: evaluer.commentaireProfessionnel,
                   commentaireSocial: evaluer.commentaireSocial,
+                  id: evaluer.evaluationId,
                   valideeLe: evaluer.valideeLe,
                   valideePar: evaluer.valideePar,
+                  avisDgrhas: evaluer.avisDgrhas,
+                  viseeLe: evaluer.viseeLe,
+                  viseePar: evaluer.viseePar,
+                  annulations: evaluer.annulations,
                 }
               : null
           }
           decisions={c.donnees.decisions}
           fermer={() => setEvaluer(null)}
           apres={() => {
-            setEvaluer(null);
-            c.recharger();
+            // La fenêtre reste ouverte ; derrière, la ligne se met à jour à sa place
+            if (!gardes.includes(evaluer.id)) setGardes([...gardes, evaluer.id]);
+            else c.recharger();
           }}
         />
       )}

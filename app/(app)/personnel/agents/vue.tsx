@@ -1,9 +1,9 @@
 "use client";
 
-import { ArrowRight, Download, FileUp, Plus, Printer, TriangleAlert } from "lucide-react";
+import { ArrowRight, Download, FileUp, Loader2, Plus, Printer, Search, TriangleAlert, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Pagination } from "@/components/pagination";
 import { ouCorriger, type AnomalieFiche } from "@/components/recensement/anomalies";
 import { libelleStatut, peutRecenser, Taux, useConfigRecensement, type Manques } from "@/components/recensement/commun";
@@ -86,6 +86,16 @@ export function VueAgents() {
   const effectifs = useApi<{ groupes: { lignes: { code: string; libelle: string; explication: string }[] }[]; aCorriger?: { code: string; libelle: string; explication: string }[] }>(f.effectif ? "/recensement/tableau/effectifs" : null);
   const filtreEffectif = [...(effectifs.donnees?.groupes.flatMap((g) => g.lignes) ?? []), ...(effectifs.donnees?.aCorriger ?? [])].find((x) => x.code === f.effectif);
   const c = config.donnees?.configuration;
+  // Recherche pendant la frappe (DG, 11/12/2026) : plus besoin de « Entrée » ; on voit qu'elle travaille
+  const enAttente = recherche.trim() !== f.recherche.trim();
+  const cherche = enAttente || liste.chargement;
+  useEffect(() => {
+    if (!enAttente) return;
+    const x = setTimeout(() => router.replace(`/personnel/agents${qs({ ...f, page: 1, recherche: recherche.trim() })}`), 350);
+    return () => clearTimeout(x);
+    // f est relu de l'adresse à chaque rendu : seul ce qui est tapé relance le délai
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [recherche, enAttente]);
   if (!peutRecenser(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS, aux DDEPPSA et aux chefs d’établissement.</Alerte>;
 
   const aller = (p: Partial<typeof f>) => router.replace(`/personnel/agents${qs({ ...f, page: 1, ...p })}`);
@@ -137,7 +147,25 @@ export function VueAgents() {
             aller({ recherche });
           }}
         >
-          <Saisie placeholder="Nom, n° de fiche, matricule, téléphone, lieu de service…" value={recherche} onChange={(e) => setRecherche(e.target.value)} onBlur={() => recherche !== f.recherche && aller({ recherche })} className="xl:col-span-2" />
+          <div className="relative xl:col-span-2">
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-zinc-400" aria-hidden />
+            <Saisie
+              placeholder="Nom, n° de fiche, matricule, téléphone, lieu de service…"
+              value={recherche}
+              onChange={(e) => setRecherche(e.target.value)}
+              className="pr-10 pl-10"
+              aria-busy={cherche}
+            />
+            {cherche ? (
+              <Loader2 className="absolute top-1/2 right-3.5 size-4 -translate-y-1/2 animate-spin text-marque-600" aria-label="Recherche en cours" />
+            ) : (
+              recherche && (
+                <button type="button" title="Effacer la recherche" className="absolute top-1/2 right-3 -translate-y-1/2 rounded-full p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-600" onClick={() => setRecherche("")}>
+                  <X className="size-3.5" />
+                </button>
+              )
+            )}
+          </div>
           <Liste value={f.statut} onChange={(e) => aller({ statut: e.target.value })} vide="Tous les types d’agent" options={(c?.statuts ?? []).map((s) => ({ valeur: s.code, libelle: s.libelle }))} />
           {profil.role !== "DDEPPSA" && profil.role !== "STRUCTURE" ? (
             <Liste value={f.departement} onChange={(e) => aller({ departement: e.target.value })} vide="Tous les départements" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
@@ -154,6 +182,25 @@ export function VueAgents() {
             ]}
           />
         </form>
+        {(recherche.trim() || f.recherche) && (
+          <p className="mt-2 text-[12px]" aria-live="polite">
+            {cherche ? (
+              <span className="text-marque-700">Recherche de « {recherche.trim()} »…</span>
+            ) : liste.donnees && liste.donnees.total > 0 ? (
+              <span className="text-zinc-600">
+                <strong className="text-encre">{liste.donnees.total.toLocaleString("fr-FR")}</strong> agent(s) pour « {f.recherche} »
+                {f.statut || f.departement || f.complet || criteres.length ? ", avec les filtres choisis" : ""}.
+              </span>
+            ) : (
+              liste.donnees && (
+                <span className="text-or-700">
+                  Aucun agent pour « {f.recherche} »{f.statut || f.departement || f.complet || criteres.length ? " avec les filtres choisis (essayez sans eux)" : ""}. Vérifiez l’orthographe ou cherchez par
+                  matricule, n° de fiche ou téléphone.
+                </span>
+              )
+            )}
+          </p>
+        )}
         {plus ? (
           <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             <Liste value={f.genre} onChange={(e) => aller({ genre: e.target.value })} vide="Hommes et femmes" options={CHOIX_CRITERES.genre} />
@@ -270,7 +317,7 @@ export function VueAgents() {
             .
           </Vide>
         ) : (
-          <>
+          <div className={cx("transition-opacity", cherche && "pointer-events-none opacity-50")} aria-busy={cherche}>
             <Tableau>
               <thead>
                 <tr>
@@ -357,7 +404,7 @@ export function VueAgents() {
               </tbody>
             </Tableau>
             <Pagination page={f.page} pages={pages} aller={(p) => aller({ ...f, page: p })} />
-          </>
+          </div>
         )}
       </Carte>
     </div>

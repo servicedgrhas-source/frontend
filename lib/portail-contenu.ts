@@ -18,7 +18,12 @@ export interface Actualite {
   resume: string;
   /** Texte complet (paragraphes) */
   texte: string[];
+  /** Image de l'actualité (nom dans le stockage), facultative (DG, 09/12/2026). */
+  image?: string | null;
 }
+
+/** Adresse publique de l'image d'une actualité publiée. */
+export const imageActualite = (nom: string) => `${process.env.NEXT_PUBLIC_API_URL ?? "/api"}/portail/contenu/image/${encodeURIComponent(nom)}`;
 
 /** Ce que la DGRHAS saisit dans le système (même forme que le serveur, `portail-contenu`). */
 export interface ContenuPortail {

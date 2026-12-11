@@ -2,10 +2,10 @@
 
 import { Download, PencilLine, Plus, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, useConfirmation } from "@/components/ui";
+import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, cx, useConfirmation } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
@@ -49,8 +49,17 @@ export default function Referentiels() {
   const [type, setType] = useState("LOCALITE");
   const [q, setQ] = useState("");
   const [cycle, setCycle] = useState("");
-  const valeurs = useApi<Valeur[]>(`/referentiels/valeurs${qs({ type, q, parent: ["NIVEAU", "MATIERE", "PROGRAMME"].includes(type) ? cycle : "" })}`);
+  // Quotas horaires et niveaux : rangés par cycle, sans recherche ni filtre (DG, 11/12/2026)
+  const sansFiltre = type === "PROGRAMME" || type === "NIVEAU";
+  const valeurs = useApi<Valeur[]>(`/referentiels/valeurs${qs({ type, q: sansFiltre ? "" : q, parent: type === "MATIERE" ? cycle : "" })}`);
   const cycles = useApi<Valeur[]>("/referentiels/valeurs?type=CYCLE");
+  // Les niveaux (ordre, nom) servent aussi aux quotas horaires ; les séries, aux niveaux du lycée
+  const niveaux = useApi<Valeur[]>(["NIVEAU", "PROGRAMME"].includes(type) ? "/referentiels/valeurs?type=NIVEAU" : null);
+  const series = useApi<Valeur[]>(["NIVEAU", "PROGRAMME"].includes(type) ? "/referentiels/valeurs?type=SERIE" : null);
+  const [niveauEdite, setNiveauEdite] = useState<Partial<Valeur> | null>(null);
+  // Un niveau cliqué dans la vue d'ensemble des quotas : ouvert dans le tableau de saisie
+  const [demandeQuota, setDemandeQuota] = useState<{ cycle: string; niveau: string; n: number } | null>(null);
+  const saisieQuota = useRef<HTMLDivElement>(null);
   // Échelles : la suivante se choisit parmi les autres
   const echelles = useApi<Valeur[]>("/referentiels/valeurs?type=ECHELLE");
   const [edition, setEdition] = useState<Partial<Valeur> | null>(null);
@@ -61,13 +70,18 @@ export default function Referentiels() {
   // Configuration : l'informatique la consulte seulement (DG, 08/11/2026)
   const dg = peut.modifierConfiguration(profil.role);
   const t = resume.donnees?.types.find((x) => x.code === type);
-  const parCycle = ["NIVEAU", "MATIERE", "PROGRAMME"].includes(type);
+  const parCycle = type === "MATIERE";
+  const rechargerTout = () => {
+    valeurs.recharger();
+    niveaux.recharger();
+    resume.recharger();
+  };
 
   return (
     <div className="space-y-5">
       <EnTete
         titre="Référentiels"
-        sousTitre="Les listes où l’on choisit une valeur dans l’application, avec une recherche : localités, matières, postes… (une autre valeur reste toujours possible). Et le référentiel de la carte scolaire : cycles, niveaux, matières et quota horaire (heures par semaine et coefficient), qui sert au calcul du déficit d’enseignants au collège et au lycée. Les écoles et les inspections sont dans l’Organigramme."
+        sousTitre="Les listes où l’on choisit une valeur dans l’application, avec une recherche : localités, matières, postes… (une autre valeur reste toujours possible). Et le référentiel de la carte scolaire : cycles, niveaux, séries, matières et quotas horaires (heures par semaine et coefficient), qui sert au calcul du déficit d’enseignants au collège et au lycée. Les écoles et les inspections sont dans l’Organigramme."
         actions={
           dg && (
             <Bouton
@@ -120,35 +134,47 @@ export default function Referentiels() {
       <Carte
         titre={t?.libelle ?? ""}
         actions={
-          dg && (
-            <Bouton variante="principal" onClick={() => setEdition({ type, actif: true, donnees: {}, parent: parCycle ? cycle || null : null })}>
+          // Quotas horaires : la saisie se fait dans le tableau d'un niveau (une seule façon de faire)
+          dg &&
+          type !== "PROGRAMME" && (
+            <Bouton
+              variante="principal"
+              onClick={() => (type === "NIVEAU" ? setNiveauEdite({ type, actif: true, donnees: {}, parent: null }) : setEdition({ type, actif: true, donnees: {}, parent: parCycle ? cycle || null : null }))}
+            >
               <Plus /> Ajouter
             </Bouton>
           )
         }
       >
         {t && <p className="-mt-2 mb-4 text-[12px] text-zinc-500">{t.aide}</p>}
-        <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_16rem]">
-          <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher…" />
-          {parCycle && <Liste value={cycle} onChange={(e) => setCycle(e.target.value)} vide="Tous les cycles" options={(cycles.donnees ?? []).map((c) => ({ valeur: c.code, libelle: c.libelle }))} />}
-        </div>
+        {!sansFiltre && (
+          <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_16rem]">
+            <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher…" />
+            {parCycle && <Liste value={cycle} onChange={(e) => setCycle(e.target.value)} vide="Tous les cycles" options={(cycles.donnees ?? []).map((c) => ({ valeur: c.code, libelle: c.libelle }))} />}
+          </div>
+        )}
         {type === "PROGRAMME" && (
-          <QuotaHoraire
-            cycles={cycles.donnees ?? []}
-            cycleListe={cycle}
-            dg={dg}
-            apres={() => {
-              valeurs.recharger();
-              resume.recharger();
-            }}
-          />
+          <div ref={saisieQuota} className="scroll-mt-24">
+            <QuotaHoraire cycles={cycles.donnees ?? []} demande={demandeQuota} dg={dg} apres={rechargerTout} />
+          </div>
         )}
         {!valeurs.donnees ? (
           <Chargement />
-        ) : !valeurs.donnees.length ? (
+        ) : !valeurs.donnees.length && type !== "NIVEAU" ? (
           <Vide>Aucune valeur.</Vide>
         ) : type === "PROGRAMME" ? (
-          <Programmes valeurs={valeurs.donnees} modifier={dg ? setEdition : undefined} />
+          <Programmes
+            valeurs={valeurs.donnees}
+            cycles={cycles.donnees ?? []}
+            niveaux={niveaux.donnees ?? []}
+            choisir={(cycleCode, niveau) => {
+              setDemandeQuota((x) => ({ cycle: cycleCode, niveau, n: (x?.n ?? 0) + 1 }));
+              saisieQuota.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+            }}
+            modifierNiveau={dg ? setNiveauEdite : undefined}
+          />
+        ) : type === "NIVEAU" ? (
+          <ListeNiveaux niveaux={valeurs.donnees} cycles={cycles.donnees ?? []} modifier={dg ? setNiveauEdite : undefined} />
         ) : (
           <ListeValeurs type={type} valeurs={valeurs.donnees} modifier={dg ? setEdition : undefined} />
         )}
@@ -161,8 +187,21 @@ export default function Referentiels() {
           fermer={() => setEdition(null)}
           apres={() => {
             setEdition(null);
-            valeurs.recharger();
-            resume.recharger();
+            rechargerTout();
+          }}
+        />
+      )}
+      {niveauEdite && (
+        <EditionNiveau
+          v={niveauEdite}
+          cycles={cycles.donnees ?? []}
+          niveaux={niveaux.donnees ?? []}
+          series={series.donnees ?? []}
+          fermer={() => setNiveauEdite(null)}
+          apres={(message) => {
+            setNiveauEdite(null);
+            if (message) setMessage(message);
+            rechargerTout();
           }}
         />
       )}
@@ -191,9 +230,10 @@ function detailDe(type: string, v: Valeur) {
         .filter(Boolean)
         .join(" · ");
     case "CYCLE":
-      return [d.description, d.quotaDefaut !== undefined && `quota par défaut ${d.quotaDefaut}`].filter(Boolean).join(" · ");
+      return [d.description, d.quotaDefaut !== undefined && `quota par défaut ${d.quotaDefaut}`, d.avecSeries === true && "avec séries"].filter(Boolean).join(" · ");
     case "NIVEAU":
     case "TYPE_MATIERE":
+    case "SERIE":
       return String(d.description ?? "");
     default:
       return "";
@@ -252,27 +292,28 @@ const POLYVALENTS = ["PRESCOLAIRE", "PRIMAIRE", "ALPHABETISATION", "RESCOLARISAT
  * niveau, puis on écrit les heures et le coefficient de chaque matière du cycle. Une case vide
  * retire la matière de ce niveau. Plus aucun code à taper.
  */
-function QuotaHoraire({ cycles, cycleListe, dg, apres }: { cycles: Valeur[]; cycleListe: string; dg: boolean; apres: () => void }) {
-  const [cycle, setCycle] = useState(cycleListe || "LYCEE");
+function QuotaHoraire({ cycles, demande, dg, apres }: { cycles: Valeur[]; demande: { cycle: string; niveau: string; n: number } | null; dg: boolean; apres: () => void }) {
+  const [cycle, setCycle] = useState(demande?.cycle || "COLLEGE");
   const [niveau, setNiveau] = useState("");
   // Seules les cases changées depuis le dernier enregistrement ; les autres montrent la base
   const [saisie, setSaisie] = useState<Record<string, { heures?: string; coefficient?: string }>>({});
-  const [cycleVu, setCycleVu] = useState(cycleListe);
+  const [demandeVue, setDemandeVue] = useState(demande?.n ?? 0);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const q = useApi<Quota>(cycle ? `/referentiels/quota-horaire${qs({ cycle, niveau })}` : null);
   const d = q.donnees && q.donnees.cycle === cycle && (q.donnees.niveau ?? "") === niveau ? q.donnees : null;
-  // Le filtre « cycle » de la liste choisit aussi le cycle du tableau
-  if (cycleListe !== cycleVu) {
-    setCycleVu(cycleListe);
-    if (cycleListe && cycleListe !== cycle) {
-      setCycle(cycleListe);
-      setNiveau("");
+  const modifie = Object.keys(saisie).length > 0;
+  // Un niveau cliqué dans la vue d'ensemble : ouvert ici (sauf heures écrites non enregistrées)
+  if (demande && demande.n !== demandeVue) {
+    setDemandeVue(demande.n);
+    if (!modifie || window.confirm("Les heures écrites pour ce niveau ne sont pas enregistrées. Ouvrir l’autre niveau quand même ?")) {
+      setCycle(demande.cycle);
+      setNiveau(demande.niveau);
       setSaisie({});
+      setMessage(null);
     }
   }
-  const modifie = Object.keys(saisie).length > 0;
   const valeur = (m: Quota["matieres"][number], k: "heures" | "coefficient") => saisie[m.code]?.[k] ?? (m[k] === null ? "" : String(m[k]).replace(".", ","));
   const nombre = (t: string) => {
     const x = Number(t.replace(",", ".").trim());
@@ -307,7 +348,8 @@ function QuotaHoraire({ cycles, cycleListe, dg, apres }: { cycles: Valeur[]; cyc
     <div className="mb-6 rounded-lg border border-zinc-200 p-4">
       <div className="mb-1 text-[13px] font-semibold">Saisir le quota horaire d’un niveau</div>
       <p className="mb-3 text-[12px] text-zinc-500">
-        Choisissez le cycle et le niveau, puis écrivez les heures par semaine et le coefficient de chaque matière. Une case d’heures vide retire la matière de ce niveau.
+        Choisissez le cycle et le niveau (ou cliquez sur un niveau dans les tableaux plus bas), puis écrivez les heures par semaine et le coefficient de chaque matière. Une case d’heures vide retire la
+        matière de ce niveau.
       </p>
       <div className="mb-3 grid gap-3 sm:grid-cols-2">
         <Champ libelle="Cycle">
@@ -391,61 +433,437 @@ function QuotaHoraire({ cycles, cycleListe, dg, apres }: { cycles: Valeur[]; cyc
   );
 }
 
-function Programmes({ valeurs, modifier }: { valeurs: Valeur[]; modifier?: (v: Valeur) => void }) {
+/** Rang d'un niveau : son année d'études (6e avant 5e…), puis sa série, puis son nom. */
+const rangNiveau = (a: Valeur, b: Valeur) =>
+  (Number(a.donnees.annee) || 99) - (Number(b.donnees.annee) || 99) ||
+  String(a.donnees.serie ?? "").localeCompare(String(b.donnees.serie ?? "")) ||
+  a.ordre - b.ordre ||
+  a.libelle.localeCompare(b.libelle, "fr");
+/** « 1re année », « 2e année »… */
+const annee = (n: number) => (n === 1 ? "1re année" : `${n}e année`);
+
+/**
+ * Vue d'ensemble des quotas horaires : un tableau par cycle (dans l'ordre des cycles), niveaux en
+ * lignes dans l'ordre des années d'études (6e, 5e, 4e, 3e ; seconde, première, terminale), matières
+ * en colonnes. Un clic sur un niveau l'ouvre dans le tableau de saisie (11/12/2026).
+ */
+function Programmes({
+  valeurs,
+  cycles,
+  niveaux,
+  choisir,
+  modifierNiveau,
+}: {
+  valeurs: Valeur[];
+  cycles: Valeur[];
+  niveaux: Valeur[];
+  choisir: (cycle: string, niveau: string) => void;
+  modifierNiveau?: (v: Valeur) => void;
+}) {
   const parCycle = new Map<string, Valeur[]>();
   for (const v of valeurs) parCycle.set(v.parent ?? "", [...(parCycle.get(v.parent ?? "") ?? []), v]);
+  const rangCycle = (c: string) => {
+    const i = cycles.findIndex((x) => x.code === c);
+    return i < 0 ? 999 : i;
+  };
   return (
     <div className="space-y-6">
-      {[...parCycle.entries()].map(([cycle, liste]) => {
-        const niveaux = [...new Set(liste.map((v) => String(v.donnees.niveau)))];
-        const matieres = [...new Set(liste.map((v) => v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)))];
-        const cellule = (n: string, m: string) => liste.find((v) => String(v.donnees.niveau) === n && (v.libelle.split(" · ")[1] ?? "") === m);
-        return (
-          <div key={cycle}>
-            <div className="mb-2 text-[13px] font-semibold">{cycle}</div>
-            <Tableau>
-              <thead>
-                <tr>
-                  <th>Niveau</th>
-                  {matieres.map((m) => (
-                    <th key={m}>{m}</th>
-                  ))}
-                  <th>Total / semaine</th>
-                </tr>
-              </thead>
-              <tbody>
-                {niveaux.map((n) => {
-                  const total = liste.filter((v) => String(v.donnees.niveau) === n).reduce((t, v) => t + Number(v.donnees.heures ?? 0), 0);
-                  return (
-                    <tr key={n}>
-                      <td className="font-medium whitespace-nowrap">{n}</td>
-                      {matieres.map((m) => {
-                        const c = cellule(n, m);
-                        return (
-                          <td key={m} className="text-center text-[12px]">
-                            {c ? (
-                              <button type="button" disabled={!modifier} onClick={() => modifier?.(c)} className="rounded px-1 hover:bg-marque-50 disabled:hover:bg-transparent">
-                                {String(c.donnees.heures).replace(".", ",")} h {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
-                              </button>
-                            ) : (
-                              <span className="text-zinc-300">—</span>
+      {[...parCycle.entries()]
+        .sort(([a], [b]) => rangCycle(a) - rangCycle(b))
+        .map(([cycle, liste]) => {
+          const duCycle = niveaux.filter((n) => n.parent === cycle);
+          const codes = [...new Set(liste.map((v) => String(v.donnees.niveau)))];
+          // Les niveaux connus dans leur ordre, puis ceux qui ne sont plus dans la liste des niveaux
+          const ordonnes = [
+            ...[...duCycle].sort(rangNiveau).filter((n) => codes.includes(n.code)),
+            ...codes.filter((c) => !duCycle.some((n) => n.code === c)).map((c) => ({ code: c, libelle: c }) as Valeur),
+          ];
+          const matieres = [...new Set(liste.map((v) => v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)))];
+          const cellule = (n: string, m: string) => liste.find((v) => String(v.donnees.niveau) === n && (v.libelle.split(" · ")[1] ?? "") === m);
+          return (
+            <div key={cycle}>
+              <div className="mb-2 text-[13px] font-semibold">{cycles.find((c) => c.code === cycle)?.libelle ?? cycle}</div>
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Niveau</th>
+                    {matieres.map((m) => (
+                      <th key={m}>{m}</th>
+                    ))}
+                    <th>Total / semaine</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {ordonnes.map((n) => {
+                    const total = liste.filter((v) => String(v.donnees.niveau) === n.code).reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0);
+                    return (
+                      <tr key={n.code}>
+                        <td className="whitespace-nowrap">
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => choisir(cycle, n.code)}
+                              title="Ouvrir ce niveau dans le tableau de saisie, plus haut"
+                              className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline"
+                            >
+                              {n.libelle}
+                            </button>
+                            {modifierNiveau && n.id && (
+                              <BoutonIcone libelle={`Modifier ou supprimer le niveau « ${n.libelle} »`} onClick={() => modifierNiveau(n)}>
+                                <PencilLine />
+                              </BoutonIcone>
                             )}
-                          </td>
-                        );
-                      })}
-                      <td className="text-center font-medium tabular-nums">{String(Math.round(total * 10) / 10).replace(".", ",")} h</td>
+                          </span>
+                        </td>
+                        {matieres.map((m) => {
+                          const c = cellule(n.code, m);
+                          return (
+                            <td key={m} className="text-center text-[12px]">
+                              {c ? (
+                                <button type="button" onClick={() => choisir(cycle, n.code)} className="rounded px-1 hover:bg-marque-50">
+                                  {String(c.donnees.heures).replace(".", ",")} h {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
+                                </button>
+                              ) : (
+                                <span className="text-zinc-300">—</span>
+                              )}
+                            </td>
+                          );
+                        })}
+                        <td className="text-center font-medium tabular-nums">{String(Math.round(total * 10) / 10).replace(".", ",")} h</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </Tableau>
+            </div>
+          );
+        })}
+      <p className="text-[11px] text-zinc-400">
+        Vue d’ensemble : heures par semaine et coefficient (« c ») de chaque matière à chaque niveau. Cliquez sur un niveau pour corriger ses heures dans le tableau de saisie ; le crayon le renomme ou le
+        supprime.
+      </p>
+    </div>
+  );
+}
+
+/** Noms usuels des années d'études : proposés comme nom du niveau. */
+const NOMS_ANNEES: Record<string, string[]> = {
+  COLLEGE: ["Sixième", "Cinquième", "Quatrième", "Troisième"],
+  LYCEE: ["Seconde", "Première", "Terminale"],
+  PRIMAIRE: ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2"],
+};
+/** Nombre d'années d'études d'un cycle (sa numérotation, sinon ses noms usuels, sinon 6). */
+const anneesDuCycle = (c: Valeur | undefined) => {
+  const min = Number(c?.donnees.niveauMin);
+  const max = Number(c?.donnees.niveauMax);
+  if (min > 0 && max >= min) return max - min + 1;
+  return NOMS_ANNEES[c?.code ?? ""]?.length ?? 6;
+};
+
+/**
+ * Niveaux par cycle, dans l'ordre des années d'études (DG, 11/12/2026). Chaque ligne s'ouvre pour
+ * être renommée ou supprimée. Les doublons (deux niveaux pour une même année et une même série) et
+ * les niveaux sans année sont signalés en tête du cycle.
+ */
+function ListeNiveaux({ niveaux, cycles, modifier }: { niveaux: Valeur[]; cycles: Valeur[]; modifier?: (v: Partial<Valeur>) => void }) {
+  return (
+    <div className="space-y-6">
+      <p className="rounded-xl bg-zinc-50 px-3 py-2 text-[12px] text-zinc-600 ring-1 ring-zinc-200">
+        Un niveau est une <strong>année d’études</strong> de son cycle : au collège, la 6e est la 1re année, la 5e la 2e, la 4e la 3e et la 3e la 4e ; au lycée, la seconde est la 1re année, la première la
+        2e, la terminale la 3e, et chaque année se décline par <strong>série</strong> (Seconde C, Terminale A4…). Un seul niveau par année d’études (et par série) : « 5e » et « Cinquième » ne font qu’un.
+        {modifier && " Cliquez sur un niveau pour le renommer, le désactiver ou le supprimer."}
+      </p>
+      {cycles.map((c) => {
+        const liste = niveaux.filter((n) => n.parent === c.code).sort(rangNiveau);
+        if (!liste.length && !modifier) return null;
+        const actifs = liste.filter((n) => n.actif);
+        const cle = (n: Valeur) => `${n.donnees.annee}|${n.donnees.serie ?? ""}`;
+        const doublons = actifs.filter((n) => n.donnees.annee && actifs.some((x) => x.id !== n.id && cle(x) === cle(n)));
+        const sansAnnee = actifs.filter((n) => !n.donnees.annee);
+        const sansSerie = c.donnees.avecSeries === true ? actifs.filter((n) => n.donnees.annee && !n.donnees.serie) : [];
+        return (
+          <div key={c.code}>
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <span className="text-[13px] font-semibold">{c.libelle}</span>
+              <span className="text-[12px] text-zinc-500">
+                {liste.length} niveau(x){c.donnees.avecSeries === true ? " · avec séries" : ""}
+              </span>
+              {modifier && (
+                <button type="button" className="ml-auto text-[12px] font-medium text-marque-700 hover:underline" onClick={() => modifier({ type: "NIVEAU", actif: true, donnees: {}, parent: c.code })}>
+                  + Ajouter un niveau ({c.libelle.toLowerCase()})
+                </button>
+              )}
+            </div>
+            {(doublons.length > 0 || sansAnnee.length > 0 || sansSerie.length > 0) && (
+              <div className="mb-2 space-y-1 rounded-lg bg-or-50 px-3 py-2 text-[12px] text-or-800 ring-1 ring-or-200">
+                {doublons.length > 0 && (
+                  <div>
+                    <strong>En double :</strong> {doublons.map((n) => `« ${n.libelle} » (${n.code})`).join(", ")}. Gardez-en un par année{c.donnees.avecSeries === true ? " et par série" : ""} : ouvrez
+                    l’autre et supprimez-le, ses classes passeront au niveau gardé.
+                  </div>
+                )}
+                {sansAnnee.length > 0 && (
+                  <div>
+                    <strong>Année d’études à préciser :</strong> {sansAnnee.map((n) => `« ${n.libelle} »`).join(", ")}.
+                  </div>
+                )}
+                {sansSerie.length > 0 && (
+                  <div>
+                    <strong>Série à préciser :</strong> {sansSerie.map((n) => `« ${n.libelle} »`).join(", ")}.
+                  </div>
+                )}
+              </div>
+            )}
+            {!liste.length ? (
+              <p className="text-[12px] text-zinc-400">Aucun niveau dans ce cycle.</p>
+            ) : (
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th className="w-32">Année d’études</th>
+                    <th>Niveau</th>
+                    {c.donnees.avecSeries === true && <th className="w-20">Série</th>}
+                    <th>Description</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {liste.map((n) => (
+                    <tr
+                      key={n.id}
+                      onClick={modifier ? () => modifier(n) : undefined}
+                      className={cx(!n.actif && "text-zinc-400", modifier && "cursor-pointer hover:bg-marque-50/60", doublons.includes(n) && "bg-or-50/60")}
+                    >
+                      <td className="text-[12px] text-zinc-600">{n.donnees.annee ? annee(Number(n.donnees.annee)) : <span className="text-or-700">à préciser</span>}</td>
+                      <td className="font-medium">
+                        {n.libelle} <span className="text-[11px] font-normal text-zinc-400">{n.code}</span> {!n.actif && <Badge ton="gris">désactivé</Badge>}
+                      </td>
+                      {c.donnees.avecSeries === true && <td className="text-[12px]">{String(n.donnees.serie ?? "—")}</td>}
+                      <td className="text-[12px] text-zinc-600">{String(n.donnees.description ?? "")}</td>
+                      <td className="text-right">{modifier && <PencilLine className="ml-auto size-4 text-zinc-400" />}</td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </Tableau>
+                  ))}
+                </tbody>
+              </Tableau>
+            )}
           </div>
         );
       })}
-      <p className="text-[11px] text-zinc-400">
-        Vue d’ensemble : heures par semaine et coefficient (« c ») de chaque matière à chaque niveau. Pour compléter ou corriger un niveau, utilisez le tableau « Saisir le quota horaire d’un niveau » ci-dessus.
-      </p>
     </div>
+  );
+}
+
+/**
+ * Fenêtre d'un niveau (DG, 11/12/2026) : son cycle, son année d'études et, au lycée, sa série ; le
+ * nom est proposé d'après eux (« Terminale A4 »). Supprimer : les classes des écoles qui portent ce
+ * niveau passent au niveau choisi pour le remplacer, avec ses heures au quota horaire.
+ */
+function EditionNiveau({
+  v,
+  cycles,
+  niveaux,
+  series,
+  fermer,
+  apres,
+}: {
+  v: Partial<Valeur>;
+  cycles: Valeur[];
+  niveaux: Valeur[];
+  series: Valeur[];
+  fermer: () => void;
+  apres: (message?: string) => void;
+}) {
+  const [cycle, setCycle] = useState(v.parent ?? "");
+  const [an, setAn] = useState(v.donnees?.annee ? String(v.donnees.annee) : "");
+  const [serie, setSerie] = useState(String(v.donnees?.serie ?? ""));
+  const [libelle, setLibelle] = useState(v.libelle ?? "");
+  // Le nom suit l'année et la série tant qu'on ne l'a pas écrit soi-même
+  const [libelleEcrit, setLibelleEcrit] = useState(!!v.id);
+  const [description, setDescription] = useState(String(v.donnees?.description ?? ""));
+  const [actif, setActif] = useState(v.actif ?? true);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+  const [suppression, setSuppression] = useState(false);
+  const [remplacant, setRemplacant] = useState("");
+  const usage = useApi<{ classes: number; ecoles: number; matieres: number }>(v.id && suppression ? `/referentiels/niveaux/${v.id}/usage` : null);
+  const c = cycles.find((x) => x.code === cycle);
+  const avecSeries = c?.donnees.avecSeries === true;
+  const noms = NOMS_ANNEES[cycle] ?? [];
+  const nbAnnees = Math.max(anneesDuCycle(c), ...niveaux.filter((n) => n.parent === cycle).map((n) => Number(n.donnees.annee) || 0));
+  const propose = (a: string, s: string, cy = cycle) => {
+    const nom = (NOMS_ANNEES[cy] ?? [])[Number(a) - 1];
+    return nom ? `${nom}${s ? ` ${s}` : ""}` : "";
+  };
+  const changer = (a: string, s: string, cy = cycle) => {
+    if (!libelleEcrit) setLibelle(propose(a, s, cy));
+  };
+  // Ce qui occupe déjà cette année (et cette série) : dit avant d'enregistrer
+  const occupe = an ? niveaux.find((n) => n.id !== v.id && n.actif && n.parent === cycle && Number(n.donnees.annee) === Number(an) && String(n.donnees.serie ?? "") === (avecSeries ? serie : "")) : undefined;
+  const autres = niveaux.filter((n) => n.id !== v.id && n.parent === v.parent && n.actif).sort(rangNiveau);
+
+  async function enregistrer() {
+    setErreur(null);
+    setEnvoi(true);
+    try {
+      const corps = {
+        type: "NIVEAU",
+        code: v.code || undefined,
+        libelle,
+        parent: cycle || null,
+        donnees: { ...(v.donnees ?? {}), annee: Number(an) || null, serie: avecSeries ? serie || null : null, description: description.trim() },
+        actif,
+        ordre: v.ordre ?? 0,
+      };
+      if (v.id) await api.put(`/referentiels/valeurs/${v.id}`, corps);
+      else await api.post("/referentiels/valeurs", corps);
+      apres(`Niveau « ${libelle} » enregistré.`);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  }
+
+  async function supprimer() {
+    setErreur(null);
+    setEnvoi(true);
+    try {
+      const r = await api.delete<{ remplacePar: string | null; classes: number; heuresReportees: number; heuresRetirees: number }>(
+        `/referentiels/valeurs/${v.id}${remplacant ? `?remplacerPar=${remplacant}` : ""}`,
+      );
+      apres(
+        [
+          `Niveau « ${v.libelle} » supprimé.`,
+          r.classes ? `${r.classes} classe(s) passée(s) en « ${r.remplacePar} ».` : "",
+          r.heuresReportees ? `${r.heuresReportees} matière(s) du quota horaire reportée(s) sur « ${r.remplacePar} ».` : "",
+          r.heuresRetirees ? `${r.heuresRetirees} matière(s) du quota horaire retirée(s).` : "",
+        ]
+          .filter(Boolean)
+          .join(" "),
+      );
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  }
+
+  return (
+    <Modale titre={v.id ? `Niveau « ${v.libelle} »` : "Nouveau niveau"} ouverte fermer={fermer}>
+      {suppression && v.id ? (
+        <div className="space-y-3">
+          {erreur && <Alerte>{erreur}</Alerte>}
+          {!usage.donnees ? (
+            <Chargement />
+          ) : (
+            <>
+              <p className="text-[13px]">
+                {usage.donnees.classes
+                  ? `${usage.donnees.classes} classe(s) de ${usage.donnees.ecoles} école(s) portent le niveau « ${v.libelle} ». Choisissez le niveau qui le remplace : ces classes y passeront.`
+                  : `Aucune classe d’école ne porte le niveau « ${v.libelle} ».`}
+                {usage.donnees.matieres
+                  ? ` Ses heures au quota horaire (${usage.donnees.matieres} matière(s)) passent au niveau choisi quand il n’en a pas encore ; sinon elles sont retirées.`
+                  : ""}
+              </p>
+              <Champ libelle={usage.donnees.classes ? "Remplacé par *" : "Remplacé par (facultatif)"} aide="Un autre niveau du même cycle, par exemple celui qui s’écrit autrement pour la même année.">
+                <Liste
+                  value={remplacant}
+                  onChange={(e) => setRemplacant(e.target.value)}
+                  vide={usage.donnees.classes ? "— Choisir le niveau —" : "Aucun : supprimer seulement"}
+                  options={autres.map((n) => ({ valeur: n.id, libelle: `${n.libelle} (${n.code})${n.donnees.annee ? ` · ${annee(Number(n.donnees.annee))}` : ""}` }))}
+                />
+              </Champ>
+              <p className="text-[12px] text-zinc-500">La suppression est notée au journal, avec ce qui a été reporté.</p>
+            </>
+          )}
+          <div className="mt-5 flex justify-end gap-2">
+            <Bouton onClick={() => setSuppression(false)}>Retour</Bouton>
+            <Bouton variante="danger" disabled={envoi || !usage.donnees || (!!usage.donnees.classes && !remplacant)} onClick={supprimer}>
+              <Trash2 /> {envoi ? "Suppression…" : "Supprimer le niveau"}
+            </Bouton>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {erreur && <Alerte>{erreur}</Alerte>}
+          <Champ libelle="Cycle *">
+            <Liste
+              value={cycle}
+              disabled={!!v.id}
+              onChange={(e) => {
+                setCycle(e.target.value);
+                setSerie("");
+                changer(an, "", e.target.value);
+              }}
+              vide="— Choisir le cycle —"
+              options={cycles.map((x) => ({ valeur: x.code, libelle: x.libelle }))}
+            />
+          </Champ>
+          <div className={avecSeries ? "grid gap-3 sm:grid-cols-2" : ""}>
+            <Champ libelle="Année d’études dans le cycle *" aide={cycle === "COLLEGE" ? "Au collège : 6e = 1re année, 5e = 2e, 4e = 3e, 3e = 4e." : cycle === "LYCEE" ? "Au lycée : seconde = 1re année, première = 2e, terminale = 3e." : "Elle range les niveaux dans l’ordre et évite les doublons."}>
+              <Liste
+                value={an}
+                disabled={!cycle}
+                onChange={(e) => {
+                  setAn(e.target.value);
+                  changer(e.target.value, serie);
+                }}
+                vide="— Choisir l’année —"
+                options={Array.from({ length: nbAnnees }, (_, i) => ({ valeur: String(i + 1), libelle: `${annee(i + 1)}${noms[i] ? ` (${noms[i]})` : ""}` }))}
+              />
+            </Champ>
+            {avecSeries && (
+              <Champ libelle="Série" aide="Les séries se gèrent dans l’onglet « Séries ».">
+                <Liste
+                  value={serie}
+                  onChange={(e) => {
+                    setSerie(e.target.value);
+                    changer(an, e.target.value);
+                  }}
+                  vide="— Sans série —"
+                  options={series.filter((s) => s.actif || s.code === serie).map((s) => ({ valeur: s.code, libelle: `${s.libelle}${s.donnees.description ? ` — ${String(s.donnees.description)}` : ""}` }))}
+                />
+              </Champ>
+            )}
+          </div>
+          {occupe && (
+            <p className="rounded-lg bg-or-50 px-3 py-2 text-[12px] text-or-800 ring-1 ring-or-200">
+              Cette année{avecSeries && serie ? ` en série ${serie}` : ""} est déjà le niveau « {occupe.libelle} » ({occupe.code}). Un seul niveau par année : ouvrez plutôt « {occupe.libelle} »
+              pour le renommer.
+            </p>
+          )}
+          <Champ libelle="Nom du niveau *" aide={libelleEcrit ? undefined : "Proposé d’après l’année et la série ; vous pouvez l’écrire autrement."}>
+            <Saisie
+              value={libelle}
+              onChange={(e) => {
+                setLibelle(e.target.value);
+                setLibelleEcrit(true);
+              }}
+              placeholder={propose(an, serie) || "Ex. Sixième"}
+            />
+          </Champ>
+          <Champ libelle="Description">
+            <Saisie value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ex. Première année du collège" />
+          </Champ>
+          {v.code && <p className="text-[12px] text-zinc-500">Code : {v.code} (il ne change pas : les classes des écoles le portent).</p>}
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" className="size-4 accent-marque-600" checked={actif} onChange={(e) => setActif(e.target.checked)} />
+            Actif (proposé dans les écoles et le quota horaire)
+          </label>
+          <div className="mt-5 flex justify-end gap-2">
+            {v.id && (
+              <Bouton className="mr-auto" variante="danger" onClick={() => setSuppression(true)}>
+                <Trash2 /> Supprimer…
+              </Bouton>
+            )}
+            <Bouton onClick={fermer}>Annuler</Bouton>
+            <Bouton variante="principal" disabled={envoi || !cycle || !an || !libelle.trim() || !!occupe} onClick={enregistrer}>
+              {envoi ? "Enregistrement…" : "Enregistrer"}
+            </Bouton>
+          </div>
+        </div>
+      )}
+    </Modale>
   );
 }
 
@@ -526,6 +944,17 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
               Enseignant spécialisé exigé
             </label>
           </div>
+        )}
+        {(type === "SERIE" || type === "CYCLE") && (
+          <Champ libelle="Description">
+            <Saisie value={d("description")} onChange={(e) => setD("description", e.target.value)} placeholder={type === "SERIE" ? "Ex. Scientifique, dominante mathématiques" : ""} />
+          </Champ>
+        )}
+        {type === "CYCLE" && (
+          <label className="flex items-center gap-2 text-[13px]">
+            <input type="checkbox" className="size-4 accent-marque-600" checked={f.donnees.avecSeries === true} onChange={(e) => setD("avecSeries", e.target.checked)} />
+            Ce cycle a des séries (comme le lycée : Seconde C, Terminale A4…)
+          </label>
         )}
         {type === "CATEGORIE_AGENT" && (
           <Champ libelle="Âge de la retraite">

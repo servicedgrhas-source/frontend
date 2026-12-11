@@ -2,6 +2,7 @@
 
 import { Printer, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { useSession } from "@/components/session";
 import { Alerte, Badge, BoutonIcone, Bouton, Carte, Champ, Chargement, Liste, Modale, Saisie, Zone, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { APPRECIATIONS, TON_APPRECIATION } from "@/lib/ecoles";
@@ -22,10 +23,19 @@ export interface Evaluation {
   fonctionEvaluateur: string | null;
   lieu: string | null;
   lecture: string;
-  /** Validée : close, plus modifiable (sinon brouillon). */
+  /** Validée par le chef de la structure : plus modifiable par lui (sinon brouillon). */
   valideeLe: string | null;
   valideePar: string | null;
+  /** Avis de la DGRHAS, après la validation (DG, 11/12/2026). */
+  avisDgrhas: string | null;
+  viseeLe: string | null;
+  viseePar: string | null;
+  /** Annulations par la DGRHAS (avis motivé) : l'évaluation est alors redevenue un brouillon. */
+  annulations: { le: string; par: string; motif: string; professionnelle: number; sociale: number; globale: number }[] | null;
 }
+
+/** Comptes de la DGRHAS : ils donnent leur avis sur une évaluation validée, ou l'annulent. */
+export const ROLES_DGRHAS = ["ADMIN", "AGENT", "CHEF_SERVICE", "DIRECTEUR", "BUREAU_ETUDES", "DG"];
 
 const dateFr = (d: string) => new Date(d).toLocaleDateString("fr-FR");
 
@@ -110,8 +120,11 @@ export function ModaleEvaluation({
   /** École ou structure de l'agent aujourd'hui : le lieu de l'évaluation. */
   lieuActuel?: string | null;
   fermer: () => void;
-  apres: () => void;
+  /** Après chaque enregistrement : la fenêtre reste ouverte, la liste se met à jour derrière. */
+  apres: (e: Evaluation) => void;
 }) {
+  const { profil } = useSession();
+  const dgrhas = ROLES_DGRHAS.includes(profil.role);
   const [pro, setPro] = useState(existante?.competenceProfessionnelle ?? 0);
   const [social, setSocial] = useState(existante?.competenceSociale ?? 0);
   const [decision, setDecision] = useState(existante?.decision ?? "");
@@ -122,7 +135,13 @@ export function ModaleEvaluation({
   const info = useApi<{ evaluations: Evaluation[]; evaluateur: { nom: string; fonction: string | null }; lieuActuel: string | null }>(evaluateur ? null : `/evaluations/agents/${agentId}`);
   const ev = evaluateur ?? info.donnees?.evaluateur;
   const lieuAujourdhui = lieuActuel !== undefined ? lieuActuel : info.donnees?.lieuActuel;
-  const enregistree = existante?.id ? existante : info.donnees?.evaluations.find((x) => x.annee === annee);
+  // Ce que le serveur a enregistré pendant que la fenêtre est ouverte (brouillon, validation, avis…)
+  const [faite, setFaite] = useState<Partial<Evaluation> | null>(null);
+  const enregistree = faite ?? (existante?.id ? existante : info.donnees?.evaluations.find((x) => x.annee === annee));
+  const etat = faite ?? existante ?? null;
+  const [message, setMessage] = useState<string | null>(null);
+  const [avis, setAvis] = useState<string | null>(null);
+  const [motif, setMotif] = useState<string | null>(null);
   // Tant que rien n'est écrit : la fonction enregistrée, sinon celle que le serveur propose
   const [fonctionSaisie, setFonction] = useState<string | null>(null);
   const fonction = fonctionSaisie ?? enregistree?.fonctionEvaluateur ?? ev?.fonction ?? "";
@@ -130,17 +149,27 @@ export function ModaleEvaluation({
   const [envoi, setEnvoi] = useState(false);
   const [confirmation, demander] = useConfirmation();
   // Validée : affichée en lecture seule
-  const fige = !!existante?.valideeLe;
+  const fige = !!etat?.valideeLe;
+  const annulation = !fige ? etat?.annulations?.at(-1) : undefined;
+  const heure = () => new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
   const globale = pro && social ? (pro + social) / 2 : null;
   const app = globale ? appreciation(globale) : null;
   // Avant les deux notes : toutes les décisions possibles (la proposition dépend de l'appréciation)
   const proposees = app ? (decisions[app] ?? []) : [...new Set(Object.values(decisions).flat())];
   async function enregistrer(valider: boolean) {
-    if (valider && !(await demander("Valider définitivement l’évaluation ? Une fois validée, personne ne pourra plus la modifier ni la retirer.", "Valider définitivement"))) return;
+    if (
+      valider &&
+      !(await demander(
+        "Valider l’évaluation ? Une fois validée, vous ne pourrez plus la modifier : seule la DGRHAS pourra l’annuler, par un avis motivé, et en demander la reprise.",
+        "Valider",
+      ))
+    )
+      return;
     setErreur(null);
+    setMessage(null);
     setEnvoi(true);
     try {
-      await api.post(`/evaluations/agents/${agentId}`, {
+      const r = await api.post<Evaluation>(`/evaluations/agents/${agentId}`, {
         annee,
         date,
         competenceProfessionnelle: pro,
@@ -151,7 +180,33 @@ export function ModaleEvaluation({
         fonctionEvaluateur: fonction.trim() || null,
         valider,
       });
-      apres();
+      // La fenêtre reste ouverte (DG, 11/12/2026) : on voit ce qui est enregistré
+      setFaite(r);
+      setMessage(valider ? `Évaluation validée à ${heure()}. Elle attend maintenant l’avis de la DGRHAS.` : `Brouillon enregistré à ${heure()}.`);
+      apres(r);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  }
+  async function decisionDgrhas(action: "avis" | "annuler") {
+    const texte = (action === "avis" ? (avis ?? etat?.avisDgrhas ?? "") : (motif ?? "")).trim();
+    if (
+      action === "annuler" &&
+      !(await demander(`Annuler l’évaluation ${annee} de ${nom} ? Elle redevient un brouillon : l’évaluateur lira votre avis et devra la reprendre.`, "Annuler l’évaluation"))
+    )
+      return;
+    setErreur(null);
+    setMessage(null);
+    setEnvoi(true);
+    try {
+      const r = await api.post<Evaluation>(`/evaluations/agents/${agentId}/${etat?.id}/${action}`, action === "avis" ? { avis: texte } : { motif: texte });
+      setFaite(r);
+      setAvis(null);
+      setMotif(null);
+      setMessage(action === "avis" ? `Avis de la DGRHAS enregistré à ${heure()}.` : "Évaluation annulée : elle est redevenue un brouillon, l’évaluateur doit la reprendre.");
+      apres(r);
     } catch (e) {
       setErreur((e as Error).message);
     } finally {
@@ -163,13 +218,24 @@ export function ModaleEvaluation({
       <div className="space-y-4">
         {fige ? (
           <Alerte ton="vert">
-            Validée par {existante?.valideePar ?? "—"} le {dateFr(existante!.valideeLe!)} : elle n’est plus modifiable.
+            Validée par {etat?.valideePar ?? "—"} le {dateFr(etat!.valideeLe!)} : elle n’est plus modifiable. Seule la DGRHAS peut l’annuler, par un avis motivé.
           </Alerte>
         ) : (
-          <Alerte ton={existante ? "jaune" : "bleu"}>
-            {existante ? "Brouillon : vous pouvez encore corriger les notes. " : ""}Tant que l’évaluation n’est pas validée, vous pouvez la corriger. Une fois validée, elle est{" "}
-            <strong>définitive</strong> : ni vous ni la DGRHAS ne pouvez plus la modifier.
-          </Alerte>
+          <>
+            {annulation && (
+              <Alerte ton="rouge">
+                <strong>
+                  Évaluation annulée par la DGRHAS ({annulation.par}) le {dateFr(annulation.le)}
+                </strong>{" "}
+                : « {annulation.motif.replace(/[.\s]+$/, "")} ». La DGRHAS demande qu’elle soit reprise : corrigez les notes, puis validez de nouveau. (Notes annulées : professionnelle {annulation.professionnelle},
+                sociale {annulation.sociale}.)
+              </Alerte>
+            )}
+            <Alerte ton={etat?.id ? "jaune" : "bleu"}>
+              {etat?.id ? "Brouillon : vous pouvez encore corriger les notes. " : ""}Tant que l’évaluation n’est pas validée, vous pouvez la corriger. Une fois validée, seule la{" "}
+              <strong>DGRHAS</strong> peut l’annuler, par un avis motivé ; elle peut alors demander que l’évaluation soit reprise.
+            </Alerte>
+          </>
         )}
         <div>
           <div className="mb-1 text-[13px] font-semibold">Compétence professionnelle</div>
@@ -229,17 +295,70 @@ export function ModaleEvaluation({
           Lieu de l’évaluation : <strong className="text-encre">{(fige ? enregistree?.lieu : lieuAujourdhui) ?? "lieu de service non renseigné"}</strong>
           {!fige && " (l’école ou la structure de l’agent aujourd’hui, gardée avec l’évaluation)."}
         </p>
+        {/* Après la validation par le chef de la structure : l'avis de la DGRHAS (DG, 11/12/2026) */}
+        {fige && (
+          <div className="space-y-2 rounded-xl bg-zinc-50 p-3 ring-1 ring-zinc-200">
+            <div className="text-[13px] font-semibold">Avis de la DGRHAS</div>
+            {etat?.viseeLe ? (
+              <p className="text-[13px]">
+                « {etat.avisDgrhas} »{" "}
+                <span className="text-[11px] text-zinc-500">
+                  — {etat.viseePar}, le {dateFr(etat.viseeLe)}
+                </span>
+              </p>
+            ) : (
+              <p className="text-[12px] text-zinc-500">Pas encore donné : la DGRHAS lit l’évaluation validée par le chef de la structure et donne son avis.</p>
+            )}
+            {dgrhas && motif === null && (
+              <>
+                <Zone className="w-full" value={avis ?? etat?.avisDgrhas ?? ""} onChange={(e) => setAvis(e.target.value)} placeholder="Ex. Avis favorable : évaluation conforme." />
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Bouton variante="danger" disabled={envoi} onClick={() => setMotif("")}>
+                    Annuler l’évaluation…
+                  </Bouton>
+                  <Bouton variante="principal" disabled={envoi || !(avis ?? etat?.avisDgrhas ?? "").trim() || avis === null} onClick={() => decisionDgrhas("avis")}>
+                    {etat?.viseeLe ? "Corriger l’avis" : "Donner l’avis"}
+                  </Bouton>
+                </div>
+              </>
+            )}
+            {dgrhas && motif !== null && (
+              <div className="space-y-2 rounded-lg bg-rouge-50 p-3 ring-1 ring-rouge-200">
+                <div className="text-[13px] font-semibold text-rouge-700">Annuler l’évaluation : avis motivé</div>
+                <p className="text-[12px] text-rouge-700">
+                  Pourquoi l’évaluation n’est pas acceptée (notes données par colère ou règlement de compte, faits contraires…). L’évaluation redevient un brouillon : l’évaluateur lit cet avis et
+                  la reprend. Les notes annulées sont gardées.
+                </p>
+                <Zone autoFocus className="w-full" value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Avis motivé de la DGRHAS" />
+                <div className="flex justify-end gap-2">
+                  <Bouton disabled={envoi} onClick={() => setMotif(null)}>
+                    Retour
+                  </Bouton>
+                  <Bouton variante="danger" disabled={envoi || motif.trim().length < 15} onClick={() => decisionDgrhas("annuler")} title={motif.trim().length < 15 ? "Écrivez au moins une phrase." : undefined}>
+                    Annuler l’évaluation
+                  </Bouton>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
         {erreur && <Alerte>{erreur}</Alerte>}
       </div>
+      {/* Ce qui vient d'être enregistré : une ligne, sans fenêtre à fermer (la saisie continue) */}
+      {message && (
+        <p className="mt-4 rounded-lg bg-marque-50 px-3 py-2 text-[12px] font-medium text-marque-800 ring-1 ring-marque-200" role="status">
+          {message}
+        </p>
+      )}
       <div className="mt-5 flex justify-end gap-2">
-        <Bouton onClick={fermer}>{fige ? "Fermer" : "Annuler"}</Bouton>
+        <Bouton onClick={fermer}>{fige || etat?.id ? "Fermer" : "Annuler"}</Bouton>
         {!fige && (
           <>
             <Bouton disabled={!pro || !social || envoi} onClick={() => enregistrer(false)}>
-              Enregistrer le brouillon
+              {envoi ? "Enregistrement…" : "Enregistrer le brouillon"}
             </Bouton>
             <Bouton variante="principal" disabled={!pro || !social || !fonction.trim() || envoi} onClick={() => enregistrer(true)} title={!fonction.trim() ? "Écrivez d’abord votre fonction." : undefined}>
-              Valider définitivement
+              Valider l’évaluation
             </Bouton>
           </>
         )}
@@ -269,7 +388,7 @@ export function CarteEvaluations({ agentId, nom }: { agentId: number; nom: strin
     >
       <p className="-mt-2 mb-3 text-[12px] text-zinc-500">
         Par le chef immédiat, une fois par an : compétence professionnelle et compétence sociale, de 1 (très faible) à 5 (excellent). La globale est leur moyenne, mais c’est le détail qui apprécie le
-        mieux l’agent. Une évaluation validée est définitive.
+        mieux l’agent. Validée par le chef de la structure, l’évaluation reçoit ensuite l’avis de la DGRHAS, qui seule peut l’annuler (avis motivé) et en demander la reprise.
       </p>
       {d.erreur && <Alerte>{d.erreur}</Alerte>}
       {erreur && <Alerte>{erreur}</Alerte>}
@@ -290,7 +409,8 @@ export function CarteEvaluations({ agentId, nom }: { agentId: number; nom: strin
                 <div className="flex flex-wrap items-center gap-2">
                   <strong>{virgule(e.globale)} / 5</strong>
                   <Badge ton={TON_APPRECIATION[e.appreciation]}>{e.appreciation}</Badge>
-                  {e.valideeLe ? <Badge ton="vert">Validée</Badge> : <Badge ton="jaune">Brouillon</Badge>}
+                  {e.valideeLe ? <Badge ton="vert">Validée</Badge> : <Badge ton="jaune">{e.annulations?.length ? "Annulée par la DGRHAS : à reprendre" : "Brouillon"}</Badge>}
+                  {e.valideeLe && (e.viseeLe ? <Badge ton="bleu">Avis de la DGRHAS donné</Badge> : <Badge ton="gris">Attend l’avis de la DGRHAS</Badge>)}
                   {e.decision && <span className="text-zinc-600">· {e.decision}</span>}
                 </div>
                 <div className="text-[12px] text-zinc-500">{e.lecture}</div>
@@ -343,10 +463,7 @@ export function CarteEvaluations({ agentId, nom }: { agentId: number; nom: strin
           evaluateur={d.donnees.evaluateur}
           lieuActuel={d.donnees.lieuActuel}
           fermer={() => setOuvert(false)}
-          apres={() => {
-            setOuvert(false);
-            d.recharger();
-          }}
+          apres={() => d.recharger()}
         />
       )}
       {confirmation}

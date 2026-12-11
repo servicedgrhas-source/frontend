@@ -1,10 +1,10 @@
 "use client";
 
-import { Plus, X } from "lucide-react";
+import { Lock, Plus, X } from "lucide-react";
 import { useState } from "react";
 import { useSession } from "@/components/session";
 import { type ListeReference, SaisieReferentiel } from "@/components/saisie-referentiel";
-import { Champ, Liste, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
+import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
 
@@ -332,6 +332,7 @@ export function SaisieRubrique({
   desactive,
   departementId,
   extraLigne,
+  fige,
 }: {
   ch: ChampFiche;
   valeur: unknown;
@@ -344,6 +345,11 @@ export function SaisieRubrique({
   desactive?: boolean;
   /** Département de la fiche : il restreint la liste des écoles, inspections et localités. */
   departementId?: number | null;
+  /**
+   * Rubrique tirée d'ailleurs (le lieu de service et les directions suivent la structure choisie) :
+   * montrée en lecture, avec ce texte qui dit pourquoi et où la changer (DG, 11/12/2026).
+   */
+  fige?: React.ReactNode;
 }) {
   const { refs } = useSession();
   const aide = [ch.aide, ch.exemple && `Ex. ${ch.exemple}`].filter(Boolean).join(" ");
@@ -523,6 +529,18 @@ export function SaisieRubrique({
         />
       );
   }
+  if (fige !== undefined)
+    return (
+      <div id={`champ-${ch.code}`} className="scroll-mt-24 transition-shadow">
+        <Champ libelle={libelle}>
+          <div className="flex min-h-[38px] items-center gap-2 rounded-xl bg-zinc-50 px-3 py-2 text-[13px] text-encre ring-1 ring-zinc-200" title="Rempli d’après la structure de rattachement">
+            <Lock className="size-3.5 shrink-0 text-zinc-400" aria-hidden />
+            <span className="min-w-0 truncate">{enTexte(valeur) || <span className="text-zinc-400">—</span>}</span>
+          </div>
+        </Champ>
+        <div className="mt-1 text-[11px] leading-snug text-zinc-500">{fige}</div>
+      </div>
+    );
   // Noms et prénoms : deux cases, chacune son libellé (« Nom(s) », « Prénom(s) »)
   if (ch.code === "NOMS_PRENOMS" && ch.type === "TEXTE")
     return (
@@ -739,23 +757,27 @@ const cleRecherche = (t: string) =>
     .toUpperCase()
     .replace(/[^A-Z0-9]+/g, " ");
 
-/** Familles de structures du filtre « Type » (09/12/2026), dans l'ordre d'affichage. */
+/** Familles de structures, dans l'ordre d'affichage d'un département puis de l'administration centrale. */
 const FAMILLES_STRUCTURE: { code: string; libelle: string; types: string[] | null }[] = [
-  { code: "DEPARTEMENT", libelle: "Direction départementale et ses services", types: ["DDEPPSA", "SERVICE_DEPARTEMENTAL"] },
+  { code: "DIRECTION", libelle: "Direction départementale", types: ["DDEPPSA"] },
+  { code: "SERVICE", libelle: "Services de la direction départementale", types: ["SERVICE_DEPARTEMENTAL"] },
   { code: "INSPECTION", libelle: "Inspections", types: ["INSPECTION"] },
   { code: "ECOLE", libelle: "Écoles", types: ["ETABLISSEMENT"] },
-  { code: "CENTRALE", libelle: "Administration centrale (DGRHAS, directions, services, bureaux…)", types: null },
+  { code: "CENTRALE", libelle: "Administration centrale", types: null },
 ];
-/** Une structure d'un département qui n'est ni une école ni une inspection va avec sa direction départementale. */
-const familleDe = (s: StructureCourte) => FAMILLES_STRUCTURE.find((f) => f.types?.includes(s.type))?.code ?? (s.departementId != null ? "DEPARTEMENT" : "CENTRALE");
+/** Une structure d'un département qui n'est ni une école ni une inspection va avec les services départementaux. */
+const familleDe = (s: StructureCourte) => FAMILLES_STRUCTURE.find((f) => f.types?.includes(s.type))?.code ?? (s.departementId != null ? "SERVICE" : "CENTRALE");
 /** Nombre de structures montrées d'un coup ; « Voir les suivantes » en ajoute autant. */
-const PAR_PAGE = 100;
+const PAR_PAGE = 150;
+const alpha = (a: StructureCourte, b: StructureCourte) => a.nom.localeCompare(b.nom, "fr", { sensitivity: "base" });
 
 /**
- * Choix d'une structure de l'organigramme avec recherche : des milliers d'écoles ne tiennent pas
- * dans une liste déroulante. On filtre par département (ou l'administration centrale) et par type,
- * puis on tape quelques lettres : nom, sigle, localité, ou l'inspection d'une école. Toutes les
- * structures sont atteignables (09/12/2026 : avant, seules les 60 premières s'affichaient).
+ * Choix d'une structure de l'organigramme, dans une fenêtre (DG, 11/12/2026) : à gauche, où
+ * chercher (un département ou l'administration centrale) ; à droite, ses structures rangées comme
+ * l'organigramme (la direction départementale, ses services, les inspections, puis les écoles de
+ * chaque inspection, par ordre alphabétique ; l'administration centrale en arbre). En tapant
+ * quelques lettres, on cherche partout : nom, sigle, localité, inspection d'une école ; les noms qui
+ * commencent par ce qui est tapé viennent d'abord. Flèches et Entrée choisissent au clavier.
  */
 export function ChoixStructure({
   structures,
@@ -773,31 +795,11 @@ export function ChoixStructure({
 }) {
   const { refs } = useSession();
   const choisie = structures.find((s) => String(s.id) === valeur);
-  const [dep, setDep] = useState<string>(choisie?.departementId ? String(choisie.departementId) : "");
-  const [q, setQ] = useState("");
   const [ouvert, setOuvert] = useState(false);
-  const [famille, setFamille] = useState("");
-  const [nombre, setNombre] = useState(PAR_PAGE);
   const parId = new Map(structures.map((s) => [s.id, s]));
-  const mots = cleRecherche(q).split(/\s+/).filter(Boolean);
-  const ordreFamille = (s: StructureCourte) => FAMILLES_STRUCTURE.findIndex((f) => f.code === familleDe(s));
-  // Le département (ou l'administration centrale, sans département) et le type d'abord
-  const dansDep = structures.filter((s) => !dep || (dep === "CENTRALE" ? s.departementId == null : String(s.departementId) === dep));
-  const toutes = dansDep
-    .filter((s) => !famille || familleDe(s) === famille)
-    .filter((s) => {
-      if (!mots.length) return true;
-      const parent = s.parentId ? parId.get(s.parentId) : undefined;
-      const cle = cleRecherche(`${s.nom} ${s.sigle} ${s.localite ?? ""} ${parent?.sigle ?? ""} ${parent?.nom ?? ""}`);
-      return mots.every((m) => cle.includes(m));
-    })
-    // Par type, puis dans l'ordre de l'organigramme (le serveur les sert ainsi : DGRHAS avant ses bureaux…)
-    .sort((a, b) => ordreFamille(a) - ordreFamille(b));
-  const trouvees = toutes.slice(0, nombre);
-  const parFamille = new Map(FAMILLES_STRUCTURE.map((f) => [f.code, dansDep.filter((s) => familleDe(s) === f.code).length]));
   const decrire = (s: StructureCourte) => {
     const parent = s.parentId ? parId.get(s.parentId) : undefined;
-    return [parent?.sigle, s.localite, refs.departements.find((d) => d.id === s.departementId)?.nom].filter(Boolean).join(" · ");
+    return [parent?.sigle || parent?.nom, s.localite, refs.departements.find((d) => d.id === s.departementId)?.nom].filter(Boolean).join(" · ");
   };
   return (
     <div className="space-y-2">
@@ -807,7 +809,7 @@ export function ChoixStructure({
           <span className="text-[11px] text-zinc-500">{decrire(choisie)}</span>
           {!desactive && (
             <span className="ml-auto flex gap-3">
-              <button type="button" className="text-[12px] font-medium text-marque-700 hover:underline" onClick={() => setOuvert((x) => !x)}>
+              <button type="button" className="text-[12px] font-medium text-marque-700 hover:underline" onClick={() => setOuvert(true)}>
                 Changer
               </button>
               {vide !== null && (
@@ -819,89 +821,249 @@ export function ChoixStructure({
           )}
         </div>
       ) : (
-        !ouvert && (
-          <button
-            type="button"
-            disabled={desactive}
-            className="w-full rounded-xl border border-dashed border-zinc-300 bg-white px-3 py-2 text-left text-[13px] text-zinc-500 hover:border-marque-300"
-            onClick={() => setOuvert(true)}
-          >
-            {vide ?? "À choisir"} : cliquez pour chercher dans l’organigramme
-          </button>
-        )
+        <button
+          type="button"
+          disabled={desactive}
+          className="w-full rounded-xl border border-dashed border-zinc-300 bg-white px-3 py-2 text-left text-[13px] text-zinc-500 hover:border-marque-300"
+          onClick={() => setOuvert(true)}
+        >
+          {vide ?? "À choisir"} : cliquez pour chercher dans l’organigramme
+        </button>
       )}
       {ouvert && !desactive && (
-        <div className="space-y-2 rounded-xl bg-zinc-100/80 p-2">
-          <div className="grid gap-2 sm:grid-cols-[12rem_14rem_1fr]">
-            <Liste
-              value={dep}
-              onChange={(e) => {
-                setDep(e.target.value);
-                setNombre(PAR_PAGE);
-              }}
-              vide="Tous les départements"
-              options={[{ valeur: "CENTRALE", libelle: "Administration centrale" }, ...refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))]}
-              className="bg-white"
-            />
-            <Liste
-              value={famille}
-              onChange={(e) => {
-                setFamille(e.target.value);
-                setNombre(PAR_PAGE);
-              }}
-              vide="Tous les types"
-              options={FAMILLES_STRUCTURE.filter((f) => parFamille.get(f.code)).map((f) => ({ valeur: f.code, libelle: `${f.libelle} (${parFamille.get(f.code)})` }))}
-              className="bg-white"
-            />
-            <Saisie
-              autoFocus
-              value={q}
-              onChange={(e) => {
-                setQ(e.target.value);
-                setNombre(PAR_PAGE);
-              }}
-              placeholder="Nom de l’école, sigle de l’inspection, localité…"
-              className="bg-white"
-            />
-          </div>
-          <div className="px-1 text-[11px] text-zinc-500">
-            {toutes.length} structure(s){toutes.length > trouvees.length ? ` : les ${trouvees.length} premières sont affichées, tapez quelques lettres ou choisissez un type pour réduire la liste` : ""}.
-          </div>
-          <ul className="max-h-80 divide-y divide-zinc-200/60 overflow-y-auto rounded-lg bg-white">
-            {trouvees.map((s, i) => (
-              <li key={s.id}>
-                {/* Titre de chaque type quand la liste les mélange */}
-                {!famille && (i === 0 || familleDe(trouvees[i - 1]) !== familleDe(s)) && (
-                  <div className="sticky top-0 bg-zinc-50 px-3 py-1 text-[11px] font-semibold tracking-wide text-zinc-500 uppercase">{FAMILLES_STRUCTURE.find((f) => f.code === familleDe(s))?.libelle}</div>
-                )}
-                <button
-                  type="button"
-                  className="w-full px-3 py-1.5 text-left text-[13px] hover:bg-marque-50"
-                  onClick={() => {
-                    changer(String(s.id));
-                    setOuvert(false);
-                    setQ("");
-                  }}
-                >
-                  <span className="font-medium">{s.nom}</span> <span className="text-[11px] text-zinc-400">{decrire(s)}</span>
-                </button>
-              </li>
-            ))}
-            {toutes.length > trouvees.length && (
-              <li>
-                <button type="button" className="w-full px-3 py-2 text-center text-[12px] font-medium text-marque-700 hover:bg-marque-50" onClick={() => setNombre(nombre + PAR_PAGE)}>
-                  Voir les {Math.min(PAR_PAGE, toutes.length - trouvees.length)} suivantes ({toutes.length - trouvees.length} restantes)
-                </button>
-              </li>
-            )}
-            {!trouvees.length && (
-              <li className="px-3 py-2 text-[12px] text-zinc-500">
-                Aucune structure trouvée{dep || famille ? " avec ces filtres : essayez « Tous les départements » ou « Tous les types »" : ""}. Si l’école n’est pas encore dans l’organigramme, le DG l’ajoute dans Administration › Organigramme.
-              </li>
-            )}
-          </ul>
-        </div>
+        <FenetreStructures
+          structures={structures}
+          choisie={choisie}
+          decrire={decrire}
+          choisir={(id) => {
+            changer(id);
+            setOuvert(false);
+          }}
+          fermer={() => setOuvert(false)}
+        />
       )}
     </div>
+  );
+}
+
+function FenetreStructures({
+  structures,
+  choisie,
+  decrire,
+  choisir,
+  fermer,
+}: {
+  structures: StructureCourte[];
+  choisie: StructureCourte | undefined;
+  decrire: (s: StructureCourte) => string;
+  choisir: (id: string) => void;
+  fermer: () => void;
+}) {
+  const { refs } = useSession();
+  // Où chercher : un département (son id), « CENTRALE », ou partout ("")
+  const [lieu, setLieu] = useState<string>(choisie ? (choisie.departementId != null ? String(choisie.departementId) : "CENTRALE") : "");
+  const [q, setQ] = useState("");
+  const [nombre, setNombre] = useState(PAR_PAGE);
+  const [actif, setActif] = useState(0);
+  const parId = new Map(structures.map((s) => [s.id, s]));
+  const mots = cleRecherche(q).split(/\s+/).filter(Boolean);
+  const dansLieu = (s: StructureCourte) => !lieu || (lieu === "CENTRALE" ? s.departementId == null : String(s.departementId) === lieu);
+  const nombreDe = (l: string) => structures.filter((s) => (l === "CENTRALE" ? s.departementId == null : String(s.departementId) === l)).length;
+
+  // La liste montrée : des titres de groupe et des structures, dans l'ordre de l'organigramme
+  type Ligne = { titre: string; sous?: boolean } | { s: StructureCourte; profondeur: number };
+  const lignes: Ligne[] = [];
+  if (mots.length) {
+    // Recherche : partout ; les noms qui commencent par ce qui est tapé d'abord, ceux du lieu affiché en tête
+    const tape = mots.join(" ");
+    const rang = (s: StructureCourte) => {
+      const nom = cleRecherche(s.nom).trim();
+      const sigle = cleRecherche(s.sigle ?? "").trim();
+      if (nom === tape || sigle === tape) return 0;
+      if (nom.startsWith(tape) || sigle.startsWith(tape)) return 1;
+      if (nom.split(" ").some((m) => m.startsWith(mots[0]))) return 2;
+      return 3;
+    };
+    const trouvees = structures
+      .filter((s) => {
+        const parent = s.parentId ? parId.get(s.parentId) : undefined;
+        const cle = cleRecherche(`${s.nom} ${s.sigle} ${s.localite ?? ""} ${parent?.sigle ?? ""} ${parent?.nom ?? ""}`);
+        return mots.every((m) => cle.includes(m));
+      })
+      .map((s) => ({ s, r: rang(s) }))
+      .sort((a, b) => a.r - b.r || Number(!dansLieu(a.s)) - Number(!dansLieu(b.s)) || FAMILLES_STRUCTURE.findIndex((f) => f.code === familleDe(a.s)) - FAMILLES_STRUCTURE.findIndex((f) => f.code === familleDe(b.s)) || alpha(a.s, b.s));
+    for (const { s } of trouvees) lignes.push({ s, profondeur: 0 });
+  } else if (lieu === "CENTRALE") {
+    // Administration centrale : en arbre, dans l'ordre de l'organigramme (le serveur les sert ainsi)
+    const centrales = structures.filter((s) => s.departementId == null);
+    const ids = new Set(centrales.map((s) => s.id));
+    const enfants = new Map<number | null, StructureCourte[]>();
+    for (const s of centrales) {
+      const p = s.parentId && ids.has(s.parentId) ? s.parentId : null;
+      enfants.set(p, [...(enfants.get(p) ?? []), s]);
+    }
+    const vus = new Set<number>();
+    const parcourir = (p: number | null, profondeur: number) => {
+      for (const s of enfants.get(p) ?? []) {
+        if (vus.has(s.id)) continue;
+        vus.add(s.id);
+        lignes.push({ s, profondeur });
+        parcourir(s.id, profondeur + 1);
+      }
+    };
+    parcourir(null, 0);
+  } else if (lieu) {
+    const duDep = structures.filter(dansLieu);
+    for (const f of FAMILLES_STRUCTURE.filter((x) => x.code !== "CENTRALE" && x.code !== "ECOLE")) {
+      const l = duDep.filter((s) => familleDe(s) === f.code).sort(alpha);
+      if (!l.length) continue;
+      lignes.push({ titre: `${f.libelle} (${l.length})` });
+      for (const s of l) lignes.push({ s, profondeur: 0 });
+    }
+    // Les écoles sous leur inspection, chacune par ordre alphabétique
+    const ecoles = duDep.filter((s) => familleDe(s) === "ECOLE");
+    if (ecoles.length) {
+      lignes.push({ titre: `Écoles (${ecoles.length}), par inspection` });
+      const parInspection = new Map<string, StructureCourte[]>();
+      for (const e of ecoles) {
+        const p = e.parentId ? parId.get(e.parentId) : undefined;
+        const cle = p ? p.nom : "Sans inspection";
+        parInspection.set(cle, [...(parInspection.get(cle) ?? []), e]);
+      }
+      for (const [insp, l] of [...parInspection.entries()].sort(([a], [b]) => (a === "Sans inspection" ? 1 : b === "Sans inspection" ? -1 : a.localeCompare(b, "fr")))) {
+        lignes.push({ titre: `${insp} (${l.length})`, sous: true });
+        for (const s of l.sort(alpha)) lignes.push({ s, profondeur: 1 });
+      }
+    }
+  }
+  // Les lignes montrées (par tranches) et les structures qu'on peut atteindre au clavier
+  let vues = 0;
+  const montrees: Ligne[] = [];
+  for (const l of lignes) {
+    if ("s" in l) {
+      if (vues >= nombre) break;
+      vues++;
+    }
+    montrees.push(l);
+  }
+  const total = lignes.filter((l) => "s" in l).length;
+  const choix = montrees.filter((l): l is { s: StructureCourte; profondeur: number } => "s" in l).map((l) => l.s);
+
+  return (
+    <Modale titre="Choisir la structure de rattachement" ouverte fermer={fermer} large>
+      <div
+        className="space-y-3"
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setActif((i) => Math.min(i + 1, choix.length - 1));
+          } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setActif((i) => Math.max(i - 1, 0));
+          } else if (e.key === "Enter" && choix[actif]) {
+            e.preventDefault();
+            choisir(String(choix[actif].id));
+          }
+        }}
+      >
+        <Saisie
+          autoFocus
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setNombre(PAR_PAGE);
+            setActif(0);
+          }}
+          placeholder="Tapez le nom d’une école, d’une inspection ou d’un service, un sigle, une localité…"
+          className="w-full"
+        />
+        <div className="grid gap-3 md:grid-cols-[13rem_1fr]">
+          {/* Où chercher */}
+          <nav className="flex gap-1 overflow-x-auto md:max-h-[28rem] md:flex-col md:overflow-y-auto">
+            {[{ valeur: "", libelle: "Partout", n: structures.length }, { valeur: "CENTRALE", libelle: "Administration centrale", n: nombreDe("CENTRALE") }, ...refs.departements.map((d) => ({ valeur: String(d.id), libelle: d.nom, n: nombreDe(String(d.id)) }))].map(
+              (x) => (
+                <button
+                  key={x.valeur || "partout"}
+                  type="button"
+                  onClick={() => {
+                    setLieu(x.valeur);
+                    setNombre(PAR_PAGE);
+                    setActif(0);
+                  }}
+                  className={cx(
+                    "flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-[13px] whitespace-nowrap",
+                    lieu === x.valeur ? "bg-nuit text-white" : "hover:bg-zinc-100",
+                  )}
+                >
+                  <span>{x.libelle}</span>
+                  <span className={cx("text-[11px]", lieu === x.valeur ? "text-white/70" : "text-zinc-400")}>{x.n}</span>
+                </button>
+              ),
+            )}
+          </nav>
+          <div className="min-w-0">
+            {!mots.length && !lieu ? (
+              <div className="rounded-xl bg-zinc-50 px-4 py-8 text-center text-[13px] text-zinc-500">
+                Tapez quelques lettres du nom en haut, ou choisissez à gauche un département ou l’administration centrale pour voir ses structures.
+              </div>
+            ) : (
+              <>
+                <div className="mb-1.5 px-1 text-[11px] text-zinc-500">
+                  {mots.length ? `${total} structure(s) trouvée(s) dans tout l’organigramme${lieu ? ", celles du lieu choisi à gauche en tête" : ""}` : `${total} structure(s)`} · flèches et Entrée pour choisir au clavier
+                </div>
+                <ul className="max-h-[26rem] overflow-y-auto rounded-xl bg-white ring-1 ring-zinc-200">
+                  {montrees.map((l, i) =>
+                    "titre" in l ? (
+                      <li
+                        key={`t${i}`}
+                        className={cx(
+                          "sticky top-0 z-10 px-3 py-1.5 text-[11px] font-semibold tracking-wide uppercase",
+                          l.sous ? "bg-white pl-5 text-zinc-500 normal-case tracking-normal" : "bg-zinc-100 text-zinc-600",
+                        )}
+                      >
+                        {l.titre}
+                      </li>
+                    ) : (
+                      <li key={l.s.id}>
+                        <button
+                          type="button"
+                          onMouseEnter={() => setActif(choix.indexOf(l.s))}
+                          onClick={() => choisir(String(l.s.id))}
+                          style={{ paddingLeft: `${0.75 + l.profondeur * 1.1}rem` }}
+                          className={cx(
+                            "flex w-full items-baseline gap-2 py-1.5 pr-3 text-left text-[13px]",
+                            choix[actif]?.id === l.s.id ? "bg-marque-50" : "",
+                            choisie?.id === l.s.id && "font-semibold text-marque-700",
+                          )}
+                        >
+                          <span className="font-medium">{l.s.nom}</span>
+                          {l.s.sigle && l.s.sigle !== l.s.nom && <span className="text-[11px] text-zinc-500">{l.s.sigle}</span>}
+                          <span className="ml-auto shrink-0 text-[11px] text-zinc-400">{mots.length ? decrire(l.s) : l.s.localite}</span>
+                        </button>
+                      </li>
+                    ),
+                  )}
+                  {total > vues && (
+                    <li>
+                      <button type="button" className="w-full px-3 py-2 text-center text-[12px] font-medium text-marque-700 hover:bg-marque-50" onClick={() => setNombre(nombre + PAR_PAGE)}>
+                        Voir les {Math.min(PAR_PAGE, total - vues)} suivantes ({total - vues} restantes)
+                      </button>
+                    </li>
+                  )}
+                  {!total && (
+                    <li className="px-3 py-3 text-[12px] text-zinc-500">
+                      Aucune structure trouvée{mots.length ? " : vérifiez l’orthographe, ou tapez une partie du nom seulement" : ""}. Si l’école n’est pas encore dans l’organigramme, le DG l’ajoute dans Administration › Organigramme.
+                    </li>
+                  )}
+                </ul>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end">
+          <Bouton onClick={fermer}>Fermer</Bouton>
+        </div>
+      </div>
+    </Modale>
   );
 }
