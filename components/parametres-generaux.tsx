@@ -208,7 +208,7 @@ export function ParametresGeneraux() {
           <p className="text-[12px] text-zinc-500">
             L’enveloppe accordée par la Fonction Publique se règle quota par quota dans{" "}
             <Link href="/pilotage" className="font-medium text-marque-700 hover:underline">
-              Pilotage → Incidences et enveloppe
+              Pilotage du recrutement → la campagne → Enveloppe et incidences
             </Link>
             .
           </p>

@@ -37,11 +37,12 @@ const francs = (n: number) => `${nf.format(Math.round(n))} F`;
  * Bénéficiaires du quota : le quota reçu de la FP (il ne change pas), puis le quota réajusté par
  * le DG, réparti par bénéficiaire et par cycle. Le contrôle porte sur la consommation.
  */
-export function PlanificationQuota() {
-  const perimetres = useApi<string[]>("/pilotage/perimetres");
+export function PlanificationQuota({ quota }: { quota?: string } = {}) {
+  // Dans une campagne : son quota seul, sans choix d'année
+  const perimetres = useApi<string[]>(quota ? null : "/pilotage/perimetres");
   const [choix, setChoix] = useState<string | null>(null);
   const annees = (perimetres.donnees ?? []).filter((p) => p !== "AUTRES");
-  const perimetre = choix ?? annees[0] ?? String(new Date().getFullYear());
+  const perimetre = quota ?? choix ?? annees[0] ?? String(new Date().getFullYear());
   const plan = useApi<Planification>(`/pilotage/planification/${perimetre}`);
   // Saisie en cours : bénéficiaire → cycle → places
   const [saisie, setSaisie] = useState<{ cle: string; v: Record<number, Record<string, string>> } | null>(null);
@@ -93,6 +94,7 @@ export function PlanificationQuota() {
 
   return (
     <div className="space-y-5">
+      {!quota && (
       <Segments
         valeur={perimetre}
         changer={(p) => {
@@ -101,6 +103,7 @@ export function PlanificationQuota() {
         }}
         options={(annees.length ? annees : [perimetre]).map((p) => ({ valeur: p, libelle: `Quota ${p}` }))}
       />
+      )}
       <Annonce ton={message?.ton} fermer={() => setMessage(null)}>
         {message?.texte}
       </Annonce>
@@ -113,12 +116,12 @@ export function PlanificationQuota() {
             titre={
               <span className="flex items-center gap-1.5">
                 1. Quota reçu de la Fonction Publique
-                <Aide>Tel que la FP l’a envoyé : il ne change pas. Il se saisit dans l’onglet « Incidences et enveloppe ».</Aide>
+                <Aide>Tel que la FP l’a envoyé : il ne change pas. Il se saisit dans l’onglet « Enveloppe et incidences ».</Aide>
               </span>
             }
           >
             {!d.quotaRecu ? (
-              <Alerte ton="jaune">Aucune enveloppe saisie pour le quota {perimetre} : saisissez-la dans « Incidences et enveloppe ».</Alerte>
+              <Alerte ton="jaune">Aucune enveloppe saisie pour le quota {perimetre} : saisissez-la dans l’onglet « Enveloppe et incidences ».</Alerte>
             ) : (
               <div className="grid gap-3 text-center md:grid-cols-4">
                 {[

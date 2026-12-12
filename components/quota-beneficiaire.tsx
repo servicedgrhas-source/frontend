@@ -61,8 +61,8 @@ export function QuotaBeneficiaire({
   if (!b)
     return (
       <p className="text-[12px] text-zinc-500 md:col-span-2 xl:col-span-4">
-        Cette origine n’est rattachée à <strong>aucun bénéficiaire du quota</strong> : le dossier ne compte dans aucune place. (Le DG la rattache dans Pilotage ›
-        Bénéficiaires du quota.)
+        Cette origine n’est rattachée à <strong>aucun bénéficiaire du quota</strong> : le dossier ne compte dans aucune place. (Le DG la rattache dans Pilotage du recrutement ›
+        la campagne › Places par bénéficiaire.)
       </p>
     );
 
@@ -92,7 +92,7 @@ export function QuotaBeneficiaire({
       {prevues === 0 && (
         <Alerte ton="jaune">
           Aucune place n’est prévue pour <strong>{b.nom}</strong>
-          {libCycle ? ` au ${libCycle}` : ""} dans le quota {quota} (Pilotage › Bénéficiaires du quota). Vous pouvez enregistrer : le DG verra ce dossier en plus.
+          {libCycle ? ` au ${libCycle}` : ""} dans le quota {quota} (Pilotage du recrutement › Campagne {quota} › Places par bénéficiaire). Vous pouvez enregistrer : le DG verra ce dossier en plus.
         </Alerte>
       )}
       {complet && (

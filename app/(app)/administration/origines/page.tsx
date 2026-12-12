@@ -79,7 +79,7 @@ export default function Origines() {
                 <th>Origine</th>
                 <th>
                   Bénéficiaire du quota{" "}
-                  <span className="font-normal normal-case text-zinc-400">(ses places dans « Pilotage › Bénéficiaires du quota »)</span>
+                  <span className="font-normal normal-case text-zinc-400">(ses places dans « Pilotage du recrutement › la campagne › Places par bénéficiaire »)</span>
                 </th>
                 <th>Proposée</th>
                 <th className="w-12" />

@@ -31,7 +31,7 @@ export default function MembresCommission() {
   const dg = peut.valider(profil.role);
   const [quota, setQuota] = useState(anneeCourante);
   const membres = useApi<Membre[]>(`/commission/membres?quota=${quota}`);
-  // Places de la commission dans le quota réajusté (Pilotage › Bénéficiaires du quota)
+  // Places de la commission dans le quota réajusté (Pilotage › campagne › Places par bénéficiaire)
   const conso = useApi<{ beneficiaires: { commission: boolean; prevues: number; utilisees: number }[] }>(`/candidats/quota-beneficiaires?quota=${quota}`);
   const placesCommission = conso.donnees?.beneficiaires.find((b) => b.commission)?.prevues ?? null;
   const [edition, setEdition] = useState<{ id: string | null; nom: string; fonction: string; places: string } | null>(null);
@@ -113,7 +113,7 @@ export default function MembresCommission() {
             </div>
           ) : (
             <Alerte ton="jaune">
-              Le DG n’a pas encore donné de places à la commission pour le quota {quota} (Pilotage › Bénéficiaires du quota). Les places des membres ne sont donc pas
+              Le DG n’a pas encore donné de places à la commission pour le quota {quota} (Pilotage du recrutement › Campagne {quota} › Places par bénéficiaire). Les places des membres ne sont donc pas
               encore limitées.
             </Alerte>
           ))}

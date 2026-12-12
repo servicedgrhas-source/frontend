@@ -203,10 +203,10 @@ export const ESPACES: Espace[] = [
       },
       {
         href: "/pilotage",
-        libelle: "Gestion du quota",
+        libelle: "Pilotage du recrutement",
         icone: Gauge,
         visible: parametrer,
-        explication: "Le quota de recrutement et sa répartition (par département, par cycle, par membre de la commission), l’avancement de la campagne.",
+        explication: "Les campagnes de recrutement : pour chacune, ses dossiers, son enveloppe et la répartition de ses places.",
       },
     ],
   },
