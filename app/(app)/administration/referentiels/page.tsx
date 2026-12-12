@@ -298,23 +298,38 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
   const [cycle, setCycle] = useState(depart.cycle);
   const [niveau, setNiveau] = useState(depart.niveau);
   // Seules les cases changées depuis le dernier enregistrement ; les autres montrent la base
-  const [saisie, setSaisie] = useState<Record<string, { heures?: string; coefficient?: string }>>({});
+  // Durée en minutes (null : matière retirée) et coefficient (« » : aucun), choisis dans des listes (12/12/2026)
+  const [saisie, setSaisie] = useState<Record<string, { minutes?: number | null; coefficient?: string }>>({});
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const q = useApi<Quota>(cycle ? `/referentiels/quota-horaire${qs({ cycle, niveau })}` : null);
   const d = q.donnees && q.donnees.cycle === cycle && (q.donnees.niveau ?? "") === niveau ? q.donnees : null;
   const modifie = Object.keys(saisie).length > 0;
-  const valeur = (m: Quota["matieres"][number], k: "heures" | "coefficient") => saisie[m.code]?.[k] ?? (m[k] === null ? "" : k === "heures" ? ecrireHeures(m[k]) : String(m[k]).replace(".", ","));
-  const nombre = (t: string) => {
-    const x = Number(t.replace(",", ".").trim());
-    return t.trim() === "" || !Number.isFinite(x) ? null : x;
+  const minutesDe = (m: Quota["matieres"][number]) => {
+    const x = saisie[m.code]?.minutes;
+    return x !== undefined ? x : m.heures === null ? null : Math.round(Number(m.heures) * 60);
   };
-  const total = (d?.matieres ?? []).reduce((t, m) => t + (lireHeures(valeur(m, "heures")) ?? 0), 0);
+  const coefDe = (m: Quota["matieres"][number]) => saisie[m.code]?.coefficient ?? (m.coefficient ? String(Math.round(Number(m.coefficient))) : "");
+  const total = (d?.matieres ?? []).reduce((t, m) => t + (minutesDe(m) ?? 0), 0) / 60;
+  const tropLong = total > MAX_NIVEAU;
+  // Coefficients : au collège et au lycée (et partout où il y en a déjà)
+  const avecCoef = !POLYVALENTS.includes(cycle) || (d?.matieres ?? []).some((m) => m.coefficient);
   const choisi = d?.niveaux.find((n) => n.code === niveau);
-  const changer = (m: string, k: "heures" | "coefficient", v: string) => {
-    setSaisie({ ...saisie, [m]: { ...saisie[m], [k]: v } });
+  const changer = (m: string, v: { minutes?: number | null; coefficient?: string }) => {
+    setSaisie({ ...saisie, [m]: { ...saisie[m], ...v } });
     setMessage(null);
+  };
+  /** Heures choisies : « — » retire la matière ; les minutes déjà choisies sont gardées (sauf à 12 h). */
+  const changerHeures = (m: Quota["matieres"][number], v: string) => {
+    if (v === "") return changer(m.code, { minutes: null });
+    const h = Number(v);
+    const mn = h >= MAX_MATIERE ? 0 : (minutesDe(m) ?? 0) % 60;
+    changer(m.code, { minutes: h * 60 + mn || null });
+  };
+  const changerMinutes = (m: Quota["matieres"][number], v: string) => {
+    const h = Math.floor((minutesDe(m) ?? 0) / 60);
+    changer(m.code, { minutes: h * 60 + Number(v) || null });
   };
   const quitter = () => {
     if (modifie && !window.confirm("Les heures écrites ne sont pas enregistrées. Fermer quand même ?")) return;
@@ -327,7 +342,10 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
       const r = await api.put<Quota & { changements: number }>("/referentiels/quota-horaire", {
         cycle,
         niveau,
-        lignes: (d?.matieres ?? []).map((m) => ({ matiere: m.code, heures: lireHeures(valeur(m, "heures")), coefficient: nombre(valeur(m, "coefficient")) })),
+        lignes: (d?.matieres ?? []).map((m) => {
+          const mn = minutesDe(m);
+          return { matiere: m.code, heures: mn ? Math.round((mn / 60) * 10000) / 10000 : null, coefficient: avecCoef && coefDe(m) ? Number(coefDe(m)) : null };
+        }),
       });
       setMessage(r.changements ? `${choisi?.libelle ?? niveau} : ${r.changements} matière(s) enregistrée(s).` : "Rien n’a changé.");
       setSaisie({});
@@ -368,7 +386,7 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
                 setMessage(null);
               }}
               vide="— Choisir un niveau —"
-              options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} · ${n.matieres ? `${n.matieres} matière(s), ${String(n.heures).replace(".", ",")} h` : "rien de saisi"}` }))}
+              options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} · ${n.matieres ? `${n.matieres} matière(s), ${heures(n.heures)} par semaine` : "rien de saisi"}` }))}
             />
           </Champ>
         </div>
@@ -382,15 +400,17 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
         {niveau && d && !d.matieres.length && <Vide>Aucune matière dans ce cycle : ajoutez-les d’abord dans l’onglet « Matières ».</Vide>}
         {niveau && d && d.matieres.length > 0 && (
           <>
-            <p className="text-[12px] text-zinc-500">Heures par semaine et coefficient de chaque matière. Écrivez les heures comme « 5 », « 1h20 » ou « 40 min ». Une case d’heures vide retire la matière de ce niveau.</p>
+            <p className="text-[12px] text-zinc-500">
+              Choisissez pour chaque matière les heures et les minutes par semaine{avecCoef ? ", puis le coefficient" : ""}. « — » dans les heures retire la matière de ce niveau. Au plus {MAX_MATIERE} h par matière et {MAX_NIVEAU} h pour tout le niveau.
+            </p>
             <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
             {erreur && <Alerte>{erreur}</Alerte>}
             <Tableau>
               <thead>
                 <tr>
                   <th>Matière</th>
-                  <th className="w-36 text-center">Heures par semaine</th>
-                  <th className="w-28 text-center">Coefficient</th>
+                  <th className="w-56 text-center">Par semaine</th>
+                  {avecCoef && <th className="w-28 text-center">Coefficient</th>}
                 </tr>
               </thead>
               <tbody>
@@ -398,26 +418,64 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
                   <tr key={m.code}>
                     <td>{m.libelle}</td>
                     <td>
-                      <Saisie inputMode="decimal" disabled={!dg} value={valeur(m, "heures")} onChange={(e) => changer(m.code, "heures", e.target.value)} placeholder="—" className="text-center tabular-nums" />
+                      {(() => {
+                        const mn = minutesDe(m);
+                        const h = mn === null ? "" : String(Math.floor(mn / 60));
+                        const reste = mn === null ? 0 : mn % 60;
+                        return (
+                          <div className="flex items-center justify-center gap-1.5">
+                            <Liste
+                              aria-label={`Heures de ${m.libelle}`}
+                              disabled={!dg}
+                              value={h}
+                              onChange={(e) => changerHeures(m, e.target.value)}
+                              vide="—"
+                              options={Array.from({ length: MAX_MATIERE + 1 }, (_, i) => ({ valeur: String(i), libelle: String(i) }))}
+                            />
+                            <span className="text-zinc-400">h</span>
+                            <Liste
+                              aria-label={`Minutes de ${m.libelle}`}
+                              disabled={!dg || h === "" || h === String(MAX_MATIERE)}
+                              value={String(reste)}
+                              onChange={(e) => changerMinutes(m, e.target.value)}
+                              options={Array.from({ length: 12 }, (_, i) => i * 5)
+                                .concat(reste % 5 ? [reste] : [])
+                                .sort((a, b) => a - b)
+                                .map((x) => ({ valeur: String(x), libelle: String(x).padStart(2, "0") }))}
+                            />
+                            <span className="text-zinc-400">min</span>
+                          </div>
+                        );
+                      })()}
                     </td>
-                    <td>
-                      <Saisie inputMode="numeric" disabled={!dg} value={valeur(m, "coefficient")} onChange={(e) => changer(m.code, "coefficient", e.target.value)} placeholder="—" className="text-center tabular-nums" />
-                    </td>
+                    {avecCoef && (
+                      <td>
+                        <Liste
+                          aria-label={`Coefficient de ${m.libelle}`}
+                          disabled={!dg || minutesDe(m) === null}
+                          value={coefDe(m)}
+                          onChange={(e) => changer(m.code, { coefficient: e.target.value })}
+                          vide="—"
+                          options={Array.from({ length: 10 }, (_, i) => ({ valeur: String(i + 1), libelle: String(i + 1) }))}
+                        />
+                      </td>
+                    )}
                   </tr>
                 ))}
                 <tr>
                   <td className="font-semibold">Total par semaine</td>
-                  <td className="text-center font-semibold tabular-nums">{heures(total)}</td>
-                  <td />
+                  <td className={cx("text-center font-semibold tabular-nums", tropLong && "text-rouge-600")}>{heures(total)}</td>
+                  {avecCoef && <td />}
                 </tr>
               </tbody>
             </Tableau>
+            {tropLong && <Alerte>Le niveau dépasse {MAX_NIVEAU} h par semaine : réduisez des matières avant d’enregistrer.</Alerte>}
           </>
         )}
         <div className="flex justify-end gap-2 pt-1">
           <Bouton onClick={quitter}>Fermer</Bouton>
           {dg && niveau && d && d.matieres.length > 0 && (
-            <Bouton variante="principal" disabled={!modifie || envoi} onClick={enregistrer}>
+            <Bouton variante="principal" disabled={!modifie || envoi || tropLong} onClick={enregistrer}>
               {envoi ? "Enregistrement…" : `Enregistrer ${choisi?.libelle ?? niveau}`}
             </Bouton>
           )}
@@ -442,25 +500,6 @@ const heures = (x: unknown) => {
   const mn = t % 60;
   return h && mn ? `${h} h ${String(mn).padStart(2, "0")}` : h ? `${h} h` : `${mn} min`;
 };
-/** Ce qui est écrit dans une case d'heures : « 1h20 », « 40 min », « 5 », « 1,5 » ; null si vide ou illisible. */
-const lireHeures = (texte: string): number | null => {
-  const t = texte.toLowerCase().replace(/\s+/g, "").replace(",", ".");
-  if (!t) return null;
-  const hm = /^(\d+(?:\.\d+)?)h(\d{1,2})?(?:min)?$/.exec(t);
-  if (hm) return Number(hm[1]) + Number(hm[2] ?? 0) / 60;
-  const mn = /^(\d+)(?:mn|min)$/.exec(t);
-  if (mn) return Number(mn[1]) / 60;
-  const x = Number(t);
-  return Number.isFinite(x) ? x : null;
-};
-/** Valeur enregistrée remise dans la case : « 1h20 », « 40 min », « 5 ». */
-const ecrireHeures = (x: number) => {
-  const t = Math.round(x * 60);
-  const h = Math.floor(t / 60);
-  const mn = t % 60;
-  return h && mn ? `${h}h${String(mn).padStart(2, "0")}` : h ? String(h) : `${mn} min`;
-};
-
 /**
  * Quotas horaires en consultation (DG, 11/12/2026) : on choisit un cycle, seul ce cycle s'affiche
  * (ses niveaux en lignes, ses matières en colonnes) ; on choisit un niveau, seul son détail
