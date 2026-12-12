@@ -1,11 +1,11 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, Coins, Lock, Shuffle, Undo2, Users, Wallet, X } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Coins, Lock, Plus, Shuffle, Undo2, Users, Wallet, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { BilanRepartition } from "@/components/bilan-repartition";
 import { PlanificationQuota } from "@/components/planification-quota";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Pastille, Progression, Saisie, Segments, Tableau, Vide } from "@/components/ui";
+import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Pastille, Progression, Saisie, Segments, Tableau, useConfirmation, Vide } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
@@ -43,8 +43,8 @@ export default function Pilotage() {
   const { profil } = useSession();
   // « ?onglet=repartition&lots=38,39 » : lien depuis l'écran des affectations
   const ongletUrl = useParametreUrl("onglet");
-  const [ongletChoisi, setOnglet] = useState<"incidences" | "beneficiaires" | "repartition" | null>(null);
-  const onglet = ongletChoisi ?? (ongletUrl === "repartition" ? "repartition" : "incidences");
+  const [ongletChoisi, setOnglet] = useState<"campagnes" | "incidences" | "beneficiaires" | "repartition" | null>(null);
+  const onglet = ongletChoisi ?? (ongletUrl === "repartition" ? "repartition" : ongletUrl === "campagnes" ? "campagnes" : "incidences");
   if (!peut.parametrer(profil.role) && !accesDonne(profil)) return <Alerte>Module réservé au DGRHAS.</Alerte>;
   return (
     <div className="space-y-6">
@@ -56,13 +56,247 @@ export default function Pilotage() {
         valeur={onglet}
         changer={setOnglet}
         options={[
+          { valeur: "campagnes", libelle: "Campagnes de recrutement" },
           { valeur: "incidences", libelle: "Incidences et enveloppe" },
           { valeur: "beneficiaires", libelle: "Bénéficiaires du quota" },
           { valeur: "repartition", libelle: "Répartition du quota « Autres »" },
         ]}
       />
-      {onglet === "incidences" ? <Incidences /> : onglet === "beneficiaires" ? <PlanificationQuota /> : <Repartition />}
+      {onglet === "campagnes" ? (
+        <Campagnes voir={setOnglet} />
+      ) : onglet === "incidences" ? (
+        <Incidences />
+      ) : onglet === "beneficiaires" ? (
+        <PlanificationQuota />
+      ) : (
+        <Repartition />
+      )}
     </div>
+  );
+}
+
+/* ===================== Campagnes de recrutement ===================== */
+
+interface Campagne {
+  annee: number;
+  anneeScolaire: string | null;
+  ouverte: boolean;
+  creePar: string | null;
+  creeLe: string;
+  clotureLe: string | null;
+  cloturePar: string | null;
+  dossiers: number;
+  envoyes: number;
+  textesRecus: number;
+  enveloppe: number | null;
+  places: number;
+}
+
+/**
+ * Vocal du DG, 12/12/2026 : « créer le quota 2026, les compteurs vides ». Une campagne fait
+ * exister le quota de l'année avant le premier dossier ; clôturer range l'ancienne sans rien effacer.
+ */
+function Campagnes({ voir }: { voir: (o: "incidences" | "beneficiaires") => void }) {
+  const liste = useApi<Campagne[]>("/pilotage/campagnes");
+  const [nouvelle, setNouvelle] = useState(false);
+  const [annonce, setAnnonce] = useState<string | null>(null);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [enCours, setEnCours] = useState<number | null>(null);
+  const [confirmation, demander] = useConfirmation();
+  const campagnes = liste.donnees ?? [];
+  const ouvertes = campagnes.filter((c) => c.ouverte);
+
+  const basculer = async (c: Campagne) => {
+    const question = c.ouverte
+      ? `Clôturer la campagne ${c.annee} ? Ses ${nf.format(c.dossiers)} dossier(s) et ses chiffres restent consultables ; elle est seulement rangée.`
+      : `Rouvrir la campagne ${c.annee} ?`;
+    if (!(await demander(question, c.ouverte ? "Clôturer" : "Rouvrir"))) return;
+    setEnCours(c.annee);
+    setErreur(null);
+    try {
+      await api.put(`/pilotage/campagnes/${c.annee}`, { ouverte: !c.ouverte });
+      setAnnonce(c.ouverte ? `Campagne ${c.annee} clôturée.` : `Campagne ${c.annee} rouverte.`);
+      liste.recharger();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnCours(null);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {confirmation}
+      {annonce && <Annonce fermer={() => setAnnonce(null)}>{annonce}</Annonce>}
+      {erreur && <Alerte>{erreur}</Alerte>}
+      <Carte
+        titre="Campagnes de recrutement"
+        actions={
+          <Bouton onClick={() => setNouvelle(true)}>
+            <Plus className="size-4" /> Nouvelle campagne
+          </Bouton>
+        }
+      >
+        <p className="mb-4 text-[13px] text-zinc-600">
+          Chaque campagne a son quota : ses dossiers, son enveloppe et ses places. Créer une campagne la fait partir de zéro. Les campagnes passées gardent leurs chiffres.
+          {ouvertes.length > 1 && <span className="text-or-700"> Plusieurs campagnes sont ouvertes : clôturez celles qui sont terminées.</span>}
+        </p>
+        {liste.erreur && <Alerte>{liste.erreur}</Alerte>}
+        {!liste.donnees ? (
+          <Chargement />
+        ) : !campagnes.length ? (
+          <Vide>Aucune campagne. Créez la première avec « Nouvelle campagne ».</Vide>
+        ) : (
+          <Tableau>
+            <thead>
+              <tr>
+                <th>Campagne</th>
+                <th>État</th>
+                <th className="text-right">Dossiers saisis</th>
+                <th className="text-right">Envoyés à la FP</th>
+                <th className="text-right">Textes reçus</th>
+                <th>Enveloppe</th>
+                <th className="text-right">Places réparties</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {campagnes.map((c) => (
+                <tr key={c.annee}>
+                  <td>
+                    <div className="font-semibold text-encre">Quota {c.annee}</div>
+                    <div className="text-[12px] text-zinc-500">{c.anneeScolaire ? `Année scolaire ${c.anneeScolaire}` : "Reprise des dossiers déjà saisis"}</div>
+                  </td>
+                  <td>
+                    {c.ouverte ? (
+                      <Badge ton="vert">Ouverte</Badge>
+                    ) : (
+                      <Badge titre={c.clotureLe ? `Clôturée le ${new Date(c.clotureLe).toLocaleDateString("fr-FR")}${c.cloturePar ? ` par ${c.cloturePar}` : ""}` : undefined}>Clôturée</Badge>
+                    )}
+                  </td>
+                  <td className="text-right tabular-nums">{nf.format(c.dossiers)}</td>
+                  <td className="text-right tabular-nums">{nf.format(c.envoyes)}</td>
+                  <td className="text-right tabular-nums">{nf.format(c.textesRecus)}</td>
+                  <td>
+                    {c.enveloppe ? (
+                      `${f(c.enveloppe)} F`
+                    ) : (
+                      <button type="button" className="text-[12px] font-medium text-marque-700 hover:underline" onClick={() => voir("incidences")}>
+                        À saisir
+                      </button>
+                    )}
+                  </td>
+                  <td className="text-right tabular-nums">
+                    {c.places ? (
+                      nf.format(c.places)
+                    ) : (
+                      <button type="button" className="text-[12px] font-medium text-marque-700 hover:underline" onClick={() => voir("beneficiaires")}>
+                        À répartir
+                      </button>
+                    )}
+                  </td>
+                  <td className="text-right">
+                    <Bouton variante="discret" chargement={enCours === c.annee} onClick={() => basculer(c)}>
+                      {c.ouverte ? "Clôturer" : "Rouvrir"}
+                    </Bouton>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </Tableau>
+        )}
+      </Carte>
+      {nouvelle && (
+        <NouvelleCampagne
+          campagnes={campagnes}
+          fermer={() => setNouvelle(false)}
+          apres={(texte) => {
+            setNouvelle(false);
+            setAnnonce(texte);
+            liste.recharger();
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function NouvelleCampagne({ campagnes, fermer, apres }: { campagnes: Campagne[]; fermer: () => void; apres: (texte: string) => void }) {
+  const suivante = Math.max(new Date().getFullYear(), ...campagnes.map((c) => c.annee + 1));
+  const [annee, setAnnee] = useState(String(suivante));
+  const [scolaire, setScolaire] = useState(`${suivante}-${suivante + 1}`);
+  const [scolaireTouche, setScolaireTouche] = useState(false);
+  const ouvertes = campagnes.filter((c) => c.ouverte).map((c) => c.annee);
+  const [cloturer, setCloturer] = useState(true);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [enCours, setEnCours] = useState(false);
+  const n = Number(annee);
+
+  const creer = async () => {
+    setEnCours(true);
+    setErreur(null);
+    try {
+      const r = await api.post<{ annee: number; cloturees: number[] }>("/pilotage/campagnes", {
+        annee: n,
+        anneeScolaire: scolaire,
+        cloturerAutres: ouvertes.length > 0 && cloturer,
+      });
+      apres(
+        `Campagne ${r.annee} créée : son quota part de zéro.${r.cloturees.length ? ` Campagne ${r.cloturees.join(", ")} clôturée.` : ""} Saisissez maintenant l’enveloppe (onglet « Incidences et enveloppe »), puis les places (onglet « Bénéficiaires du quota »).`,
+      );
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  return (
+    <Modale titre="Nouvelle campagne de recrutement" ouverte fermer={fermer}>
+      <div className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Champ libelle="Année du quota" aide="Les dossiers de cette campagne seront rangés dans ce quota.">
+            <Saisie
+              inputMode="numeric"
+              maxLength={4}
+              value={annee}
+              onChange={(e) => {
+                const v = e.target.value.replace(/\D/g, "");
+                setAnnee(v);
+                if (!scolaireTouche && v.length === 4) setScolaire(`${v}-${Number(v) + 1}`);
+              }}
+            />
+          </Champ>
+          <Champ libelle="Année scolaire" aide="Écrite sur les listes envoyées à la Fonction publique.">
+            <Saisie
+              value={scolaire}
+              onChange={(e) => {
+                setScolaireTouche(true);
+                setScolaire(e.target.value);
+              }}
+            />
+          </Champ>
+        </div>
+        {campagnes.some((c) => c.annee === n) && <Alerte ton="jaune">La campagne {n} existe déjà.</Alerte>}
+        {ouvertes.length > 0 && (
+          <label className="flex items-start gap-2 text-[13px] text-zinc-700">
+            <input type="checkbox" className="mt-0.5" checked={cloturer} onChange={(e) => setCloturer(e.target.checked)} />
+            <span>
+              Clôturer la campagne {ouvertes.join(", ")} en cours. Ses dossiers et ses chiffres restent consultables.
+            </span>
+          </label>
+        )}
+        {erreur && <Alerte>{erreur}</Alerte>}
+        <div className="flex justify-end gap-2">
+          <Bouton variante="secondaire" onClick={fermer}>
+            Annuler
+          </Bouton>
+          <Bouton chargement={enCours} disabled={annee.length !== 4 || campagnes.some((c) => c.annee === n)} onClick={creer}>
+            Créer la campagne {annee.length === 4 ? annee : ""}
+          </Bouton>
+        </div>
+      </div>
+    </Modale>
   );
 }
 

@@ -625,17 +625,17 @@ function Programmes({
       ) : (
         // Tout le cycle : niveaux en lignes, matières en colonnes. La colonne des niveaux reste
         // en place quand on fait défiler les matières ; matières en gras, séparées par un trait ;
-        // la ligne sous la souris se colore (DG, 12/12/2026)
+        // la ligne sous la souris se colore ; un trait sous l'en-tête marque où il s'arrête (DG, 12/12/2026)
         <Tableau>
           <thead>
             <tr>
-              <th className="sticky left-0 z-10 border-r border-r-zinc-200! bg-white">Niveau</th>
+              <th className="sticky left-0 z-10 border-r border-b-2 border-r-zinc-200! border-b-zinc-300 bg-white">Niveau</th>
               {matieres.map((m) => (
-                <th key={m} className="border-l border-l-zinc-200! text-center text-[12px]! font-bold! tracking-normal! text-zinc-800! normal-case!">
+                <th key={m} className="border-b-2 border-l border-b-zinc-300 border-l-zinc-200! text-center text-[12px]! font-bold! tracking-normal! text-zinc-800! normal-case!">
                   {m}
                 </th>
               ))}
-              <th className="border-l border-l-zinc-200! text-center">Total / semaine</th>
+              <th className="border-b-2 border-l border-b-zinc-300 border-l-zinc-200! text-center">Total / semaine</th>
             </tr>
           </thead>
           <tbody>

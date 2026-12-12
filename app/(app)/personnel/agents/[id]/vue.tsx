@@ -57,18 +57,107 @@ interface FicheSemblable {
 /** Hors du périmètre du compte : le serveur dit seulement qu'une fiche semblable existe (audit du 03/12/2026). */
 type MemePersonne = FicheSemblable | { visible: false; ressemblance: "PROBABLE" | "POSSIBLE" };
 
-const ACTIONS: Record<string, string> = {
-  RECENSEMENT_CREATION: "Fiche créée",
-  RECENSEMENT_MODIFICATION: "Fiche modifiée",
-  RECENSEMENT_PIECE: "Pièce ajoutée",
-  RECENSEMENT_PIECE_RETIREE: "Pièce retirée",
-  PERSONNEL_STATUT: "Changement de statut",
-  PERSONNEL_CONTENTIEUX: "Décision du DG (agent ajouté au recensement)",
-  PERSONNEL_CONTENTIEUX_CONTROLE: "Avis du bureau du contrôle (agent ajouté au recensement)",
-  PERSONNEL_FUSION: "Fusion avec une autre fiche",
-  PERSONNEL_DISTINCTS: "Déclarée différente d’une autre fiche",
-  PERSONNEL_RECRUTE_FP: "Recruté à la Fonction Publique",
-};
+type LigneHistorique = Fiche["historique"][number];
+/** Nom d'une rubrique écrit pour un lecteur : libellé de la fiche, sans la précision entre parenthèses. */
+function nomRubrique(c: ConfigRecensement, code: string) {
+  if (code === "STRUCTURE") return "école ou structure";
+  if (code === "TYPE_AGENT") return "type d’agent";
+  const l = c.champs.find((x) => x.code === code || x.libelle === code)?.libelle ?? code;
+  const net = l.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  // Code resté brut (rubrique retirée depuis) : NOMBRE_ENFANTS → Nombre enfants
+  return /^[A-Z0-9_]+$/.test(net) ? net.charAt(0) + net.slice(1).toLowerCase().replace(/_/g, " ") : net;
+}
+const liste = (c: ConfigRecensement, v: unknown) => (Array.isArray(v) ? (v as string[]).map((k) => nomRubrique(c, k)).join(", ") : "");
+const texte = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+/** Une ligne du journal racontée en français courant (DG, 12/12/2026 : l'ancien affichage montrait les codes du système). */
+function raconter(c: ConfigRecensement, h: LigneHistorique): { quoi: string; precision?: string | null } {
+  const d = h.details ?? {};
+  const champs = liste(c, d.champs);
+  const piece = (v: unknown) => (typeof v === "string" ? (c.pieces.find((p) => p.code === v)?.libelle ?? v) : "une pièce");
+  const evaluation = typeof d.annee === "string" || typeof d.annee === "number" ? `l’évaluation ${d.annee}` : "une évaluation";
+  switch (h.action) {
+    case "RECENSEMENT_CREATION":
+      return { quoi: "a créé la fiche", precision: texte(d.numero) && `Numéro ${d.numero as string}` };
+    case "RECENSEMENT_MODIFICATION":
+      return { quoi: champs ? `a modifié : ${champs}` : "a modifié la fiche" };
+    case "RECENSEMENT_PROPOSITION":
+      return {
+        quoi: champs ? `a proposé de changer : ${champs}` : "a proposé des changements",
+        precision: [texte(d.source) && `D’après : ${d.source as string}.`, "Ces changements n’entrent dans la fiche qu’après l’accord du contrôle."].filter(Boolean).join(" "),
+      };
+    case "RECENSEMENT_MODIFICATION_VALIDEE": {
+      // « Valider sans X » : X est écarté, il ne figure pas dans ce qui est accepté
+      const sans = Array.isArray(d.sans) ? (d.sans as string[]) : [];
+      const pris = Array.isArray(d.champs) ? liste(c, (d.champs as string[]).filter((k) => !sans.includes(k))) : "";
+      return {
+        quoi: pris ? `a accepté les changements proposés : ${pris}` : "a accepté les changements proposés",
+        precision: sans.length ? `Écarté (la fiche garde l’ancienne valeur) : ${liste(c, sans)}` : texte(d.note),
+      };
+    }
+    case "RECENSEMENT_MODIFICATION_REJETEE":
+      return { quoi: champs ? `a refusé les changements proposés : ${champs}` : "a refusé les changements proposés", precision: texte(d.note) && `Motif : ${d.note as string}` };
+    case "RECENSEMENT_PIECE":
+      return { quoi: `a joint la pièce « ${piece(d.piece)} »` };
+    case "RECENSEMENT_PIECE_RETIREE":
+      return { quoi: `a retiré la pièce « ${piece(d.piece)} »` };
+    case "RECENSEMENT_SUPPRESSION":
+      return { quoi: "a supprimé la fiche" };
+    case "PERSONNEL_STATUT":
+      return {
+        quoi: `a changé le statut${texte(d.de) ? ` : ${libelleStatut(c, d.de as string)} → ${libelleStatut(c, String(d.vers))}` : texte(d.vers) ? ` : ${libelleStatut(c, d.vers as string)}` : ""}`,
+        precision: [texte(d.date) && `À compter du ${dateFr(d.date as string)}`, texte(d.texte) && `Texte : ${d.texte as string}`].filter(Boolean).join(". ") || null,
+      };
+    case "PERSONNEL_CONTENTIEUX":
+      return { quoi: "a ajouté l’agent au personnel sur décision du DG", precision: texte(d.note) };
+    case "PERSONNEL_CONTENTIEUX_CONTROLE":
+      return { quoi: `a donné l’avis du bureau du contrôle${texte(d.avis) ? ` (${(d.avis as string).toLowerCase()})` : ""} pour ajouter l’agent au personnel`, precision: texte(d.note) };
+    case "PERSONNEL_FUSION":
+      return { quoi: "a réuni cette fiche avec une autre fiche de la même personne", precision: texte(d.fusionnee) && `Fiche reprise : ${d.fusionnee as string}` };
+    case "PERSONNEL_DISTINCTS":
+      return { quoi: "a indiqué que cette fiche n’est pas la même personne qu’une fiche qui lui ressemble", precision: texte(d.autre) && `Autre fiche : ${d.autre as string}` };
+    case "PERSONNEL_RECRUTE_FP":
+      return { quoi: "a noté le recrutement à la Fonction publique", precision: texte(d.motif) };
+    case "PERSONNEL_CARRIERE":
+      return { quoi: `a ajouté au dossier de carrière : ${texte(d.evenement) ?? "un acte"}`, precision: texte(d.date) && `Date d’effet : ${dateFr(d.date as string)}` };
+    case "PERSONNEL_CARRIERE_MODIFIE":
+      return { quoi: `a corrigé dans le dossier de carrière : ${texte(d.evenement) ?? "un acte"}` };
+    case "PERSONNEL_CARRIERE_ANNULE":
+      return { quoi: `a retiré du dossier de carrière : ${texte(d.evenement) ?? "un acte"}`, precision: texte(d.date) && `Date d’effet : ${dateFr(d.date as string)}` };
+    case "PERSONNEL_CARRIERE_ACTE":
+      return { quoi: `a joint le document de l’acte : ${texte(d.evenement) ?? "acte de carrière"}` };
+    case "PERSONNEL_EVALUATION":
+      return { quoi: `a saisi ${evaluation}`, precision: typeof d.globale === "number" ? `Note globale : ${String(d.globale).replace(".", ",")}` : null };
+    case "PERSONNEL_EVALUATION_VALIDEE":
+      return { quoi: `a saisi et validé ${evaluation}`, precision: typeof d.globale === "number" ? `Note globale : ${String(d.globale).replace(".", ",")}` : null };
+    case "PERSONNEL_EVALUATION_RETIREE":
+      return { quoi: `a retiré ${evaluation}` };
+    case "PERSONNEL_EVALUATION_ANNULEE":
+      return { quoi: `a annulé ${evaluation}`, precision: texte(d.motif) && `Motif : ${d.motif as string}` };
+    case "PERSONNEL_EVALUATION_AVIS_DGRHAS":
+      return { quoi: `a donné l’avis de la DGRHAS sur ${evaluation}`, precision: texte(d.avis) && `Avis : ${d.avis as string}` };
+    case "ECOLE_PLAGES_ENSEIGNANT":
+      return { quoi: "a changé les heures de cours de l’agent dans l’emploi du temps de l’école" };
+    case "ECOLE_MATIERE_ENSEIGNANT":
+      return { quoi: "a changé la matière enseignée par l’agent à l’école" };
+    case "RATTACHEMENT_FICHE_CREEE":
+      return { quoi: "a créé la fiche à partir d’une demande (mutation ou nomination) qui ne retrouvait pas l’agent" };
+    default:
+      return { quoi: `a fait une opération sur la fiche (${h.action.toLowerCase().replace(/_/g, " ")})` };
+  }
+}
+/** Une acceptation écrit aussi « fiche modifiée » à la même minute, par la même personne : une seule ligne suffit. */
+function lignesHistorique(h: Fiche["historique"]) {
+  return h.filter(
+    (x) =>
+      x.action !== "RECENSEMENT_MODIFICATION" ||
+      !h.some(
+        (y) =>
+          y.action === "RECENSEMENT_MODIFICATION_VALIDEE" &&
+          y.utilisateurNom === x.utilisateurNom &&
+          Math.abs(new Date(y.date).getTime() - new Date(x.date).getTime()) < 120_000,
+      ),
+  );
+}
 const dateFr = (d: string | null | undefined) => (d ? d.slice(0, 10).split("-").reverse().join("/") : "");
 /** Contrôles fixes du serveur (pas dans les règles de cohérence réglables). */
 const REGLES_FIXES: Record<string, string> = {
@@ -543,16 +632,24 @@ function Formulaire({
       )}
 
       {a && !!fiche!.historique.length && (
-        <Carte titre="Historique">
-          <ul className="space-y-1.5 text-[12px] text-zinc-600">
-            {fiche!.historique.map((h, i) => (
-              <li key={i}>
-                <span className="text-zinc-400">{new Date(h.date).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" })}</span> · {ACTIONS[h.action] ?? h.action}
-                {h.utilisateurNom && ` par ${h.utilisateurNom}`}
-                {Array.isArray(h.details?.champs) && !!(h.details.champs as string[]).length && ` : ${(h.details.champs as string[]).join(", ")}`}
-                {typeof h.details?.piece === "string" && ` : ${c.pieces.find((p) => p.code === h.details!.piece)?.libelle ?? h.details.piece}`}
-              </li>
-            ))}
+        <Carte titre="Historique de la fiche">
+          <p className="mb-3 text-[12px] text-zinc-500">Qui a fait quoi sur cette fiche, du plus récent au plus ancien.</p>
+          <ul className="divide-y divide-zinc-100 text-[13px] text-zinc-700">
+            {lignesHistorique(fiche!.historique).map((h, i) => {
+              const r = raconter(c, h);
+              const quand = new Date(h.date);
+              return (
+                <li key={i} className="flex gap-4 py-2">
+                  <span className="w-36 shrink-0 text-[12px] text-zinc-400">
+                    {quand.toLocaleDateString("fr-FR")} à {quand.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}
+                  </span>
+                  <span className="min-w-0">
+                    <span className="font-medium text-zinc-800">{h.utilisateurNom ?? "Le système (opération automatique)"}</span> {r.quoi}.
+                    {r.precision && <span className="block text-[12px] text-zinc-500">{r.precision}</span>}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
         </Carte>
       )}
