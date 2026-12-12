@@ -92,23 +92,22 @@
 }
 
 /*
- * Bandeau des écoles et structures sans photo (12/12/2026) : les taches de couleur dérivent
- * lentement sous le fondu. Transform seulement.
+ * Bandeau des écoles et structures sans photo (13/12/2026) : les nuages du dessin passent
+ * lentement d'un bord à l'autre. Transform seulement.
  */
-.bandeau-tache {
-  animation: bandeau-derive 22s ease-in-out infinite;
+.bandeau-nuage {
+  animation: bandeau-nuage 54s linear infinite;
 }
-@keyframes bandeau-derive {
-  0%,
-  100% {
-    transform: translate(0, 0) scale(1);
+@keyframes bandeau-nuage {
+  from {
+    transform: translateX(-420px);
   }
-  50% {
-    transform: translate(9%, 12%) scale(1.18);
+  to {
+    transform: translateX(1700px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bandeau-tache {
+  .bandeau-nuage {
     animation: none;
   }
 }

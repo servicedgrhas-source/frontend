@@ -1,6 +1,6 @@
 "use client";
 
-import { Camera, ImagePlus, Landmark, RefreshCw, School, SwitchCamera, Trash2, Upload } from "lucide-react";
+import { Camera, ImagePlus, RefreshCw, SwitchCamera, Trash2, Upload } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alerte, Bouton, Modale, cx, useConfirmation } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -352,21 +352,106 @@ function parentQuiDefile(el: HTMLElement | null): HTMLElement | Window {
   return window;
 }
 
-/** Nombre stable tiré de l'identifiant : chaque structure garde ses taches de couleur à la même place. */
-const graine = (id: number, k: number) => {
-  const x = Math.sin(id * 97.13 + k * 31.7) * 10000;
-  return x - Math.floor(x);
-};
+/** Ciel, nuages qui passent, sol et arbres : le décor commun des deux dessins. */
+function Decor({ cadre = "0 0 1600 900", children }: { cadre?: string; children: ReactNode }) {
+  return (
+    <svg viewBox={cadre} preserveAspectRatio="xMidYMid slice" className="size-full" aria-hidden="true">
+      <defs>
+        <linearGradient id="bandeau-ciel" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#7fb8e6" />
+          <stop offset="1" stopColor="#cfe6f5" />
+        </linearGradient>
+        <linearGradient id="bandeau-sol" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#8a7f62" />
+          <stop offset="1" stopColor="#5d553f" />
+        </linearGradient>
+      </defs>
+      <rect width="1600" height="540" fill="url(#bandeau-ciel)" />
+      <g fill="#fff" opacity="0.75">
+        <g className="bandeau-nuage">
+          <ellipse cx="230" cy="130" rx="110" ry="30" />
+          <ellipse cx="300" cy="112" rx="70" ry="34" />
+        </g>
+        <g className="bandeau-nuage" style={{ animationDelay: "-18s" }}>
+          <ellipse cx="1250" cy="95" rx="130" ry="28" />
+          <ellipse cx="1180" cy="80" rx="70" ry="30" />
+        </g>
+        <g className="bandeau-nuage" style={{ animationDelay: "-36s" }}>
+          <ellipse cx="760" cy="70" rx="90" ry="22" />
+        </g>
+      </g>
+      <rect y="540" width="1600" height="360" fill="url(#bandeau-sol)" />
+      {children}
+      <g fill="#2f7d32">
+        {[80, 270, 460, 650, 840, 1030, 1220, 1410, 1600].map((x) => (
+          <circle key={x} cx={x} cy="640" r="60" />
+        ))}
+      </g>
+    </svg>
+  );
+}
 
-/** Couleurs du fondu sans photo : vert et or pour une école, bleus profonds pour l'administration. */
-const TEINTES = {
-  ecole: { fond: "linear-gradient(120deg, #0b4d2a 0%, #00692f 38%, #2f8f4e 70%, #b38f00 100%)", taches: ["#fbde4a", "#34d27b", "#00a651", "#e1572d"] },
-  administration: { fond: "linear-gradient(120deg, #0f1f3d 0%, #1d3a75 40%, #2b5c9e 72%, #0d6b6b 100%)", taches: ["#5ab0ff", "#7b6cf6", "#2dd4bf", "#fbde4a"] },
-};
+/** Une école sans photo : le bâtiment au toit rouge et ses fenêtres (image choisie par l'utilisateur le 13/12). */
+function IllustrationEcole() {
+  return (
+    <Decor>
+      <rect x="250" y="330" width="1100" height="320" fill="#e9e2cf" />
+      <rect x="250" y="630" width="1100" height="20" fill="#d6ccb3" />
+      <polygon points="200,340 800,180 1400,340" fill="#b5422f" />
+      <polygon points="200,340 1400,340 1400,352 200,352" fill="#8f3324" />
+      {[0, 1, 2, 3, 4, 5, 6].map((k) => (
+        <g key={k}>
+          <rect x={300 + k * 150} y="400" width="90" height="110" fill="#3d5a80" stroke="#f6f1e4" strokeWidth="6" />
+          <path d={`M${345 + k * 150} 400v110M${300 + k * 150} 455h90`} stroke="#f6f1e4" strokeWidth="4" />
+        </g>
+      ))}
+      <rect x="760" y="520" width="80" height="130" fill="#6b4f2a" />
+    </Decor>
+  );
+}
+
+/** Une structure administrative sans photo : un bâtiment officiel à colonnes, le drapeau du Congo au-dessus. */
+function IllustrationAdministration() {
+  // Cadré plus serré que l'école : le bandeau est large et bas, le drapeau doit rester visible
+  return (
+    <Decor cadre="0 115 1600 520">
+      {/* Les deux ailes et leurs fenêtres */}
+      <rect x="220" y="370" width="1160" height="280" fill="#e9e2cf" />
+      <rect x="220" y="356" width="1160" height="18" fill="#c9bfa5" />
+      {[0, 1].map((cote) =>
+        [0, 1, 2].map((k) =>
+          [0, 1].map((r) => <rect key={`${cote}${k}${r}`} x={(cote ? 1100 : 260) + k * 85} y={410 + r * 110} width="55" height="75" fill="#3d5a80" stroke="#f6f1e4" strokeWidth="5" />),
+        ),
+      )}
+      {/* Le corps central : fronton, colonnes, marches */}
+      <rect x="540" y="330" width="520" height="320" fill="#f3eee2" />
+      <polygon points="520,334 800,220 1080,334" fill="#d9d1bc" stroke="#bdb398" strokeWidth="6" />
+      <rect x="520" y="330" width="560" height="26" fill="#cfc6ad" />
+      {[0, 1, 2, 3, 4, 5].map((k) => (
+        <g key={k}>
+          <rect x={575 + k * 85} y="372" width="36" height="236" fill="#fbf8f1" />
+          <rect x={602 + k * 85} y="372" width="9" height="236" fill="#e2dac6" />
+          <rect x={567 + k * 85} y="360" width="52" height="14" fill="#e2dac6" />
+        </g>
+      ))}
+      <rect x="770" y="520" width="60" height="90" fill="#6b4f2a" />
+      <rect x="520" y="608" width="560" height="14" fill="#d6ccb3" />
+      <rect x="500" y="622" width="600" height="14" fill="#cbc0a4" />
+      <rect x="480" y="636" width="640" height="14" fill="#bfb497" />
+      {/* Le drapeau sur le fronton : vert, jaune, rouge en diagonale */}
+      <rect x="797" y="184" width="5" height="44" fill="#6b6b6b" />
+      <g transform="translate(802 186) scale(0.8)">
+        <polygon points="0,0 49,0 0,34" fill="#009543" />
+        <polygon points="49,0 70,0 21,34 0,34" fill="#fbde4a" />
+        <polygon points="70,0 70,34 21,34" fill="#dc241f" />
+      </g>
+    </Decor>
+  );
+}
 
 /**
  * Bandeau en haut de la page d'une école ou d'une structure : sa photo, qui se fond dans la page
- * vers le bas et s'efface doucement quand on descend. Sans photo : un fondu de couleurs.
+ * vers le bas et s'efface doucement quand on descend. Sans photo : le dessin d'une école ou d'un bâtiment officiel.
  */
 export function BandeauPhoto({
   structureId,
@@ -389,8 +474,6 @@ export function BandeauPhoto({
   const [ouverte, setOuverte] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const [confirmation, demander] = useConfirmation();
-  const t = TEINTES[nature];
-  const IconeFond = nature === "ecole" ? School : Landmark;
 
   // En descendant : l'image monte moins vite que la page, grossit un peu et s'efface
   useEffect(() => {
@@ -417,7 +500,7 @@ export function BandeauPhoto({
   }, []);
 
   const retirer = async () => {
-    if (!(await demander("Retirer la photo ? Le bandeau reprend ses couleurs.", "Retirer"))) return;
+    if (!(await demander("Retirer la photo ? Le bandeau reprend son dessin.", "Retirer"))) return;
     setErreur(null);
     try {
       await api.delete(`/etablissements/${structureId}/photo`);
@@ -431,7 +514,7 @@ export function BandeauPhoto({
     <>
       {confirmation}
       <div ref={bloc} className="relative -mx-1 overflow-hidden rounded-[28px] [--defile:0]" style={{ height: "clamp(220px, 30vw, 300px)" }}>
-        {/* Fond : la photo, ou le fondu de couleurs */}
+        {/* Fond : la photo, ou le dessin */}
         <div
           className="absolute inset-0 will-change-transform"
           style={{
@@ -444,24 +527,8 @@ export function BandeauPhoto({
             // eslint-disable-next-line @next/next/no-img-element
             <img src={url} alt="" className="size-full animate-apparition object-cover" />
           ) : (
-            <div className="relative size-full" style={{ background: t.fond }}>
-              {t.taches.map((c, k) => (
-                <span
-                  key={c}
-                  className="bandeau-tache absolute rounded-full blur-3xl"
-                  style={{
-                    background: c,
-                    opacity: 0.55,
-                    width: `${28 + graine(structureId, k) * 22}%`,
-                    aspectRatio: "1",
-                    left: `${graine(structureId, k + 4) * 85 - 10}%`,
-                    top: `${graine(structureId, k + 8) * 90 - 40}%`,
-                    animationDelay: `${-k * 4}s`,
-                  }}
-                />
-              ))}
-              <IconeFond className="absolute top-1/2 right-[6%] size-[46%] -translate-y-[60%] text-white opacity-[0.08]" strokeWidth={1.2} />
-            </div>
+            // Pas de photo : le dessin d'une école, ou d'un bâtiment officiel
+            nature === "ecole" ? <IllustrationEcole /> : <IllustrationAdministration />
           )}
         </div>
         {/* Fondu vers la page, en bas et à gauche, pour que le titre se lise */}
