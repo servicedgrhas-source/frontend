@@ -220,10 +220,16 @@ export default function TableauRecensement() {
             <Carte titre="Fiches complètes par département">
               <p className="-mt-2 mb-3 text-[12px] text-zinc-500">
                 Pour chaque département : combien de fiches sont complètes (toutes les rubriques obligatoires remplies et toutes les pièces exigées déposées) sur le nombre de fiches du
-                département. La barre verte montre la part complète. Cliquez sur un département pour voir ses agents.
+                département. La barre verte montre la part complète. Cliquez sur un département pour voir ses agents. Les agents de l’administration centrale ne relèvent
+                d’aucun département :{" "}
+                <Link href="/personnel/agents?structures=CENTRALE" className="font-medium text-marque-700 hover:underline">
+                  les voir
+                </Link>
+                .
               </p>
               <ul className="space-y-2.5">
-                {t.parDepartement.map((d) => (
+                {/* Les agents de l'administration centrale (département 0) ne relèvent d'aucun département (DG, 12/12/2026) */}
+                {t.parDepartement.filter((d) => d.departementId !== 0).map((d) => (
                   <li key={String(d.departementId)}>
                     <Link href={`/personnel/agents?departement=${d.departementId ?? ""}`} className="grid grid-cols-[160px_1fr_190px] items-center gap-3 text-[13px] hover:text-marque-700">
                       <span>{refs.departements.find((x) => x.id === d.departementId)?.nom ?? "Non renseigné"}</span>

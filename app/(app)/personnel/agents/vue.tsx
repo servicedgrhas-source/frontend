@@ -64,6 +64,7 @@ export function VueAgents() {
     recherche: params.get("recherche") ?? "",
     statut: params.get("statut") ?? "",
     departement: params.get("departement") ?? "",
+    structures: params.get("structures") ?? "",
     complet: params.get("complet") ?? "",
     manque: params.get("manque") ?? "",
     controle: params.get("controle") ?? "",
@@ -141,7 +142,7 @@ export function VueAgents() {
 
       <Carte>
         <form
-          className="grid gap-3 md:grid-cols-2 xl:grid-cols-5"
+          className="grid gap-3 md:grid-cols-2 xl:grid-cols-6"
           onSubmit={(e) => {
             e.preventDefault();
             aller({ recherche });
@@ -172,6 +173,18 @@ export function VueAgents() {
           ) : (
             <span />
           )}
+          {/* Administration centrale ou départementale (DDEPPSA, services départementaux, inspections, écoles) : DG, 12/12/2026 */}
+          {profil.role !== "DDEPPSA" && profil.role !== "STRUCTURE" && (
+            <Liste
+              value={f.structures}
+              onChange={(e) => aller({ structures: e.target.value })}
+              vide="Tous les agents"
+              options={[
+                { valeur: "CENTRALE", libelle: "Administration centrale" },
+                { valeur: "DEPARTEMENTALE", libelle: "Administration départementale" },
+              ]}
+            />
+          )}
           <Liste
             value={f.complet}
             onChange={(e) => aller({ complet: e.target.value })}
@@ -189,12 +202,12 @@ export function VueAgents() {
             ) : liste.donnees && liste.donnees.total > 0 ? (
               <span className="text-zinc-600">
                 <strong className="text-encre">{liste.donnees.total.toLocaleString("fr-FR")}</strong> agent(s) pour « {f.recherche} »
-                {f.statut || f.departement || f.complet || criteres.length ? ", avec les filtres choisis" : ""}.
+                {f.statut || f.departement || f.structures || f.complet || criteres.length ? ", avec les filtres choisis" : ""}.
               </span>
             ) : (
               liste.donnees && (
                 <span className="text-or-700">
-                  Aucun agent pour « {f.recherche} »{f.statut || f.departement || f.complet || criteres.length ? " avec les filtres choisis (essayez sans eux)" : ""}. Vérifiez l’orthographe ou cherchez par
+                  Aucun agent pour « {f.recherche} »{f.statut || f.departement || f.structures || f.complet || criteres.length ? " avec les filtres choisis (essayez sans eux)" : ""}. Vérifiez l’orthographe ou cherchez par
                   matricule, n° de fiche ou téléphone.
                 </span>
               )

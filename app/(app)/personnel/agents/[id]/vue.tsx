@@ -457,7 +457,12 @@ function Formulaire({
                 return (
                   <SaisieRubrique
                     key={ch.code}
-                    ch={ch}
+                    ch={
+                      // Administration centrale (DG, 12/12/2026) : aucune DDEPPSA ne gère l'agent ; la rubrique dit où il travaille
+                      ch.code === "DEPARTEMENT" && structureChoisie && !horsCentrale
+                        ? { ...ch, aide: "Administration centrale : l’agent n’est géré par aucune DDEPPSA et n’est compté dans aucun département. Indiquez seulement où il travaille : Brazzaville, sauf s’il est en poste à l’intérieur du pays." }
+                        : ch
+                    }
                     valeur={ch.code === "LIEU_SERVICE" && lieuDeStructure ? lieuDeStructure : directions && ch.code in directions ? directions[ch.code] : d[ch.code]}
                     fige={
                       ch.code === "LIEU_SERVICE" && lieuDeStructure
