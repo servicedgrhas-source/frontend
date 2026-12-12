@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BellRing, Camera, CheckCircle2, ChevronDown, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserPlus, Wifi } from "lucide-react";
+import { ArrowLeft, ArrowRight, BellRing, Camera, CheckCircle2, ChevronDown, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserPlus, UserRound, Wifi } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
@@ -3317,16 +3317,21 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
   const [encours, setEncours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const entree = useRef<HTMLInputElement>(null);
+  // Photo d'identité (facultative, 12/12/2026) : caméra de face, une seule par agent
+  const entreeIdentite = useRef<HTMLInputElement>(null);
   if (!pieces.length) return null;
+  const identite = pieces.some((x) => x.code === "PHOTO");
   const photos = ligne.photos ?? [];
   const libelle = (c: string) => pieces.find((x) => x.code === c)?.libelle ?? c;
   const majPhotos = (f: (l: PhotoPiece[]) => PhotoPiece[]) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, photos: f(l.photos ?? []) } : l)) }));
-  const prendre = async (f: File) => {
+  const prendre = async (f: File, quelle?: string) => {
     setEncours(true);
     setErreur(null);
     try {
       const image = await reduireImage(f);
-      majPhotos((l) => [...l, { cle: `ph${Date.now()}`, type: type || pieces[0].code, image, le: new Date().toISOString() }]);
+      const code = quelle ?? (type || pieces[0].code);
+      // Une nouvelle photo d'identité remplace celle qui attendait d'être envoyée
+      majPhotos((l) => [...l.filter((x) => code !== "PHOTO" || x.type !== "PHOTO"), { cle: `ph${Date.now()}`, type: code, image, le: new Date().toISOString() }]);
     } catch {
       setErreur("Cette photo n’a pas pu être lue : reprenez-la.");
     } finally {
@@ -3342,6 +3347,24 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
           <Camera /> Photographier
         </Bouton>
       </div>
+      {identite && (
+        <Bouton variante="secondaire" className="w-full sm:w-auto" chargement={encours} disabled={photos.length >= 6} onClick={() => entreeIdentite.current?.click()}>
+          <UserRound /> Photo d’identité (facultative)
+        </Bouton>
+      )}
+      <input
+        ref={entreeIdentite}
+        type="file"
+        accept="image/*"
+        capture="user"
+        className="hidden"
+        aria-label="Photo d’identité de l’agent"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void prendre(f, "PHOTO");
+        }}
+      />
       <input
         ref={entree}
         type="file"

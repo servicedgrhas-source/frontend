@@ -92,6 +92,28 @@
 }
 
 /*
+ * Bandeau des écoles et structures sans photo (12/12/2026) : les taches de couleur dérivent
+ * lentement sous le fondu. Transform seulement.
+ */
+.bandeau-tache {
+  animation: bandeau-derive 22s ease-in-out infinite;
+}
+@keyframes bandeau-derive {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(9%, 12%) scale(1.18);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bandeau-tache {
+    animation: none;
+  }
+}
+
+/*
  * Captage du signal (Suivi des recenseurs, 25/11/2026) : l'antenne balaie le ciel (aller, retour),
  * les ondes partent d'elle, les barres de réception se remplissent. Transform et opacité seulement.
  */

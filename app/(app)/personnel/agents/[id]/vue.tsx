@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Eye, GitMerge, Paperclip, Trash2, Upload, UserCheck, X } from "lucide-react";
+import { ArrowLeft, Camera, Eye, GitMerge, Paperclip, Trash2, Upload, UserCheck, X } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -22,6 +22,7 @@ import {
   Taux,
   useConfigRecensement,
 } from "@/components/recensement/commun";
+import { PhotoProfil, PrisePhoto, envoyerPhotoAgent } from "@/components/photo";
 import { ProblemesFiche } from "@/components/recensement/anomalies";
 import { CarteCarriere } from "@/components/recensement/carriere";
 import { CarteEvaluations } from "@/components/recensement/evaluation";
@@ -378,31 +379,44 @@ function Formulaire({
           <ArrowLeft className="size-3.5" /> {ajout || viaRecensement || a?.contentieux ? "Recensement" : "Base du personnel"}
         </Link>
       </div>
-      <EnTete
-        titre={a ? a.nomComplet : "Nouvelle fiche de renseignements"}
-        sousTitre={
-          a
-            ? `Fiche ${a.numeroFiche}, créée le ${new Date(a.creeLe).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(" ", " à ")} · ${libelleStatut(c, a.statut)} · saisie par ${a.creePar ?? "—"}${a.source === "IMPORT" ? " (import Excel)" : ""}, modifiée par ${a.modifiePar ?? "—"}`
-            : "Les rubriques marquées * sont obligatoires pour ce type d’agent. Vous pouvez enregistrer une fiche incomplète : ce qui manque reste signalé jusqu’à ce qu’il soit fourni."
-        }
-        actions={
-          a && (
-            <div className="flex items-center gap-3">
-              {/* Agent ajouté au recensement : pas de demande avant son acceptation dans la base */}
-              {!a.contentieux || a.contentieux.etat === "CONFIRME" ? (
-                <Link href={`/demandes/nouvelle?agent=${a.id}`} className="text-[13px] font-medium text-marque-700 hover:underline">
-                  Déposer une demande de prestation
-                </Link>
-              ) : (
-                <span className="text-[12px] text-zinc-400" title="L’agent doit d’abord être contrôlé, puis accepté dans la base par le DG.">
-                  Demandes possibles après l’acceptation dans la base
-                </span>
-              )}
-              <Taux taux={a.taux} complet={a.complet} />
-            </div>
-          )
-        }
-      />
+      {/* Photo de profil (la photo d'identité déposée), à côté du nom ; 12/12/2026 */}
+      <div className="flex items-start gap-5">
+        {a && fiche && (
+          <PhotoProfil
+            agentId={a.id}
+            pieceId={fiche.pieces.find((p) => p.type === "PHOTO" && /^image\//.test(p.mime))?.id ?? null}
+            modifiable={profil.role !== "VISITEUR"}
+            apres={recharger}
+          />
+        )}
+        <div className="min-w-0 flex-1 self-center">
+          <EnTete
+            titre={a ? a.nomComplet : "Nouvelle fiche de renseignements"}
+            sousTitre={
+              a
+                ? `Fiche ${a.numeroFiche}, créée le ${new Date(a.creeLe).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(" ", " à ")} · ${libelleStatut(c, a.statut)} · saisie par ${a.creePar ?? "—"}${a.source === "IMPORT" ? " (import Excel)" : ""}, modifiée par ${a.modifiePar ?? "—"}`
+                : "Les rubriques marquées * sont obligatoires pour ce type d’agent. Vous pouvez enregistrer une fiche incomplète : ce qui manque reste signalé jusqu’à ce qu’il soit fourni."
+            }
+            actions={
+              a && (
+                <div className="flex items-center gap-3">
+                  {/* Agent ajouté au recensement : pas de demande avant son acceptation dans la base */}
+                  {!a.contentieux || a.contentieux.etat === "CONFIRME" ? (
+                    <Link href={`/demandes/nouvelle?agent=${a.id}`} className="text-[13px] font-medium text-marque-700 hover:underline">
+                      Déposer une demande de prestation
+                    </Link>
+                  ) : (
+                    <span className="text-[12px] text-zinc-400" title="L’agent doit d’abord être contrôlé, puis accepté dans la base par le DG.">
+                      Demandes possibles après l’acceptation dans la base
+                    </span>
+                  )}
+                  <Taux taux={a.taux} complet={a.complet} />
+                </div>
+              )
+            }
+          />
+        </div>
+      </div>
       {a && fiche?.typePersonnel && (
         <p className="-mt-3 text-[12px] text-zinc-500">
           Type de personnel : <strong className="text-encre">{fiche.typePersonnel.libelle}</strong>
@@ -844,6 +858,7 @@ function Pieces({ c, fiche, statut, donnees, recharger }: { c: ConfigRecensement
   const [confirmation, demander] = useConfirmation();
   const fichier = useRef<HTMLInputElement>(null);
   const [type, setType] = useState<string | null>(null);
+  const [priseDePhoto, setPriseDePhoto] = useState(false);
   const attendues = piecesAttendues(c, statut, donnees);
   const a = fiche.agent;
 
@@ -935,21 +950,40 @@ function Pieces({ c, fiche, statut, donnees, recharger }: { c: ConfigRecensement
                   </ul>
                 )}
               </div>
-              <Bouton
-                variante="discret"
-                disabled={!!envoi}
-                onClick={() => {
-                  setType(piece.code);
-                  fichier.current?.click();
-                }}
-              >
-                <Upload /> {envoi === piece.code ? "Envoi…" : "Déposer un scan"}
-              </Bouton>
+              {piece.code === "PHOTO" ? (
+                <Bouton variante="discret" onClick={() => setPriseDePhoto(true)}>
+                  <Camera /> {fournies.length ? "Changer la photo" : "Prendre ou choisir la photo"}
+                </Bouton>
+              ) : (
+                <Bouton
+                  variante="discret"
+                  disabled={!!envoi}
+                  onClick={() => {
+                    setType(piece.code);
+                    fichier.current?.click();
+                  }}
+                >
+                  <Upload /> {envoi === piece.code ? "Envoi…" : "Déposer un scan"}
+                </Bouton>
+              )}
             </li>
           );
         })}
       </ul>
       {confirmation}
+      {priseDePhoto && (
+        <PrisePhoto
+          titre="Photo d’identité"
+          format="portrait"
+          conseil="Le visage de face, dans l’ovale, sur un fond clair et sans lunettes de soleil."
+          fermer={() => setPriseDePhoto(false)}
+          valider={async (b) => {
+            await envoyerPhotoAgent(a.id, b);
+            setPriseDePhoto(false);
+            recharger();
+          }}
+        />
+      )}
     </Carte>
   );
 }

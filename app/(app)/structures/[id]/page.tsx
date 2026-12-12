@@ -4,6 +4,7 @@ import { ArrowLeft, ChevronRight, Plus, School, UserRound } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useSession } from "@/components/session";
+import { BandeauPhoto } from "@/components/photo";
 import { SituationBesoins } from "@/components/structures/besoins-administratifs";
 import { Alerte, Badge, Bouton, Carte, Chargement, EnTete, Tableau, Vide, cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
@@ -21,6 +22,8 @@ interface Detail {
     posteResponsable: string;
     responsable: { id: number; nomComplet: string } | null;
     responsableInterim: boolean;
+    /** Date de la photo du bandeau ; null : pas de photo. */
+    photoLe: string | null;
   };
   chemin: { id: number; nom: string; sigle: string }[];
   dessous: { id: number; nom: string; sigle: string; type: string }[];
@@ -68,24 +71,33 @@ export default function FicheStructure() {
         </nav>
       )}
 
-      <div className="flex flex-wrap items-start gap-4">
-        <span className={cx("flex size-14 shrink-0 items-center justify-center rounded-2xl", t.pastille)}>
-          <Icone className="size-7" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <EnTete
-            titre={d.structure.nom}
-            sousTitre={`${t.libelle}${d.structure.sigle && d.structure.sigle !== d.structure.nom ? ` · ${d.structure.sigle}` : ""}`}
-            actions={
-              <Link href={`/personnel/agents/nouveau?structure=${d.structure.id}`}>
-                <Bouton variante="principal">
-                  <Plus /> Enregistrer un agent ici
-                </Bouton>
-              </Link>
-            }
-          />
+      {/* Bandeau : la photo de la structure (ou un fondu de couleurs), le nom posé dessus ; 12/12/2026 */}
+      <BandeauPhoto
+        structureId={d.structure.id}
+        photoLe={d.structure.photoLe}
+        nature={d.structure.type === "ETABLISSEMENT" ? "ecole" : "administration"}
+        modifiable={profil.role !== "VISITEUR"}
+        apres={detail.recharger}
+      >
+        <div className="flex flex-wrap items-end gap-4 [&>div>div]:mb-0">
+          <span className={cx("flex size-14 shrink-0 items-center justify-center rounded-2xl shadow-sm ring-4 ring-white/70", t.pastille)}>
+            <Icone className="size-7" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <EnTete
+              titre={d.structure.nom}
+              sousTitre={`${t.libelle}${d.structure.sigle && d.structure.sigle !== d.structure.nom ? ` · ${d.structure.sigle}` : ""}`}
+              actions={
+                <Link href={`/personnel/agents/nouveau?structure=${d.structure.id}`}>
+                  <Bouton variante="principal">
+                    <Plus /> Enregistrer un agent ici
+                  </Bouton>
+                </Link>
+              }
+            />
+          </div>
         </div>
-      </div>
+      </BandeauPhoto>
 
       <div className="grid gap-4 md:grid-cols-3">
         <Carte>

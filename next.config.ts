@@ -49,8 +49,9 @@ const ENTETES = [
   { key: "X-Frame-Options", value: "DENY" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "same-origin" },
-  // GPS permis pour notre site (localisation des écoles, mission de terrain 21/11/2026) ; jamais pour un autre
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(self), payment=(), usb=(), interest-cohort=()" },
+  // GPS permis pour notre site (localisation des écoles, mission de terrain 21/11/2026) ; jamais pour un autre.
+  // Appareil photo permis pour notre site aussi (photo d'identité, photo de l'école : 12/12/2026)
+  { key: "Permissions-Policy", value: "camera=(self),microphone=(), geolocation=(self), payment=(), usb=(), interest-cohort=()" },
   // https imposé pendant un an (en ligne seulement : le poste reste en http)
   ...(enLigne ? [{ key: "Strict-Transport-Security", value: "max-age=31536000" }] : []),
 ];

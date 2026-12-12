@@ -4,6 +4,8 @@ import { ArrowLeft, Building2, DoorOpen, PencilLine, Plus, Trash2 } from "lucide
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useState, Suspense } from "react";
+import { BandeauPhoto } from "@/components/photo";
+import { useSession } from "@/components/session";
 import { CarteEmploiDuTemps } from "@/components/ecoles/emploi-du-temps";
 import { BlocLocalisation, type Position } from "@/components/ecoles/localisation";
 import { BarreExport } from "@/components/export-liste";
@@ -47,6 +49,8 @@ interface Fiche {
     posteResponsable: string;
     responsable: { id: number; nom: string; grade?: string | null } | null;
     responsableInterim: boolean;
+    /** Date de la photo du bandeau ; null : pas de photo. */
+    photoLe: string | null;
   } & Position;
   annee: string;
   batiments: Batiment[];
@@ -83,6 +87,7 @@ const annees = (a: string) => {
 /** Fiche d'une école : classes de l'année, bâtiments et salles, agents rattachés, besoin en enseignants. */
 function FicheEcole() {
   const { id } = useParams<{ id: string }>();
+  const { profil } = useSession();
   const [annee, setAnnee] = useState("");
   const f = useApi<Fiche>(`/etablissements/${id}${annee ? `?annee=${annee}` : ""}`);
   const [onglet, setOnglet] = useState<Onglet>("classes");
@@ -128,30 +133,35 @@ function FicheEcole() {
       <Link href="/ecoles" className="inline-flex items-center gap-1 text-[13px] text-zinc-500 hover:text-encre">
         <ArrowLeft className="size-3.5" /> Écoles
       </Link>
-      <EnTete
-        titre={s.nom}
-        sousTitre={
-          <span className="flex flex-wrap items-center gap-2">
-            {s.cycle && <Badge ton="gris">{CYCLES[s.cycle] ?? s.cycle}</Badge>}
-            {[s.inspection?.nom, s.localite].filter(Boolean).join(" · ")}
-            <span className="text-zinc-400">·</span>
-            {s.posteResponsable} :{" "}
-            {s.responsable ? (
-              <span className="inline-flex flex-col leading-tight">
-                <Link href={`/personnel/agents/${s.responsable.id}`} className="font-medium text-marque-700 hover:underline">
-                  {s.responsable.nom}
-                </Link>
-                {/* Grade et échelon, comme dans les nominations (« Inst. A. 1/Promu (e) ») */}
-                {s.responsable.grade && <span className="text-[12px] text-zinc-500">{s.responsable.grade}</span>}
+      {/* Bandeau : la photo de l'école (ou un fondu vert et or), le nom posé dessus ; 12/12/2026 */}
+      <BandeauPhoto structureId={s.id} photoLe={s.photoLe} nature="ecole" modifiable={profil.role !== "VISITEUR"} apres={f.recharger}>
+        <div className="[&>div]:mb-0">
+          <EnTete
+            titre={s.nom}
+            sousTitre={
+              <span className="flex flex-wrap items-center gap-2">
+                {s.cycle && <Badge ton="gris">{CYCLES[s.cycle] ?? s.cycle}</Badge>}
+                {[s.inspection?.nom, s.localite].filter(Boolean).join(" · ")}
+                <span className="text-zinc-400">·</span>
+                {s.posteResponsable} :{" "}
+                {s.responsable ? (
+                  <span className="inline-flex flex-col leading-tight">
+                    <Link href={`/personnel/agents/${s.responsable.id}`} className="font-medium text-marque-700 hover:underline">
+                      {s.responsable.nom}
+                    </Link>
+                    {/* Grade et échelon, comme dans les nominations (« Inst. A. 1/Promu (e) ») */}
+                    {s.responsable.grade && <span className="text-[12px] text-zinc-500">{s.responsable.grade}</span>}
+                  </span>
+                ) : (
+                  <span className="text-or-700">poste vacant</span>
+                )}
+                {s.responsableInterim && <Badge ton="jaune">intérim</Badge>}
               </span>
-            ) : (
-              <span className="text-or-700">poste vacant</span>
-            )}
-            {s.responsableInterim && <Badge ton="jaune">intérim</Badge>}
-          </span>
-        }
-        actions={<Liste value={d.annee} onChange={(e) => setAnnee(e.target.value)} options={annees(d.annee).map((a) => ({ valeur: a, libelle: `Année ${a}` }))} />}
-      />
+            }
+            actions={<Liste value={d.annee} onChange={(e) => setAnnee(e.target.value)} options={annees(d.annee).map((a) => ({ valeur: a, libelle: `Année ${a}` }))} />}
+          />
+        </div>
+      </BandeauPhoto>
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
 

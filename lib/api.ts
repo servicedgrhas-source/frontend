@@ -484,6 +484,8 @@ export const api = {
   patch: <T>(c: string, corps: unknown) =>
     requete<T>(c, { method: "PATCH", body: JSON.stringify(corps) }),
   delete: <T>(c: string) => requete<T>(c, { method: "DELETE" }),
+  /** Image affichée dans la page (photo de profil, bandeau) : lue avec le jeton, sans barre de progression. */
+  image: (c: string) => fichier(c),
   /** Téléchargement authentifié d'un fichier (ouvert dans un nouvel onglet). */
   async ouvrirFichier(c: string) {
     const b = await suivre("reception", fichier(c));
