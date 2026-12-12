@@ -168,6 +168,7 @@ export default function Referentiels() {
             niveaux={niveaux.donnees ?? []}
             choisir={dg ? (cycleCode, niveau) => setSaisieQuota({ cycle: cycleCode, niveau }) : undefined}
             modifierNiveau={dg ? setNiveauEdite : undefined}
+            apres={rechargerTout}
           />
         ) : type === "NIVEAU" ? (
           <ListeNiveaux niveaux={valeurs.donnees} cycles={cycles.donnees ?? []} modifier={dg ? setNiveauEdite : undefined} />
@@ -471,12 +472,14 @@ function Programmes({
   niveaux,
   choisir,
   modifierNiveau,
+  apres,
 }: {
   valeurs: Valeur[];
   cycles: Valeur[];
   niveaux: Valeur[];
   choisir?: (cycle: string, niveau: string) => void;
   modifierNiveau?: (v: Valeur) => void;
+  apres?: () => void;
 }) {
   // Cycle montré au départ : le premier qui a des heures saisies
   const defaut = cycles.find((c) => valeurs.some((v) => v.parent === c.code))?.code ?? cycles[0]?.code ?? "";
@@ -492,6 +495,10 @@ function Programmes({
   const matieres = [...new Set(liste.map((v) => v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)))];
   const cellule = (n: string, m: string) => liste.find((v) => String(v.donnees.niveau) === n && (v.libelle.split(" · ")[1] ?? "") === m);
   const choisiNiveau = [...duCycle, ...ordonnes].find((n) => n.code === niveau);
+  // Une case du tableau ouverte pour être saisie (DG, 12/12/2026)
+  const [caseOuverte, setCaseOuverte] = useState<{ niveau: Valeur; matiere: string } | null>(null);
+  const codeMatiere = new Map(liste.map((v) => [v.libelle.split(" · ")[1] ?? "", String(v.donnees.matiere)]));
+  const avecCoefficient = liste.some((v) => v.donnees.coefficient);
   const lignesNiveau = liste.filter((v) => String(v.donnees.niveau) === niveau);
   const crayon = (n: Valeur) =>
     choisir && (
@@ -607,13 +614,27 @@ function Programmes({
                     const c = cellule(n.code, m);
                     return (
                       <td key={m} className="text-center text-[12px] whitespace-nowrap tabular-nums">
-                        {c ? (
-                          <>
-                            {heures(c.donnees.heures)} {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
-                          </>
-                        ) : (
-                          <span className="text-zinc-300">—</span>
-                        )}
+                        {(() => {
+                          const contenu = c ? (
+                            <>
+                              {heures(c.donnees.heures)} {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
+                            </>
+                          ) : (
+                            <span className="text-zinc-300">—</span>
+                          );
+                          return choisir ? (
+                            <button
+                              type="button"
+                              title={`${n.libelle} · ${m} : cliquer pour saisir les heures`}
+                              onClick={() => setCaseOuverte({ niveau: n, matiere: m })}
+                              className="rounded-lg px-2 py-1 hover:bg-marque-50 hover:ring-1 hover:ring-marque-200"
+                            >
+                              {contenu}
+                            </button>
+                          ) : (
+                            contenu
+                          );
+                        })()}
                       </td>
                     );
                   })}
@@ -626,9 +647,168 @@ function Programmes({
       )}
       <p className="text-[11px] text-zinc-400">
         Heures par semaine et coefficient (« c ») de chaque matière. Cliquez sur un niveau pour ouvrir son détail dans une fenêtre
-        {choisir ? " ; le crayon ouvre la saisie de ses heures, la roue renomme ou supprime le niveau" : ""}.
+        {choisir ? " ; cliquez sur une case pour saisir ses heures ; le crayon ouvre tout le niveau, la roue renomme ou supprime le niveau" : ""}.
       </p>
+      {caseOuverte && (
+        <CaseQuota
+          cycle={cycle}
+          niveau={caseOuverte.niveau}
+          matiere={{ code: codeMatiere.get(caseOuverte.matiere) ?? "", libelle: caseOuverte.matiere }}
+          actuelle={cellule(caseOuverte.niveau.code, caseOuverte.matiere)}
+          totalNiveau={liste.filter((v) => String(v.donnees.niveau) === caseOuverte.niveau.code).reduce((t, v) => t + Number(v.donnees.heures ?? 0), 0)}
+          avecCoefficient={avecCoefficient}
+          fermer={() => setCaseOuverte(null)}
+          apres={() => {
+            setCaseOuverte(null);
+            apres?.();
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/** Règles d'une case du quota horaire (12/12/2026) : le serveur vérifie les mêmes. */
+const MAX_MATIERE = 12; // heures par semaine pour une matière
+const MAX_NIVEAU = 40; // heures par semaine pour tout un niveau
+const REPERE_NIVEAU = 30; // semaine scolaire du programme (récréation comprise)
+
+/**
+ * Saisie d'une case du tableau des quotas horaires (DG, 12/12/2026) : la durée par semaine en heures
+ * (avec minutes) ou en minutes seulement, et le coefficient au collège et au lycée. Les règles
+ * empêchent une valeur absurde ; le total du niveau après le changement est montré.
+ */
+function CaseQuota({
+  cycle,
+  niveau,
+  matiere,
+  actuelle,
+  totalNiveau,
+  avecCoefficient,
+  fermer,
+  apres,
+}: {
+  cycle: string;
+  niveau: Valeur;
+  matiere: { code: string; libelle: string };
+  actuelle: Valeur | undefined;
+  totalNiveau: number;
+  avecCoefficient: boolean;
+  fermer: () => void;
+  apres: () => void;
+}) {
+  const minutesActuelles = actuelle ? Math.round(Number(actuelle.donnees.heures ?? 0) * 60) : 0;
+  const [unite, setUnite] = useState<"HEURES" | "MINUTES">(minutesActuelles && minutesActuelles < 60 ? "MINUTES" : "HEURES");
+  const [h, setH] = useState(minutesActuelles ? String(Math.floor(minutesActuelles / 60)) : "");
+  const [mn, setMn] = useState(minutesActuelles ? String(minutesActuelles % 60) : "0");
+  const [seules, setSeules] = useState(minutesActuelles ? String(minutesActuelles) : "");
+  const [coef, setCoef] = useState(actuelle?.donnees.coefficient ? String(actuelle.donnees.coefficient) : "");
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [envoi, setEnvoi] = useState(false);
+
+  const entier = (t: string) => (/^\d+$/.test(t.trim()) ? Number(t.trim()) : NaN);
+  const minutes = unite === "HEURES" ? (h.trim() === "" ? NaN : entier(h) * 60 + (entier(mn) || 0)) : entier(seules);
+  const nouveauTotal = totalNiveau - minutesActuelles / 60 + (Number.isFinite(minutes) ? minutes / 60 : 0);
+  const probleme =
+    unite === "HEURES" && h.trim() !== "" && !Number.isFinite(entier(h))
+      ? "Les heures s’écrivent en chiffres entiers (pour une demi-heure : 0 h et 30 min)."
+      : unite === "MINUTES" && seules.trim() !== "" && !Number.isFinite(entier(seules))
+        ? "Les minutes s’écrivent en chiffres entiers."
+        : !Number.isFinite(minutes)
+          ? null
+          : minutes <= 0
+            ? "Au moins 1 minute par semaine. Pour retirer la matière de ce niveau, utilisez « Retirer »."
+            : minutes > MAX_MATIERE * 60
+              ? `Une matière ne dépasse pas ${MAX_MATIERE} h par semaine.`
+              : nouveauTotal > MAX_NIVEAU
+                ? `Le niveau passerait à ${heures(nouveauTotal)} par semaine : pas plus de ${MAX_NIVEAU} h.`
+                : avecCoefficient && coef.trim() !== "" && !(entier(coef) >= 1 && entier(coef) <= 10)
+                  ? "Le coefficient est un nombre entier de 1 à 10 (ou vide)."
+                  : null;
+  const pret = Number.isFinite(minutes) && minutes > 0 && !probleme;
+
+  const envoyer = async (heuresParSemaine: number | null) => {
+    setErreur(null);
+    setEnvoi(true);
+    try {
+      await api.put("/referentiels/quota-horaire", {
+        cycle,
+        niveau: niveau.code,
+        lignes: [{ matiere: matiere.code, heures: heuresParSemaine, coefficient: avecCoefficient && coef.trim() ? entier(coef) : null }],
+      });
+      apres();
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoi(false);
+    }
+  };
+
+  return (
+    <Modale titre={`${niveau.libelle} · ${matiere.libelle}`} ouverte fermer={fermer}>
+      <div className="space-y-4 text-[13px]">
+        <p className="text-zinc-500">
+          Heures de « {matiere.libelle} » par semaine en {niveau.libelle}.{" "}
+          {actuelle ? <>Actuellement : <strong className="text-encre">{heures(actuelle.donnees.heures)}</strong>.</> : "Rien de saisi pour l’instant."}
+        </p>
+        <Champ libelle="Compter en">
+          <Segments
+            valeur={unite}
+            changer={(u) => {
+              // La durée déjà écrite passe d'un cadran à l'autre
+              if (Number.isFinite(minutes) && minutes > 0) {
+                setH(String(Math.floor(minutes / 60)));
+                setMn(String(minutes % 60));
+                setSeules(String(minutes));
+              }
+              setUnite(u);
+            }}
+            options={[
+              { valeur: "HEURES" as const, libelle: "Heures et minutes" },
+              { valeur: "MINUTES" as const, libelle: "Minutes seulement" },
+            ]}
+          />
+        </Champ>
+        {unite === "HEURES" ? (
+          <div className="flex items-end gap-3">
+            <Champ libelle="Heures">
+              <Saisie autoFocus inputMode="numeric" value={h} onChange={(e) => setH(e.target.value)} placeholder="0" className="w-24 text-center tabular-nums" />
+            </Champ>
+            <Champ libelle="Minutes">
+              <Liste value={mn} onChange={(e) => setMn(e.target.value)} options={Array.from({ length: 12 }, (_, i) => ({ valeur: String(i * 5), libelle: String(i * 5).padStart(2, "0") })).concat(Number(mn) % 5 ? [{ valeur: mn, libelle: mn.padStart(2, "0") }] : [])} />
+            </Champ>
+          </div>
+        ) : (
+          <Champ libelle="Minutes par semaine">
+            <Saisie autoFocus inputMode="numeric" value={seules} onChange={(e) => setSeules(e.target.value)} placeholder="ex. 40" className="w-32 text-center tabular-nums" />
+          </Champ>
+        )}
+        {avecCoefficient && (
+          <Champ libelle="Coefficient">
+            <Liste value={coef} onChange={(e) => setCoef(e.target.value)} vide="—" options={Array.from({ length: 10 }, (_, i) => ({ valeur: String(i + 1), libelle: String(i + 1) }))} />
+          </Champ>
+        )}
+        {Number.isFinite(minutes) && minutes > 0 && (
+          <p className={cx("rounded-lg px-3 py-2 text-[12px]", nouveauTotal > REPERE_NIVEAU ? "bg-or-100 text-or-700" : "bg-zinc-50 text-zinc-600")}>
+            {matiere.libelle} : <strong>{heures(minutes / 60)}</strong> par semaine. Total de {niveau.libelle} : {heures(totalNiveau)} → <strong>{heures(nouveauTotal)}</strong>
+            {nouveauTotal > REPERE_NIVEAU ? ` : plus que les ${REPERE_NIVEAU} h de la semaine du programme, vérifiez.` : "."}
+          </p>
+        )}
+        {probleme && <Alerte>{probleme}</Alerte>}
+        {erreur && <Alerte>{erreur}</Alerte>}
+        <div className="flex flex-wrap justify-end gap-2 pt-1">
+          {actuelle && (
+            <Bouton className="mr-auto" variante="danger" disabled={envoi} onClick={() => envoyer(null)}>
+              Retirer de ce niveau
+            </Bouton>
+          )}
+          <Bouton onClick={fermer}>Annuler</Bouton>
+          <Bouton variante="principal" disabled={!pret || envoi} onClick={() => envoyer(Math.round((minutes / 60) * 10000) / 10000)}>
+            {envoi ? "Enregistrement…" : "Enregistrer"}
+          </Bouton>
+        </div>
+      </div>
+    </Modale>
   );
 }
 
