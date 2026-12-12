@@ -67,6 +67,22 @@ export default function Utilisateurs() {
   const [message, setMessage] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
   const [codeNouveau, setCodeNouveau] = useState<{ nom: string; code: string } | null>(null);
   const [aDeconnecter, setADeconnecter] = useState<Utilisateur | null>(null);
+  // Suppression définitive d'un compte déjà désactivé (12/12/2026)
+  const [aSupprimer, setASupprimer] = useState<Utilisateur | null>(null);
+  const [suppression, setSuppression] = useState(false);
+  async function supprimer(u: Utilisateur) {
+    setSuppression(true);
+    try {
+      await api.delete(`/utilisateurs/${u.id}`);
+      setMessage({ ton: "vert", texte: `Le compte de ${u.nom} est supprimé. Le journal garde ce qu’il a fait.` });
+      users.recharger();
+    } catch (e) {
+      setMessage({ ton: "rouge", texte: (e as Error).message });
+    } finally {
+      setSuppression(false);
+      setASupprimer(null);
+    }
+  }
   const [q, setQ] = useState("");
   const [filtre, setFiltre] = useState<Filtre>("actifs");
   const [menu, setMenu] = useState<string | null>(null);
@@ -278,6 +294,7 @@ export default function Utilisateurs() {
                     (u.actif ? confirm(`Désactiver le compte de ${u.nom} ? Il ne pourra plus se connecter et ses sessions ouvertes se ferment.`) : true) &&
                     void action(`/utilisateurs/${u.id}/actif`, u.actif ? `Compte de ${u.nom} désactivé.` : `Compte de ${u.nom} réactivé.`, { actif: !u.actif }),
                 });
+              if (!moi && !u.actif) actions.push({ libelle: "Supprimer définitivement", ton: "rouge", faire: () => setASupprimer(u) });
             }
             return (
               <article
@@ -385,6 +402,11 @@ export default function Utilisateurs() {
                         Droits
                       </Link>
                     )}
+                    {!u.actif && !moi && (
+                      <Bouton variante="discret" className="text-rouge-600 hover:bg-rouge-100" onClick={() => setASupprimer(u)}>
+                        Supprimer
+                      </Bouton>
+                    )}
                     {u.aCode && <KeyRound className="ml-auto size-3.5 text-marque-600" aria-label="A son code personnel" />}
                   </div>
                 )}
@@ -422,6 +444,25 @@ export default function Utilisateurs() {
                 }}
               >
                 Fermer les sessions
+              </Bouton>
+            </div>
+          </div>
+        )}
+      </Modale>
+      <Modale titre="Supprimer ce compte ?" ouverte={!!aSupprimer} fermer={() => !suppression && setASupprimer(null)}>
+        {aSupprimer && (
+          <div className="space-y-4 text-[13px] leading-relaxed text-zinc-600">
+            <p>
+              Le compte de <strong className="text-encre">{aSupprimer.nom}</strong> ({aSupprimer.email}) sera supprimé <strong>définitivement</strong> : il ne pourra plus être réactivé. Pour
+              redonner un accès à cette personne, il faudra lui créer un nouveau compte.
+            </p>
+            <p className="text-[12px] text-zinc-500">Le journal garde tout ce que ce compte a fait, sous son nom. Ses droits personnels et ses délégations sont retirés.</p>
+            <div className="flex justify-end gap-2">
+              <Bouton disabled={suppression} onClick={() => setASupprimer(null)}>
+                Annuler
+              </Bouton>
+              <Bouton variante="danger" disabled={suppression} onClick={() => void supprimer(aSupprimer)}>
+                {suppression ? "Suppression…" : "Supprimer définitivement"}
               </Bouton>
             </div>
           </div>
