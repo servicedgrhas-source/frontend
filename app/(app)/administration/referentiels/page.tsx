@@ -487,12 +487,17 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
 
 /** Rang d'un niveau : son année d'études (6e avant 5e…), puis sa série, puis son nom. */
 const rangNiveau = (a: Valeur, b: Valeur) =>
-  (Number(a.donnees.annee) || 99) - (Number(b.donnees.annee) || 99) ||
+  (anneeDe(a) ?? 99) - (anneeDe(b) ?? 99) ||
   String(a.donnees.serie ?? "").localeCompare(String(b.donnees.serie ?? "")) ||
   a.ordre - b.ordre ||
   a.libelle.localeCompare(b.libelle, "fr");
-/** « 1re année », « 2e année »… */
-const annee = (n: number) => (n === 1 ? "1re année" : `${n}e année`);
+/** Année d'études d'un niveau ; 0 est une vraie valeur (CPP, classe pré-primaire : DG, 12/12/2026). */
+const anneeDe = (v: Partial<Valeur>): number | null => {
+  const a = v.donnees?.annee;
+  return a == null || a === "" || !Number.isFinite(Number(a)) ? null : Number(a);
+};
+/** « Niveau 0 », « 1re année », « 2e année »… */
+const annee = (n: number) => (n === 0 ? "Niveau 0 (avant la 1re année)" : n === 1 ? "1re année" : `${n}e année`);
 /** Heures par semaine en heures et minutes (12/12/2026, le primaire compte en minutes) : « 1 h 20 », « 40 min », « 5 h ». */
 const heures = (x: unknown) => {
   const t = Math.round(Number(x ?? 0) * 60);
@@ -618,29 +623,32 @@ function Programmes({
       {!ordonnes.length ? (
         <Vide>Rien de saisi pour ce cycle.{choisir ? " Le bouton « Ajouter » ouvre la saisie d’un niveau." : ""}</Vide>
       ) : (
-        // Tout le cycle : niveaux en lignes, matières en colonnes
+        // Tout le cycle : niveaux en lignes, matières en colonnes. La colonne des niveaux reste
+        // en place quand on fait défiler les matières ; matières en gras, séparées par un trait ;
+        // la ligne sous la souris se colore (DG, 12/12/2026)
         <Tableau>
           <thead>
             <tr>
-              <th>Niveau</th>
+              <th className="sticky left-0 z-10 border-r border-r-zinc-200! bg-white">Niveau</th>
               {matieres.map((m) => (
-                <th key={m} className="text-center">
+                <th key={m} className="border-l border-l-zinc-200! text-center text-[12px]! font-bold! tracking-normal! text-zinc-800! normal-case!">
                   {m}
                 </th>
               ))}
-              <th className="text-center">Total / semaine</th>
+              <th className="border-l border-l-zinc-200! text-center">Total / semaine</th>
             </tr>
           </thead>
           <tbody>
             {ordonnes.map((n) => {
               const total = liste.filter((v) => String(v.donnees.niveau) === n.code).reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0);
               return (
-                <tr key={n.code}>
-                  <td className="whitespace-nowrap">
+                <tr key={n.code} className="group hover:bg-marque-50!">
+                  <td className="sticky left-0 z-10 border-r border-r-zinc-200! bg-white whitespace-nowrap transition-colors duration-200 group-hover:bg-marque-50">
                     <span className="inline-flex items-center gap-1">
                       <button type="button" onClick={() => setNiveau(n.code)} title="Ouvrir le détail de ce niveau dans une fenêtre" className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline">
                         {n.libelle}
                       </button>
+                      {anneeDe(n) !== null && <span className="text-[11px] text-zinc-400">niveau {anneeDe(n)}</span>}
                       {crayon(n)}
                       {modifierNiveau && n.id && (
                         <BoutonIcone libelle={`Renommer ou supprimer le niveau « ${n.libelle} »`} onClick={() => modifierNiveau(n)}>
@@ -652,7 +660,7 @@ function Programmes({
                   {matieres.map((m) => {
                     const c = cellule(n.code, m);
                     return (
-                      <td key={m} className="text-center text-[12px] whitespace-nowrap tabular-nums">
+                      <td key={m} className="border-l border-l-zinc-200! text-center text-[12px] whitespace-nowrap tabular-nums">
                         {(() => {
                           const contenu = c ? (
                             <>
@@ -677,7 +685,7 @@ function Programmes({
                       </td>
                     );
                   })}
-                  <td className="text-center font-medium tabular-nums">{heures(total)}</td>
+                  <td className="border-l border-l-zinc-200! text-center font-medium tabular-nums">{heures(total)}</td>
                 </tr>
               );
             })}
@@ -855,8 +863,10 @@ function CaseQuota({
 const NOMS_ANNEES: Record<string, string[]> = {
   COLLEGE: ["Sixième", "Cinquième", "Quatrième", "Troisième"],
   LYCEE: ["Seconde", "Première", "Terminale"],
-  PRIMAIRE: ["CPP", "CPU", "CE1", "CE2", "CM1", "CM2"],
+  PRIMAIRE: ["CPU", "CE1", "CE2", "CM1", "CM2"],
 };
+/** Classe d'avant la 1re année, au niveau 0 (DG, 12/12/2026) : le CPP accueille avant le primaire les enfants sans maternelle. */
+const NOM_NIVEAU_ZERO: Record<string, string> = { PRIMAIRE: "CPP (classe pré-primaire)" };
 /** Nombre d'années d'études d'un cycle (sa numérotation, sinon ses noms usuels, sinon 6). */
 const anneesDuCycle = (c: Valeur | undefined) => {
   const min = Number(c?.donnees.niveauMin);
@@ -875,7 +885,8 @@ function ListeNiveaux({ niveaux, cycles, modifier }: { niveaux: Valeur[]; cycles
     <div className="space-y-6">
       <p className="rounded-xl bg-zinc-50 px-3 py-2 text-[12px] text-zinc-600 ring-1 ring-zinc-200">
         Un niveau est une <strong>année d’études</strong> de son cycle : au collège, la 6e est la 1re année, la 5e la 2e, la 4e la 3e et la 3e la 4e ; au lycée, la seconde est la 1re année, la première la
-        2e, la terminale la 3e, et chaque année se décline par <strong>série</strong> (Seconde C, Terminale A4…). Un seul niveau par année d’études (et par série) : « 5e » et « Cinquième » ne font qu’un.
+        2e, la terminale la 3e, et chaque année se décline par <strong>série</strong> (Seconde C, Terminale A4…). Au primaire, le CPU est la 1re année ; le CPP, classe
+        pré-primaire pour les enfants qui n’ont pas fait la maternelle, est au <strong>niveau 0</strong>. Un seul niveau par année d’études (et par série) : « 5e » et « Cinquième » ne font qu’un.
         {modifier && " Cliquez sur un niveau pour le renommer, le désactiver ou le supprimer."}
       </p>
       {cycles.map((c) => {
@@ -883,9 +894,9 @@ function ListeNiveaux({ niveaux, cycles, modifier }: { niveaux: Valeur[]; cycles
         if (!liste.length && !modifier) return null;
         const actifs = liste.filter((n) => n.actif);
         const cle = (n: Valeur) => `${n.donnees.annee}|${n.donnees.serie ?? ""}`;
-        const doublons = actifs.filter((n) => n.donnees.annee && actifs.some((x) => x.id !== n.id && cle(x) === cle(n)));
-        const sansAnnee = actifs.filter((n) => !n.donnees.annee);
-        const sansSerie = c.donnees.avecSeries === true ? actifs.filter((n) => n.donnees.annee && !n.donnees.serie) : [];
+        const doublons = actifs.filter((n) => anneeDe(n) !== null && actifs.some((x) => x.id !== n.id && cle(x) === cle(n)));
+        const sansAnnee = actifs.filter((n) => anneeDe(n) === null);
+        const sansSerie = c.donnees.avecSeries === true ? actifs.filter((n) => anneeDe(n) !== null && !n.donnees.serie) : [];
         return (
           <div key={c.code}>
             <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -939,7 +950,7 @@ function ListeNiveaux({ niveaux, cycles, modifier }: { niveaux: Valeur[]; cycles
                       onClick={modifier ? () => modifier(n) : undefined}
                       className={cx(!n.actif && "text-zinc-400", modifier && "cursor-pointer hover:bg-marque-50/60", doublons.includes(n) && "bg-or-50/60")}
                     >
-                      <td className="text-[12px] text-zinc-600">{n.donnees.annee ? annee(Number(n.donnees.annee)) : <span className="text-or-700">à préciser</span>}</td>
+                      <td className="text-[12px] text-zinc-600">{anneeDe(n) !== null ? annee(anneeDe(n)!) : <span className="text-or-700">à préciser</span>}</td>
                       <td className="font-medium">
                         {n.libelle} <span className="text-[11px] font-normal text-zinc-400">{n.code}</span> {!n.actif && <Badge ton="gris">désactivé</Badge>}
                       </td>
@@ -979,7 +990,7 @@ function EditionNiveau({
   apres: (message?: string) => void;
 }) {
   const [cycle, setCycle] = useState(v.parent ?? "");
-  const [an, setAn] = useState(v.donnees?.annee ? String(v.donnees.annee) : "");
+  const [an, setAn] = useState(anneeDe(v) !== null ? String(anneeDe(v)) : "");
   const [serie, setSerie] = useState(String(v.donnees?.serie ?? ""));
   const [libelle, setLibelle] = useState(v.libelle ?? "");
   // Le nom suit l'année et la série tant qu'on ne l'a pas écrit soi-même
@@ -994,16 +1005,16 @@ function EditionNiveau({
   const c = cycles.find((x) => x.code === cycle);
   const avecSeries = c?.donnees.avecSeries === true;
   const noms = NOMS_ANNEES[cycle] ?? [];
-  const nbAnnees = Math.max(anneesDuCycle(c), ...niveaux.filter((n) => n.parent === cycle).map((n) => Number(n.donnees.annee) || 0));
+  const nbAnnees = Math.max(anneesDuCycle(c), ...niveaux.filter((n) => n.parent === cycle).map((n) => anneeDe(n) ?? 0));
   const propose = (a: string, s: string, cy = cycle) => {
-    const nom = (NOMS_ANNEES[cy] ?? [])[Number(a) - 1];
+    const nom = a === "0" ? NOM_NIVEAU_ZERO[cy] : (NOMS_ANNEES[cy] ?? [])[Number(a) - 1];
     return nom ? `${nom}${s ? ` ${s}` : ""}` : "";
   };
   const changer = (a: string, s: string, cy = cycle) => {
     if (!libelleEcrit) setLibelle(propose(a, s, cy));
   };
   // Ce qui occupe déjà cette année (et cette série) : dit avant d'enregistrer
-  const occupe = an ? niveaux.find((n) => n.id !== v.id && n.actif && n.parent === cycle && Number(n.donnees.annee) === Number(an) && String(n.donnees.serie ?? "") === (avecSeries ? serie : "")) : undefined;
+  const occupe = an ? niveaux.find((n) => n.id !== v.id && n.actif && n.parent === cycle && anneeDe(n) === Number(an) && String(n.donnees.serie ?? "") === (avecSeries ? serie : "")) : undefined;
   const autres = niveaux.filter((n) => n.id !== v.id && n.parent === v.parent && n.actif).sort(rangNiveau);
 
   async function enregistrer() {
@@ -1015,7 +1026,7 @@ function EditionNiveau({
         code: v.code || undefined,
         libelle,
         parent: cycle || null,
-        donnees: { ...(v.donnees ?? {}), annee: Number(an) || null, serie: avecSeries ? serie || null : null, description: description.trim() },
+        donnees: { ...(v.donnees ?? {}), annee: an === "" ? null : Number(an), serie: avecSeries ? serie || null : null, description: description.trim() },
         actif,
         ordre: v.ordre ?? 0,
       };
@@ -1075,7 +1086,7 @@ function EditionNiveau({
                   value={remplacant}
                   onChange={(e) => setRemplacant(e.target.value)}
                   vide={usage.donnees.classes ? "— Choisir le niveau —" : "Aucun : supprimer seulement"}
-                  options={autres.map((n) => ({ valeur: n.id, libelle: `${n.libelle} (${n.code})${n.donnees.annee ? ` · ${annee(Number(n.donnees.annee))}` : ""}` }))}
+                  options={autres.map((n) => ({ valeur: n.id, libelle: `${n.libelle} (${n.code})${anneeDe(n) !== null ? ` · ${annee(anneeDe(n)!)}` : ""}` }))}
                 />
               </Champ>
               <p className="text-[12px] text-zinc-500">La suppression est notée au journal, avec ce qui a été reporté.</p>
@@ -1114,7 +1125,11 @@ function EditionNiveau({
                   changer(e.target.value, serie);
                 }}
                 vide="— Choisir l’année —"
-                options={Array.from({ length: nbAnnees }, (_, i) => ({ valeur: String(i + 1), libelle: `${annee(i + 1)}${noms[i] ? ` (${noms[i]})` : ""}` }))}
+                options={[
+                  // Niveau 0 : classe d'avant la 1re année (au primaire, le CPP)
+                  { valeur: "0", libelle: NOM_NIVEAU_ZERO[cycle] ? `Niveau 0 : ${NOM_NIVEAU_ZERO[cycle]}` : annee(0) },
+                  ...Array.from({ length: nbAnnees }, (_, i) => ({ valeur: String(i + 1), libelle: `${annee(i + 1)}${noms[i] ? ` (${noms[i]})` : ""}` })),
+                ]}
               />
             </Champ>
             {avecSeries && (

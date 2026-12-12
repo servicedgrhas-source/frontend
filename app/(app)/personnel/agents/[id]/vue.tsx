@@ -187,12 +187,32 @@ function Formulaire({
   // l'organigramme, au-dessus de la structure choisie ; elles ne s'écrivent plus à la main (DG, 11/12/2026)
   const chaine: StructureCourte[] = [];
   for (let s: StructureCourte | null | undefined = structureChoisie, n = 0; s && n < 12; s = s.parentId ? structures.find((x) => x.id === s!.parentId) : undefined, n++) chaine.push(s);
-  const directions: Record<string, string> | null = structureChoisie
-    ? {
-        DIRECTION_GENERALE: chaine.find((s) => ["DIRECTION_GENERALE", "INSPECTION_GENERALE", "DGRHAS", "ORGANISME_TUTELLE"].includes(s.type))?.nom ?? "",
-        DIRECTION_CENTRALE: chaine.find((s) => ["DIRECTION_CENTRALE", "DIRECTION_DGRHAS"].includes(s.type))?.nom ?? "",
-      }
-    : null;
+  const nomDans = (...types: string[]) => chaine.find((s) => types.includes(s.type))?.nom ?? "";
+  // Ce que la structure choisie impose (DG, 12/12/2026) : l'inspection de l'école (plus de saisie,
+  // plus de contradiction) ; dans l'administration centrale, directions, service et bureau
+  const inspectionDeStructure = nomDans("INSPECTION");
+  const directions: Record<string, string> | null = !structureChoisie
+    ? null
+    : horsCentrale
+      ? inspectionDeStructure
+        ? { INSPECTION: inspectionDeStructure }
+        : {}
+      : {
+          DIRECTION_GENERALE: nomDans("DIRECTION_GENERALE", "INSPECTION_GENERALE", "DGRHAS", "ORGANISME_TUTELLE"),
+          DIRECTION_CENTRALE: nomDans("DIRECTION_CENTRALE", "DIRECTION_DGRHAS"),
+          SERVICE: nomDans("SERVICE", "SERVICE_DGRHAS"),
+          BUREAU: nomDans("BUREAU", "BUREAU_DGRHAS"),
+        };
+  /** Rubriques sans objet pour la structure choisie : directions, service et bureau hors de la centrale ; inspection dans la centrale. */
+  const sansObjet = (code: string) =>
+    !!structureChoisie && (horsCentrale ? ["DIRECTION_GENERALE", "DIRECTION_CENTRALE", "SERVICE", "BUREAU"].includes(code) : code === "INSPECTION");
+  const AUCUN: Record<string, string> = {
+    DIRECTION_GENERALE: "d’aucune direction générale",
+    DIRECTION_CENTRALE: "d’aucune direction centrale",
+    SERVICE: "d’aucun service",
+    BUREAU: "d’aucun bureau",
+    INSPECTION: "d’aucune inspection",
+  };
   const allerAuRattachement = () => document.getElementById("carte-rattachement")?.scrollIntoView({ behavior: "smooth", block: "center" });
   /** Ce qui explique, sous une rubrique figée, d'où vient sa valeur et où la changer. */
   const noteRattachement = (quoi: string) => (
@@ -234,7 +254,8 @@ function Formulaire({
     try {
       const donnees = Object.fromEntries(champs.map((ch) => [ch.code, nettoyer(ch, d[ch.code]) ?? null]));
       // Directions de l'administration centrale : celles de l'organigramme, au-dessus de la structure
-      if (directions && !horsCentrale) for (const k of ["DIRECTION_GENERALE", "DIRECTION_CENTRALE"]) if (k in donnees) donnees[k] = directions[k] || null;
+      if (directions) for (const k of Object.keys(directions)) if (k in donnees) donnees[k] = directions[k] || null;
+      for (const k of Object.keys(donnees)) if (sansObjet(k)) donnees[k] = null;
       const corps = { statut, structureId: structureId ? Number(structureId) : null, donnees, forcer, ...(a ? { recensement: viaRecensement } : { contentieux: horsBase }) };
       if (a) {
         await api.put(`/recensement/agents/${a.id}`, corps);
@@ -426,7 +447,7 @@ function Formulaire({
       </div>
 
       {c.sections.map((sec) => {
-        const liste = champs.filter((ch) => ch.section === sec.code && !(horsCentrale && ["DIRECTION_GENERALE", "DIRECTION_CENTRALE"].includes(ch.code)));
+        const liste = champs.filter((ch) => ch.section === sec.code && !sansObjet(ch.code));
         if (!liste.length) return null;
         return (
           <Carte key={sec.code} titre={sec.libelle}>
@@ -447,7 +468,9 @@ function Formulaire({
                                 ? "C’est la structure de rattachement elle-même"
                                 : directions[ch.code]
                                 ? `Lue dans l’organigramme, au-dessus de « ${structureChoisie!.nom} »`
-                                : `« ${structureChoisie!.nom} » ne dépend d’aucune ${ch.code === "DIRECTION_GENERALE" ? "direction générale" : "direction centrale"}`,
+                                : ch.code === "BUREAU" && ["SERVICE", "SERVICE_DGRHAS"].includes(structureChoisie!.type)
+                                  ? "Rattaché au service lui-même : pas de bureau (un chef de service n’en a pas)"
+                                  : `« ${structureChoisie!.nom} » ne dépend ${AUCUN[ch.code] ?? "de rien"}`,
                             )
                           : undefined
                     }
