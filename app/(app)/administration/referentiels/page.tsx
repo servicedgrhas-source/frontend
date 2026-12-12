@@ -457,6 +457,7 @@ function Programmes({
   // Cycle montré au départ : le premier qui a des heures saisies
   const defaut = cycles.find((c) => valeurs.some((v) => v.parent === c.code))?.code ?? cycles[0]?.code ?? "";
   const [choixCycle, setChoixCycle] = useState("");
+  // Niveau ouvert en fenêtre (la page garde le tableau du cycle)
   const [niveau, setNiveau] = useState("");
   const cycle = choixCycle || defaut;
   const liste = valeurs.filter((v) => (v.parent ?? "") === cycle);
@@ -482,14 +483,13 @@ function Programmes({
             value={cycle}
             onChange={(e) => {
               setChoixCycle(e.target.value);
-              setNiveau("");
             }}
             options={cycles.map((c) => ({ valeur: c.code, libelle: c.libelle }))}
           />
         </Champ>
         <Champ libelle="Niveau">
           <Liste
-            value={niveau}
+            value=""
             onChange={(e) => setNiveau(e.target.value)}
             vide="Tous les niveaux du cycle"
             options={duCycle.map((n) => ({ valeur: n.code, libelle: `${n.libelle}${codes.includes(n.code) ? "" : " · rien de saisi"}` }))}
@@ -497,42 +497,55 @@ function Programmes({
         </Champ>
       </div>
 
-      {niveau ? (
-        // Un niveau : son détail seulement
-        <div>
-          <div className="mb-2 flex items-center gap-2 text-[13px] font-semibold">
-            {choisiNiveau?.libelle ?? niveau}
-            {choisiNiveau && crayon(choisiNiveau)}
-          </div>
-          {!lignesNiveau.length ? (
-            <Vide>Rien de saisi pour ce niveau.{choisir ? " Le crayon ouvre la saisie de ses heures." : ""}</Vide>
-          ) : (
-            <Tableau>
-              <thead>
-                <tr>
-                  <th>Matière</th>
-                  <th className="w-40 text-center">Heures par semaine</th>
-                  <th className="w-28 text-center">Coefficient</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lignesNiveau.map((v) => (
-                  <tr key={v.id}>
-                    <td>{v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)}</td>
-                    <td className="text-center tabular-nums">{heures(v.donnees.heures)}</td>
-                    <td className="text-center tabular-nums">{v.donnees.coefficient ? String(v.donnees.coefficient) : "—"}</td>
+      {niveau && (
+        <Modale titre={`Quota horaire : ${choisiNiveau?.libelle ?? niveau}`} ouverte fermer={() => setNiveau("")}>
+          <div className="space-y-3 text-[13px]">
+            <p className="text-zinc-500">{cycles.find((c) => c.code === cycle)?.libelle ?? cycle} : heures par semaine et coefficient de chaque matière.</p>
+            {!lignesNiveau.length ? (
+              <Vide>Rien de saisi pour ce niveau.{choisir ? " « Saisir les heures » ouvre la saisie." : ""}</Vide>
+            ) : (
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Matière</th>
+                    <th className="w-40 text-center">Heures par semaine</th>
+                    <th className="w-28 text-center">Coefficient</th>
                   </tr>
-                ))}
-                <tr>
-                  <td className="font-semibold">Total par semaine</td>
-                  <td className="text-center font-semibold tabular-nums">{heures(lignesNiveau.reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0))}</td>
-                  <td />
-                </tr>
-              </tbody>
-            </Tableau>
-          )}
-        </div>
-      ) : !ordonnes.length ? (
+                </thead>
+                <tbody>
+                  {lignesNiveau.map((v) => (
+                    <tr key={v.id}>
+                      <td>{v.libelle.split(" · ")[1] ?? String(v.donnees.matiere)}</td>
+                      <td className="text-center tabular-nums">{heures(v.donnees.heures)}</td>
+                      <td className="text-center tabular-nums">{v.donnees.coefficient ? String(v.donnees.coefficient) : "—"}</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td className="font-semibold">Total par semaine</td>
+                    <td className="text-center font-semibold tabular-nums">{heures(lignesNiveau.reduce((s, v) => s + Number(v.donnees.heures ?? 0), 0))}</td>
+                    <td />
+                  </tr>
+                </tbody>
+              </Tableau>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <Bouton onClick={() => setNiveau("")}>Fermer</Bouton>
+              {choisir && choisiNiveau && (
+                <Bouton
+                  variante="principal"
+                  onClick={() => {
+                    setNiveau("");
+                    choisir(cycle, choisiNiveau.code);
+                  }}
+                >
+                  <PencilLine className="h-4 w-4" /> Saisir les heures
+                </Bouton>
+              )}
+            </div>
+          </div>
+        </Modale>
+      )}
+      {!ordonnes.length ? (
         <Vide>Rien de saisi pour ce cycle.{choisir ? " Le bouton « Ajouter » ouvre la saisie d’un niveau." : ""}</Vide>
       ) : (
         // Tout le cycle : niveaux en lignes, matières en colonnes
@@ -555,7 +568,7 @@ function Programmes({
                 <tr key={n.code}>
                   <td className="whitespace-nowrap">
                     <span className="inline-flex items-center gap-1">
-                      <button type="button" onClick={() => setNiveau(n.code)} title="Voir le détail de ce niveau" className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline">
+                      <button type="button" onClick={() => setNiveau(n.code)} title="Ouvrir le détail de ce niveau dans une fenêtre" className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline">
                         {n.libelle}
                       </button>
                       {crayon(n)}
@@ -588,7 +601,7 @@ function Programmes({
         </Tableau>
       )}
       <p className="text-[11px] text-zinc-400">
-        Heures par semaine et coefficient (« c ») de chaque matière. Cliquez sur un niveau pour ne voir que lui
+        Heures par semaine et coefficient (« c ») de chaque matière. Cliquez sur un niveau pour ouvrir son détail dans une fenêtre
         {choisir ? " ; le crayon ouvre la saisie de ses heures, la roue renomme ou supprime le niveau" : ""}.
       </p>
     </div>

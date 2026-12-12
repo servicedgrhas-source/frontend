@@ -1,7 +1,7 @@
 "use client";
 
-import { Lock, Plus, X } from "lucide-react";
-import { useState } from "react";
+import { ChevronRight, Landmark, Lock, Plus, School, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { useSession } from "@/components/session";
 import { type ListeReference, SaisieReferentiel } from "@/components/saisie-referentiel";
 import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
@@ -772,10 +772,9 @@ const PAR_PAGE = 150;
 const alpha = (a: StructureCourte, b: StructureCourte) => a.nom.localeCompare(b.nom, "fr", { sensitivity: "base" });
 
 /**
- * Choix d'une structure de l'organigramme, dans une fenêtre (DG, 11/12/2026) : à gauche, où
- * chercher (un département ou l'administration centrale) ; à droite, ses structures rangées comme
- * l'organigramme (la direction départementale, ses services, les inspections, puis les écoles de
- * chaque inspection, par ordre alphabétique ; l'administration centrale en arbre). En tapant
+ * Choix d'une structure de l'organigramme, dans une fenêtre (DG, 11-12/12/2026) : d'abord structure
+ * scolaire (un département : direction départementale, services, inspections qui déroulent leurs
+ * écoles) ou administrative (l'arbre de l'administration centrale, à dérouler). En tapant
  * quelques lettres, on cherche partout : nom, sigle, localité, inspection d'une école ; les noms qui
  * commencent par ce qui est tapé viennent d'abord. Flèches et Entrée choisissent au clavier.
  */
@@ -860,21 +859,65 @@ function FenetreStructures({
   fermer: () => void;
 }) {
   const { refs } = useSession();
-  // Où chercher : un département (son id), « CENTRALE », ou partout ("")
-  const [lieu, setLieu] = useState<string>(choisie ? (choisie.departementId != null ? String(choisie.departementId) : "CENTRALE") : "");
+  const parId = new Map(structures.map((s) => [s.id, s]));
+  // Premier choix (DG, 11/12/2026) : structure scolaire (un département) ou administrative (le centre)
+  // La fenêtre s'ouvre toujours sur les deux cartes : structures administratives ou scolaires
+  const [domaine, setDomaine] = useState<"" | "SCOLAIRE" | "ADMIN">("");
+  const [dep, setDep] = useState<string>("");
+  const domaineActuel = choisie ? (choisie.departementId != null ? "SCOLAIRE" : "ADMIN") : "";
   const [q, setQ] = useState("");
   const [nombre, setNombre] = useState(PAR_PAGE);
   const [actif, setActif] = useState(0);
-  const parId = new Map(structures.map((s) => [s.id, s]));
+  // Branches déroulées : au départ, le chemin de la structure actuelle
+  const [ouverts, setOuverts] = useState<Set<number>>(() => {
+    const o = new Set<number>();
+    // Le sommet de l'administration centrale est déjà déroulé (Cabinet, directions générales…)
+    for (const s of structures) if (s.departementId == null && !s.parentId) o.add(s.id);
+    for (let p = choisie?.parentId ? parId.get(choisie.parentId) : undefined; p; p = p.parentId ? parId.get(p.parentId) : undefined) o.add(p.id);
+    return o;
+  });
+  // Rubriques d'un département ouvertes : la direction, les inspections, et celle de la structure actuelle
+  const [familles, setFamilles] = useState<Set<string>>(() => new Set(["DIRECTION", "INSPECTION", ...(choisie ? [familleDe(choisie)] : [])]));
+  const basculerFamille = (f: string) =>
+    setFamilles((o) => {
+      const n = new Set(o);
+      if (n.has(f)) n.delete(f);
+      else n.add(f);
+      return n;
+    });
+  // À l'ouverture, la structure actuelle est montrée au milieu de la liste
+  const liste = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    liste.current?.querySelector("[data-choisie]")?.scrollIntoView({ block: "center" });
+  }, [domaine, dep]);
+  const basculer = (id: number) =>
+    setOuverts((o) => {
+      const n = new Set(o);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
   const mots = cleRecherche(q).split(/\s+/).filter(Boolean);
-  const dansLieu = (s: StructureCourte) => !lieu || (lieu === "CENTRALE" ? s.departementId == null : String(s.departementId) === lieu);
-  const nombreDe = (l: string) => structures.filter((s) => (l === "CENTRALE" ? s.departementId == null : String(s.departementId) === l)).length;
+  const dansLieu = (s: StructureCourte) => (domaine === "ADMIN" ? s.departementId == null : domaine === "SCOLAIRE" && (!dep || String(s.departementId) === dep));
+  const nombreDuDep = (id: number) => structures.filter((s) => s.departementId === id).length;
+  const centrales = structures.filter((s) => s.departementId == null);
+  const scolaires = structures.filter((s) => s.departementId != null);
 
-  // La liste montrée : des titres de groupe et des structures, dans l'ordre de l'organigramme
-  type Ligne = { titre: string; sous?: boolean } | { s: StructureCourte; profondeur: number };
+  // Les lignes montrées : titres de groupe et structures (avec leurs sous-structures à dérouler)
+  type LigneS = { s: StructureCourte; profondeur: number; enfants: number };
+  type Ligne = { titre: string; famille?: string } | LigneS;
   const lignes: Ligne[] = [];
+  /** Une structure et, si elle est déroulée, ses sous-structures (écoles en dernier, par ordre alphabétique). */
+  const branche = (s: StructureCourte, profondeur: number, enfantsDe: Map<number, StructureCourte[]>, vus: Set<number>) => {
+    if (vus.has(s.id)) return;
+    vus.add(s.id);
+    const enfants = enfantsDe.get(s.id) ?? [];
+    lignes.push({ s, profondeur, enfants: enfants.length });
+    if (ouverts.has(s.id)) for (const e of enfants) branche(e, profondeur + 1, enfantsDe, vus);
+  };
+
   if (mots.length) {
-    // Recherche : partout ; les noms qui commencent par ce qui est tapé d'abord, ceux du lieu affiché en tête
+    // Recherche : dans tout l'organigramme ; les noms qui commencent par ce qui est tapé d'abord, ceux du lieu ouvert en tête
     const tape = mots.join(" ");
     const rang = (s: StructureCourte) => {
       const nom = cleRecherche(s.nom).trim();
@@ -892,62 +935,54 @@ function FenetreStructures({
       })
       .map((s) => ({ s, r: rang(s) }))
       .sort((a, b) => a.r - b.r || Number(!dansLieu(a.s)) - Number(!dansLieu(b.s)) || FAMILLES_STRUCTURE.findIndex((f) => f.code === familleDe(a.s)) - FAMILLES_STRUCTURE.findIndex((f) => f.code === familleDe(b.s)) || alpha(a.s, b.s));
-    for (const { s } of trouvees) lignes.push({ s, profondeur: 0 });
-  } else if (lieu === "CENTRALE") {
-    // Administration centrale : en arbre, dans l'ordre de l'organigramme (le serveur les sert ainsi)
-    const centrales = structures.filter((s) => s.departementId == null);
+    for (const { s } of trouvees) lignes.push({ s, profondeur: 0, enfants: 0 });
+  } else if (domaine === "ADMIN") {
+    // Administration centrale : l'arbre de l'organigramme (le serveur sert les structures dans son ordre)
     const ids = new Set(centrales.map((s) => s.id));
-    const enfants = new Map<number | null, StructureCourte[]>();
-    for (const s of centrales) {
-      const p = s.parentId && ids.has(s.parentId) ? s.parentId : null;
-      enfants.set(p, [...(enfants.get(p) ?? []), s]);
-    }
+    const enfantsDe = new Map<number, StructureCourte[]>();
+    for (const s of centrales) if (s.parentId && ids.has(s.parentId)) enfantsDe.set(s.parentId, [...(enfantsDe.get(s.parentId) ?? []), s]);
     const vus = new Set<number>();
-    const parcourir = (p: number | null, profondeur: number) => {
-      for (const s of enfants.get(p) ?? []) {
-        if (vus.has(s.id)) continue;
-        vus.add(s.id);
-        lignes.push({ s, profondeur });
-        parcourir(s.id, profondeur + 1);
-      }
-    };
-    parcourir(null, 0);
-  } else if (lieu) {
-    const duDep = structures.filter(dansLieu);
-    for (const f of FAMILLES_STRUCTURE.filter((x) => x.code !== "CENTRALE" && x.code !== "ECOLE")) {
-      const l = duDep.filter((s) => familleDe(s) === f.code).sort(alpha);
+    for (const s of centrales) if (!s.parentId || !ids.has(s.parentId)) branche(s, 0, enfantsDe, vus);
+  } else if (domaine === "SCOLAIRE" && dep) {
+    // Un département, rangé par familles : la direction départementale, ses services, les
+    // inspections (chacune déroule ses écoles), puis les écoles rattachées à aucune d'elles
+    const duDep = scolaires.filter((s) => String(s.departementId) === dep);
+    const ids = new Set(duDep.filter((s) => familleDe(s) !== "ECOLE").map((s) => s.id));
+    const enfantsDe = new Map<number, StructureCourte[]>();
+    for (const s of duDep) if (familleDe(s) === "ECOLE" && s.parentId && ids.has(s.parentId) && parId.get(s.parentId)?.type !== "DDEPPSA") enfantsDe.set(s.parentId, [...(enfantsDe.get(s.parentId) ?? []), s]);
+    for (const l of enfantsDe.values()) l.sort(alpha);
+    const rattachees = new Set([...enfantsDe.values()].flat().map((s) => s.id));
+    const vus = new Set<number>();
+    for (const f of FAMILLES_STRUCTURE.filter((x) => x.code !== "CENTRALE")) {
+      const l = duDep.filter((s) => familleDe(s) === f.code && !rattachees.has(s.id)).sort(alpha);
       if (!l.length) continue;
-      lignes.push({ titre: `${f.libelle} (${l.length})` });
-      for (const s of l) lignes.push({ s, profondeur: 0 });
-    }
-    // Les écoles sous leur inspection, chacune par ordre alphabétique
-    const ecoles = duDep.filter((s) => familleDe(s) === "ECOLE");
-    if (ecoles.length) {
-      lignes.push({ titre: `Écoles (${ecoles.length}), par inspection` });
-      const parInspection = new Map<string, StructureCourte[]>();
-      for (const e of ecoles) {
-        const p = e.parentId ? parId.get(e.parentId) : undefined;
-        const cle = p ? p.nom : "Sans inspection";
-        parInspection.set(cle, [...(parInspection.get(cle) ?? []), e]);
-      }
-      for (const [insp, l] of [...parInspection.entries()].sort(([a], [b]) => (a === "Sans inspection" ? 1 : b === "Sans inspection" ? -1 : a.localeCompare(b, "fr")))) {
-        lignes.push({ titre: `${insp} (${l.length})`, sous: true });
-        for (const s of l.sort(alpha)) lignes.push({ s, profondeur: 1 });
-      }
+      lignes.push({ titre: f.code === "ECOLE" ? `Écoles rattachées à aucune inspection (${l.length})` : `${f.libelle} (${l.length})`, famille: f.code });
+      if (familles.has(f.code)) for (const s of l) branche(s, 0, enfantsDe, vus);
     }
   }
-  // Les lignes montrées (par tranches) et les structures qu'on peut atteindre au clavier
+  // Recherche : par tranches ; parcours : tout ce qui est déroulé
   let vues = 0;
   const montrees: Ligne[] = [];
   for (const l of lignes) {
     if ("s" in l) {
-      if (vues >= nombre) break;
+      if (mots.length && vues >= nombre) break;
       vues++;
     }
     montrees.push(l);
   }
   const total = lignes.filter((l) => "s" in l).length;
-  const choix = montrees.filter((l): l is { s: StructureCourte; profondeur: number } => "s" in l).map((l) => l.s);
+  const choix = montrees.filter((l): l is LigneS => "s" in l).map((l) => l.s);
+  const toutDeplier = (oui: boolean) => {
+    const racines = structures.filter((s) => s.departementId == null && !s.parentId).map((s) => s.id);
+    setOuverts(new Set(oui ? structures.filter((s) => dansLieu(s) && s.parentId).map((s) => s.parentId!) : racines));
+    setFamilles(new Set(oui ? FAMILLES_STRUCTURE.map((f) => f.code) : []));
+  };
+  const changerLieu = (d: "" | "SCOLAIRE" | "ADMIN", departement = "") => {
+    setDomaine(d);
+    setDep(departement);
+    setActif(0);
+  };
+  const chemin = domaine === "ADMIN" ? "Structures administratives" : domaine === "SCOLAIRE" ? `Structures scolaires${dep ? ` › ${refs.departements.find((d) => String(d.id) === dep)?.nom ?? ""}` : ""}` : "";
 
   return (
     <Modale titre="Choisir la structure de rattachement" ouverte fermer={fermer} large>
@@ -966,100 +1001,150 @@ function FenetreStructures({
           }
         }}
       >
+        {choisie && (
+          <div className="rounded-xl bg-marque-50 px-3 py-2 text-[12px] text-zinc-600">
+            Actuellement : <span className="font-semibold text-marque-700">{choisie.nom}</span> {decrire(choisie) && <span className="text-zinc-500">· {decrire(choisie)}</span>}
+          </div>
+        )}
         <Saisie
-          autoFocus
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
             setNombre(PAR_PAGE);
             setActif(0);
           }}
-          placeholder="Tapez le nom d’une école, d’une inspection ou d’un service, un sigle, une localité…"
+          placeholder="Ou tapez directement un nom, un sigle, une localité…"
           className="w-full"
         />
-        <div className="grid gap-3 md:grid-cols-[13rem_1fr]">
-          {/* Où chercher */}
-          <nav className="flex gap-1 overflow-x-auto md:max-h-[28rem] md:flex-col md:overflow-y-auto">
-            {[{ valeur: "", libelle: "Partout", n: structures.length }, { valeur: "CENTRALE", libelle: "Administration centrale", n: nombreDe("CENTRALE") }, ...refs.departements.map((d) => ({ valeur: String(d.id), libelle: d.nom, n: nombreDe(String(d.id)) }))].map(
-              (x) => (
-                <button
-                  key={x.valeur || "partout"}
-                  type="button"
-                  onClick={() => {
-                    setLieu(x.valeur);
-                    setNombre(PAR_PAGE);
-                    setActif(0);
-                  }}
-                  className={cx(
-                    "flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-left text-[13px] whitespace-nowrap",
-                    lieu === x.valeur ? "bg-nuit text-white" : "hover:bg-zinc-100",
-                  )}
-                >
-                  <span>{x.libelle}</span>
-                  <span className={cx("text-[11px]", lieu === x.valeur ? "text-white/70" : "text-zinc-400")}>{x.n}</span>
+
+        {mots.length ? null : !domaine ? (
+          // 1. Type de structure
+          <div className="grid gap-3 sm:grid-cols-2">
+            {[
+              { d: "ADMIN" as const, titre: "Structures administratives", texte: "Le Cabinet, les directions générales, les directions centrales, leurs services et bureaux.", n: centrales.length },
+              { d: "SCOLAIRE" as const, titre: "Structures scolaires", texte: "Par département : la direction départementale, ses services, les inspections et leurs écoles.", n: scolaires.length },
+            ].map((x) => (
+              <button
+                key={x.d}
+                type="button"
+                onClick={() => changerLieu(x.d)}
+                className="flex min-h-36 flex-col rounded-2xl bg-white p-5 text-left ring-1 ring-zinc-200 transition hover:bg-marque-50 hover:ring-2 hover:ring-marque-300"
+              >
+                <span className="flex size-10 items-center justify-center rounded-xl bg-marque-50 text-marque-700">{x.d === "ADMIN" ? <Landmark className="size-5" /> : <School className="size-5" />}</span>
+                <span className="mt-3 text-[15px] font-semibold text-encre">{x.titre}</span>
+                <p className="mt-1 text-[12px] text-zinc-500">{x.texte}</p>
+                <span className="mt-auto pt-2 text-[11px] text-zinc-400">
+                  {x.n} structures{domaineActuel === x.d ? " · la structure actuelle est ici" : ""}
+                </span>
+              </button>
+            ))}
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <button type="button" className="rounded-lg px-2 py-1 font-medium text-marque-700 hover:bg-marque-50" onClick={() => changerLieu(domaine === "SCOLAIRE" && dep ? "SCOLAIRE" : "")}>
+              ← {domaine === "SCOLAIRE" && dep ? "Autre département" : "Autre type de structure"}
+            </button>
+            <span className="font-semibold text-zinc-700">{chemin}</span>
+            {(domaine === "ADMIN" || dep) && (
+              <span className="ml-auto flex gap-1">
+                <button type="button" className="rounded-lg px-2 py-1 text-zinc-600 hover:bg-zinc-100" onClick={() => toutDeplier(true)}>
+                  Tout dérouler
                 </button>
-              ),
-            )}
-          </nav>
-          <div className="min-w-0">
-            {!mots.length && !lieu ? (
-              <div className="rounded-xl bg-zinc-50 px-4 py-8 text-center text-[13px] text-zinc-500">
-                Tapez quelques lettres du nom en haut, ou choisissez à gauche un département ou l’administration centrale pour voir ses structures.
-              </div>
-            ) : (
-              <>
-                <div className="mb-1.5 px-1 text-[11px] text-zinc-500">
-                  {mots.length ? `${total} structure(s) trouvée(s) dans tout l’organigramme${lieu ? ", celles du lieu choisi à gauche en tête" : ""}` : `${total} structure(s)`} · flèches et Entrée pour choisir au clavier
-                </div>
-                <ul className="max-h-[26rem] overflow-y-auto rounded-xl bg-white ring-1 ring-zinc-200">
-                  {montrees.map((l, i) =>
-                    "titre" in l ? (
-                      <li
-                        key={`t${i}`}
-                        className={cx(
-                          "sticky top-0 z-10 px-3 py-1.5 text-[11px] font-semibold tracking-wide uppercase",
-                          l.sous ? "bg-white pl-5 text-zinc-500 normal-case tracking-normal" : "bg-zinc-100 text-zinc-600",
-                        )}
-                      >
-                        {l.titre}
-                      </li>
-                    ) : (
-                      <li key={l.s.id}>
-                        <button
-                          type="button"
-                          onMouseEnter={() => setActif(choix.indexOf(l.s))}
-                          onClick={() => choisir(String(l.s.id))}
-                          style={{ paddingLeft: `${0.75 + l.profondeur * 1.1}rem` }}
-                          className={cx(
-                            "flex w-full items-baseline gap-2 py-1.5 pr-3 text-left text-[13px]",
-                            choix[actif]?.id === l.s.id ? "bg-marque-50" : "",
-                            choisie?.id === l.s.id && "font-semibold text-marque-700",
-                          )}
-                        >
-                          <span className="font-medium">{l.s.nom}</span>
-                          {l.s.sigle && l.s.sigle !== l.s.nom && <span className="text-[11px] text-zinc-500">{l.s.sigle}</span>}
-                          <span className="ml-auto shrink-0 text-[11px] text-zinc-400">{mots.length ? decrire(l.s) : l.s.localite}</span>
-                        </button>
-                      </li>
-                    ),
-                  )}
-                  {total > vues && (
-                    <li>
-                      <button type="button" className="w-full px-3 py-2 text-center text-[12px] font-medium text-marque-700 hover:bg-marque-50" onClick={() => setNombre(nombre + PAR_PAGE)}>
-                        Voir les {Math.min(PAR_PAGE, total - vues)} suivantes ({total - vues} restantes)
-                      </button>
-                    </li>
-                  )}
-                  {!total && (
-                    <li className="px-3 py-3 text-[12px] text-zinc-500">
-                      Aucune structure trouvée{mots.length ? " : vérifiez l’orthographe, ou tapez une partie du nom seulement" : ""}. Si l’école n’est pas encore dans l’organigramme, le DG l’ajoute dans Administration › Organigramme.
-                    </li>
-                  )}
-                </ul>
-              </>
+                <button type="button" className="rounded-lg px-2 py-1 text-zinc-600 hover:bg-zinc-100" onClick={() => toutDeplier(false)}>
+                  Tout replier
+                </button>
+              </span>
             )}
           </div>
-        </div>
+        )}
+
+        {!mots.length && domaine === "SCOLAIRE" && !dep ? (
+          // 2. Le département
+          <div className="grid gap-2 sm:grid-cols-3">
+            {refs.departements.map((d) => (
+              <button
+                key={d.id}
+                type="button"
+                onClick={() => changerLieu("SCOLAIRE", String(d.id))}
+                className={cx(
+                  "flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-[13px] ring-1 hover:bg-marque-50 hover:ring-marque-300",
+                  choisie?.departementId === d.id ? "bg-marque-50 ring-marque-300" : "bg-white ring-zinc-200",
+                )}
+                title={choisie?.departementId === d.id ? "Département de la structure actuelle" : undefined}
+              >
+                <span className="font-medium">{d.nom}</span>
+                <span className="text-[11px] text-zinc-400">{nombreDuDep(d.id)}</span>
+              </button>
+            ))}
+          </div>
+        ) : (mots.length || domaine === "ADMIN" || dep) ? (
+          <>
+            <div className="px-1 text-[11px] text-zinc-500">
+              {mots.length
+                ? `${total} structure(s) trouvée(s) dans tout l’organigramme${domaine ? ", celles du lieu ouvert en tête" : ""}`
+                : `Cliquez sur un nom pour le choisir ; la flèche déroule ce qui y est rattaché (${domaine === "ADMIN" ? "directions, services, bureaux" : "les écoles d’une inspection"})`}{" "}
+              · flèches et Entrée pour choisir au clavier
+            </div>
+            <ul ref={liste} className="max-h-[26rem] overflow-y-auto rounded-xl bg-white ring-1 ring-zinc-200">
+              {montrees.map((l, i) =>
+                "titre" in l ? (
+                  <li key={`t${i}`} className="sticky top-0 z-10 bg-zinc-100">
+                    {l.famille ? (
+                      <button
+                        type="button"
+                        onClick={() => basculerFamille(l.famille!)}
+                        className="flex w-full items-center gap-1 px-1.5 py-1.5 text-left text-[11px] font-semibold tracking-wide text-zinc-600 uppercase hover:bg-zinc-200"
+                      >
+                        <ChevronRight className={cx("size-4 transition", familles.has(l.famille) && "rotate-90")} />
+                        {l.titre}
+                      </button>
+                    ) : (
+                      <div className="px-3 py-1.5 text-[11px] font-semibold tracking-wide text-zinc-600 uppercase">{l.titre}</div>
+                    )}
+                  </li>
+                ) : (
+                  <li key={l.s.id} data-choisie={choisie?.id === l.s.id ? "" : undefined} className={cx("flex items-center", choix[actif]?.id === l.s.id && "bg-marque-50")} style={{ paddingLeft: `${0.25 + l.profondeur * 1.25}rem` }}>
+                    {l.enfants ? (
+                      <button
+                        type="button"
+                        onClick={() => basculer(l.s.id)}
+                        title={ouverts.has(l.s.id) ? "Replier" : `Dérouler (${l.enfants})`}
+                        className="flex size-7 shrink-0 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-200"
+                      >
+                        <ChevronRight className={cx("size-4 transition", ouverts.has(l.s.id) && "rotate-90")} />
+                      </button>
+                    ) : (
+                      <span className="size-7 shrink-0" />
+                    )}
+                    <button
+                      type="button"
+                      onMouseEnter={() => setActif(choix.indexOf(l.s))}
+                      onClick={() => choisir(String(l.s.id))}
+                      className={cx("flex min-w-0 flex-1 items-baseline gap-2 py-1.5 pr-3 text-left text-[13px]", choisie?.id === l.s.id && "font-semibold text-marque-700")}
+                    >
+                      <span className="font-medium">{l.s.nom}</span>
+                      {l.s.sigle && l.s.sigle !== l.s.nom && <span className="text-[11px] text-zinc-500">{l.s.sigle}</span>}
+                      {!!l.enfants && !ouverts.has(l.s.id) && <span className="shrink-0 text-[11px] whitespace-nowrap text-zinc-400">{l.enfants} rattachée(s)</span>}
+                      <span className="ml-auto shrink-0 text-[11px] text-zinc-400">{mots.length ? decrire(l.s) : l.s.localite}</span>
+                    </button>
+                  </li>
+                ),
+              )}
+              {mots.length > 0 && total > vues && (
+                <li>
+                  <button type="button" className="w-full px-3 py-2 text-center text-[12px] font-medium text-marque-700 hover:bg-marque-50" onClick={() => setNombre(nombre + PAR_PAGE)}>
+                    Voir les {Math.min(PAR_PAGE, total - vues)} suivantes ({total - vues} restantes)
+                  </button>
+                </li>
+              )}
+              {!total && (
+                <li className="px-3 py-3 text-[12px] text-zinc-500">
+                  Aucune structure trouvée{mots.length ? " : vérifiez l’orthographe, ou tapez une partie du nom seulement" : ""}. Si l’école n’est pas encore dans l’organigramme, le DG l’ajoute dans Administration › Organigramme.
+                </li>
+              )}
+            </ul>
+          </>
+        ) : null}
         <div className="flex justify-end">
           <Bouton onClick={fermer}>Fermer</Bouton>
         </div>
