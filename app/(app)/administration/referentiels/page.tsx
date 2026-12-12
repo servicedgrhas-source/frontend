@@ -304,12 +304,12 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
   const q = useApi<Quota>(cycle ? `/referentiels/quota-horaire${qs({ cycle, niveau })}` : null);
   const d = q.donnees && q.donnees.cycle === cycle && (q.donnees.niveau ?? "") === niveau ? q.donnees : null;
   const modifie = Object.keys(saisie).length > 0;
-  const valeur = (m: Quota["matieres"][number], k: "heures" | "coefficient") => saisie[m.code]?.[k] ?? (m[k] === null ? "" : String(m[k]).replace(".", ","));
+  const valeur = (m: Quota["matieres"][number], k: "heures" | "coefficient") => saisie[m.code]?.[k] ?? (m[k] === null ? "" : k === "heures" ? ecrireHeures(m[k]) : String(m[k]).replace(".", ","));
   const nombre = (t: string) => {
     const x = Number(t.replace(",", ".").trim());
     return t.trim() === "" || !Number.isFinite(x) ? null : x;
   };
-  const total = (d?.matieres ?? []).reduce((t, m) => t + (nombre(valeur(m, "heures")) ?? 0), 0);
+  const total = (d?.matieres ?? []).reduce((t, m) => t + (lireHeures(valeur(m, "heures")) ?? 0), 0);
   const choisi = d?.niveaux.find((n) => n.code === niveau);
   const changer = (m: string, k: "heures" | "coefficient", v: string) => {
     setSaisie({ ...saisie, [m]: { ...saisie[m], [k]: v } });
@@ -326,7 +326,7 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
       const r = await api.put<Quota & { changements: number }>("/referentiels/quota-horaire", {
         cycle,
         niveau,
-        lignes: (d?.matieres ?? []).map((m) => ({ matiere: m.code, heures: nombre(valeur(m, "heures")), coefficient: nombre(valeur(m, "coefficient")) })),
+        lignes: (d?.matieres ?? []).map((m) => ({ matiere: m.code, heures: lireHeures(valeur(m, "heures")), coefficient: nombre(valeur(m, "coefficient")) })),
       });
       setMessage(r.changements ? `${choisi?.libelle ?? niveau} : ${r.changements} matière(s) enregistrée(s).` : "Rien n’a changé.");
       setSaisie({});
@@ -381,7 +381,7 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
         {niveau && d && !d.matieres.length && <Vide>Aucune matière dans ce cycle : ajoutez-les d’abord dans l’onglet « Matières ».</Vide>}
         {niveau && d && d.matieres.length > 0 && (
           <>
-            <p className="text-[12px] text-zinc-500">Heures par semaine et coefficient de chaque matière. Une case d’heures vide retire la matière de ce niveau.</p>
+            <p className="text-[12px] text-zinc-500">Heures par semaine et coefficient de chaque matière. Écrivez les heures comme « 5 », « 1h20 » ou « 40 min ». Une case d’heures vide retire la matière de ce niveau.</p>
             <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
             {erreur && <Alerte>{erreur}</Alerte>}
             <Tableau>
@@ -406,7 +406,7 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
                 ))}
                 <tr>
                   <td className="font-semibold">Total par semaine</td>
-                  <td className="text-center font-semibold tabular-nums">{String(Math.round(total * 100) / 100).replace(".", ",")} h</td>
+                  <td className="text-center font-semibold tabular-nums">{heures(total)}</td>
                   <td />
                 </tr>
               </tbody>
@@ -434,7 +434,31 @@ const rangNiveau = (a: Valeur, b: Valeur) =>
   a.libelle.localeCompare(b.libelle, "fr");
 /** « 1re année », « 2e année »… */
 const annee = (n: number) => (n === 1 ? "1re année" : `${n}e année`);
-const heures = (x: unknown) => `${String(Math.round(Number(x ?? 0) * 100) / 100).replace(".", ",")} h`;
+/** Heures par semaine en heures et minutes (12/12/2026, le primaire compte en minutes) : « 1 h 20 », « 40 min », « 5 h ». */
+const heures = (x: unknown) => {
+  const t = Math.round(Number(x ?? 0) * 60);
+  const h = Math.floor(t / 60);
+  const mn = t % 60;
+  return h && mn ? `${h} h ${String(mn).padStart(2, "0")}` : h ? `${h} h` : `${mn} min`;
+};
+/** Ce qui est écrit dans une case d'heures : « 1h20 », « 40 min », « 5 », « 1,5 » ; null si vide ou illisible. */
+const lireHeures = (texte: string): number | null => {
+  const t = texte.toLowerCase().replace(/\s+/g, "").replace(",", ".");
+  if (!t) return null;
+  const hm = /^(\d+(?:\.\d+)?)h(\d{1,2})?(?:min)?$/.exec(t);
+  if (hm) return Number(hm[1]) + Number(hm[2] ?? 0) / 60;
+  const mn = /^(\d+)(?:mn|min)$/.exec(t);
+  if (mn) return Number(mn[1]) / 60;
+  const x = Number(t);
+  return Number.isFinite(x) ? x : null;
+};
+/** Valeur enregistrée remise dans la case : « 1h20 », « 40 min », « 5 ». */
+const ecrireHeures = (x: number) => {
+  const t = Math.round(x * 60);
+  const h = Math.floor(t / 60);
+  const mn = t % 60;
+  return h && mn ? `${h}h${String(mn).padStart(2, "0")}` : h ? String(h) : `${mn} min`;
+};
 
 /**
  * Quotas horaires en consultation (DG, 11/12/2026) : on choisit un cycle, seul ce cycle s'affiche
@@ -582,7 +606,7 @@ function Programmes({
                   {matieres.map((m) => {
                     const c = cellule(n.code, m);
                     return (
-                      <td key={m} className="text-center text-[12px] tabular-nums">
+                      <td key={m} className="text-center text-[12px] whitespace-nowrap tabular-nums">
                         {c ? (
                           <>
                             {heures(c.donnees.heures)} {c.donnees.coefficient ? <span className="text-zinc-400">(c{String(c.donnees.coefficient)})</span> : null}
@@ -612,7 +636,7 @@ function Programmes({
 const NOMS_ANNEES: Record<string, string[]> = {
   COLLEGE: ["Sixième", "Cinquième", "Quatrième", "Troisième"],
   LYCEE: ["Seconde", "Première", "Terminale"],
-  PRIMAIRE: ["CP1", "CP2", "CE1", "CE2", "CM1", "CM2"],
+  PRIMAIRE: ["CPP", "CPU", "CE1", "CE2", "CM1", "CM2"],
 };
 /** Nombre d'années d'études d'un cycle (sa numérotation, sinon ses noms usuels, sinon 6). */
 const anneesDuCycle = (c: Valeur | undefined) => {
