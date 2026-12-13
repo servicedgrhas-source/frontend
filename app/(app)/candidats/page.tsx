@@ -85,20 +85,6 @@ interface EtatLots {
   suivants: { separe: { lot: string; nature: NatureLot }; mixte: { lot: string; nature: NatureLot } };
 }
 
-/** Membre de la commission d'un quota, avec l'usage de ses places. */
-interface MembreCommission {
-  id: string;
-  quota: number;
-  nom: string;
-  fonction: string | null;
-  places: number;
-  saisis: number;
-  valides: number;
-  envoyes: number;
-  restantes: number;
-  depasse: boolean;
-}
-
 /** Budget d'un quota (par an), vu par le DG au moment d'envoyer à la FP. */
 interface BudgetQuota {
   libelle: string;
@@ -982,16 +968,11 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
   const [tic, setTic] = useState(0);
   const champNom = useRef<HTMLInputElement>(null);
   const meppsa = v.feuille === "MEPPSA";
-  const membres = useApi<MembreCommission[]>(meppsa && v.quota ? `/commission/membres?quota=${v.quota}` : null);
-  const rechargerMembres = membres.recharger;
 
   useEffect(() => {
     const t = setInterval(() => setTic((n) => n + 1), 20000);
     return () => clearInterval(t);
   }, []);
-  useEffect(() => {
-    if (succes) rechargerMembres();
-  }, [succes, rechargerMembres]);
   const maj = (k: keyof Valeurs, val: string) => setV((s) => ({ ...s, [k]: val }));
 
   // N° d'ordre proposé automatiquement (quota choisi)
@@ -1043,9 +1024,6 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
   const memeNaissance = doublons.filter((d) => d.bloquant);
   const diplomes = [...refs.regles].sort((a, b) => a.libelle.localeCompare(b.libelle, "fr"));
   const lotChoisi = lots?.lots.find((l) => l.lot === v.lotCommission && (l.nature === "MIXTE") === (v.lotNature === "MIXTE"));
-  const membre = membres.donnees?.find((m) => m.id === v.membreCommissionId);
-  // Places déjà prises par d'autres dossiers que celui-ci
-  const placesPrises = membre ? membre.saisis - (fiche?.membreCommissionId === membre.id ? 1 : 0) : 0;
 
   async function enregistrer(e: React.FormEvent | null, forcer = false) {
     e?.preventDefault();
@@ -1240,44 +1218,10 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
         <Champ libelle="Observation">
           <Zone className="min-h-10!" rows={1} value={v.observation} onChange={(e) => maj("observation", e.target.value)} />
         </Champ>
-        {meppsa && (
-          <Champ
-            libelle="Apporté par un membre de la commission ?"
-            bulle={
-              <>
-                Chaque membre de la commission a un <strong>nombre de places</strong> pour le quota (fixé par le DG dans « Membres de la commission »). Si ce
-                dossier vient d’un membre, choisissez-le : sa place est comptée. Sinon, laissez « Non ».
-              </>
-            }
-            aide={
-              membres.donnees && !membres.donnees.length
-                ? `Aucun membre enregistré pour le quota ${v.quota}`
-                : membre
-                  ? `${placesPrises} / ${membre.places} place(s) déjà utilisée(s) — ce dossier sera le ${placesPrises + 1}e`
-                  : undefined
-            }
-            className="md:col-span-2"
-          >
-            <Liste
-              value={v.membreCommissionId}
-              disabled={!membres.donnees?.length}
-              onChange={(e) => maj("membreCommissionId", e.target.value)}
-              vide="— Non —"
-              options={(membres.donnees ?? []).map((m) => {
-                const prises = m.saisis - (fiche?.membreCommissionId === m.id ? 1 : 0);
-                return {
-                  valeur: m.id,
-                  libelle: `${m.nom}${m.fonction ? ` (${m.fonction})` : ""} — ${prises} / ${m.places} places utilisées${prises >= m.places ? " · COMPLET" : ""}`,
-                };
-              })}
-            />
-            {membre && <Jauge valeur={placesPrises} max={membre.places} />}
-          </Champ>
-        )}
         <ChampOrigine
           valeur={v.origineBrute}
           changer={(x) => maj("origineBrute", x)}
-          membre={membre?.nom ?? null}
+          membre={null}
           departement={refs.departements.find((d) => String(d.id) === v.departementId)?.nom ?? null}
         />
         {meppsa && (
@@ -1285,18 +1229,10 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
             quota={v.quota}
             cycle={regle?.cycle ?? null}
             origine={v.origineBrute}
-            viaMembre={!!v.membreCommissionId}
+            viaMembre={false}
             ficheId={fiche?.id}
             version={succes}
           />
-        )}
-        {membre && placesPrises >= membre.places && (
-          <div className="md:col-span-2 xl:col-span-4">
-            <Alerte ton="jaune">
-              Les <strong>{membre.places} place(s)</strong> de {membre.nom} sont déjà toutes utilisées. Vous pouvez enregistrer quand même : le dépassement
-              apparaîtra dans « Membres de la commission » pour le DG.
-            </Alerte>
-          </div>
         )}
       </div>
 

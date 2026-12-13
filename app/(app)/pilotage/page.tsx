@@ -35,6 +35,7 @@ interface Tableau {
   diplomes: { diplome: string; categorie: string | null; echelle: number | null; indice: number | null; effectif: number; contractuels: number; mensuel: number; annuel: number }[];
   sansIndice: number;
   contentieux: number;
+  rejetes: number;
   exclus: number;
   alertes: AlerteP[];
 }
@@ -42,6 +43,16 @@ interface Tableau {
 type OngletQuota = "incidences" | "beneficiaires" | "repartition";
 
 /** Ce que montre l'adresse : la liste des campagnes, ou une campagne (et son onglet). */
+/** Les dossiers saisis qui ne comptent pas, et pourquoi (sous « Recrutés comptés »). */
+function nonComptes(d: { contentieux: number; rejetes: number; exclus: number }) {
+  const raisons = [
+    d.contentieux ? `${d.contentieux} en contentieux d’âge` : "",
+    d.rejetes ? `${d.rejetes} dérogation(s) d’âge refusée(s)` : "",
+    d.exclus ? `${d.exclus} retiré(s)` : "",
+  ].filter(Boolean);
+  return raisons.length ? `Non comptés : ${raisons.join(", ")}` : "Tous les dossiers saisis sont comptés";
+}
+
 function lireAdresse(): { quota: string | null; onglet: OngletQuota | null } {
   const p = new URLSearchParams(window.location.search);
   const onglet = p.get("onglet");
@@ -293,7 +304,7 @@ function VueCampagne({ annee, onglet, aller }: { annee: number; onglet: OngletQu
           </span>
         }
         actions={
-          <Bouton variante="secondaire" chargement={enCours} onClick={() => basculer(c)}>
+          <Bouton variante={c.ouverte ? "danger" : "secondaire"} chargement={enCours} onClick={() => basculer(c)}>
             {c.ouverte ? "Clôturer la campagne" : "Rouvrir la campagne"}
           </Bouton>
         }
@@ -448,7 +459,7 @@ function Incidences({ quota }: { quota: string }) {
               valeur={d.reste === null ? "—" : `${f(Math.abs(d.reste))} F`}
               ton={d.reste !== null && d.reste < 0 ? "rouge" : "vert"}
             />
-            <Indicateur icone={<Users />} titre="Recrutés comptés" valeur={f(d.total.effectif)} detail={`${d.contentieux} en contentieux et ${d.exclus} retiré(s), non comptés`} ton="bleu" />
+            <Indicateur icone={<Users />} titre="Recrutés comptés" valeur={f(d.total.effectif)} detail={nonComptes(d)} ton="bleu" />
           </div>
           {d.taux !== null && (
             <div className="rounded-3xl bg-white p-5 shadow-doux">

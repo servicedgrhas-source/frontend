@@ -392,7 +392,7 @@ export default function Reception() {
             )}
             <Bouton variante="principal" disabled={!pret || envoi} onClick={enregistrer}>
               <FileCheck2 />
-              {envoi ? "Enregistrement…" : `Enregistrer ce ${NOM[type].toLowerCase()}${selection.length ? ` (${selection.length} personne${selection.length > 1 ? "s" : ""})` : ""}`}
+              {envoi ? "Enregistrement…" : `Enregistrer ${type === "ARRETE" ? "cet" : "ce"} ${NOM[type].toLowerCase()}${selection.length ? ` (${selection.length} personne${selection.length > 1 ? "s" : ""})` : ""}`}
             </Bouton>
           </div>
         </div>

@@ -63,8 +63,7 @@ export default function Origines() {
           </Bouton>
         </form>
         <p className="mt-2 text-[12px] text-zinc-400">
-          Chaque origine compte pour un <strong>bénéficiaire du quota</strong> (colonne ci-dessous) : à la saisie, le formulaire montre ses places restantes. Les membres
-          de la commission ne se mettent pas ici : ils ont leur propre liste, avec leurs places (« Membres de la commission »), et comptent pour la commission. À la
+          Chaque origine compte pour un <strong>bénéficiaire du quota</strong> (colonne ci-dessous) : à la saisie, le formulaire montre ses places restantes. À la
           saisie, « Autre » permet toujours d’écrire une origine qui n’est pas dans la liste (elle ne compte alors pour aucun bénéficiaire).
         </p>
       </Carte>
@@ -106,7 +105,6 @@ export default function Origines() {
                       >
                         <option value="">— aucun —</option>
                         {benefs.donnees
-                          .filter((b) => !b.commission)
                           .map((b) => (
                             <option key={b.id} value={b.id}>
                               {b.nom}

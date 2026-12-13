@@ -195,13 +195,6 @@ export const ESPACES: Espace[] = [
         explication: "Toutes les personnes recrutées et leur texte de la FP ; reprise de la fiche de suivi Excel (travail fait hors du système).",
       },
       {
-        href: "/commission",
-        libelle: "Membres de la commission",
-        icone: UserCheck,
-        visible: traiter,
-        explication: "Les membres de la commission de chaque quota et leurs places : dossiers apportés, validés et envoyés à la FP.",
-      },
-      {
         href: "/pilotage",
         libelle: "Pilotage du recrutement",
         icone: Gauge,
