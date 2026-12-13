@@ -242,15 +242,21 @@ export function PointageJour() {
   return (
     <>
       {!chef && (
-        <Carte titre="Structure">
-          {!structures.donnees ? <Chargement /> : <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide={null} />}
+        <Carte titre="1. Choisissez la structure à pointer">
+          {!structures.donnees ? <Chargement texte="Chargement de l’organigramme…" /> : <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide={null} />}
         </Carte>
       )}
       {chef && !profil.structureId && <Alerte>Votre compte n’est rattaché à aucune structure : demandez à l’administrateur de l’indiquer.</Alerte>}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
       {s.erreur && <Alerte>{s.erreur}</Alerte>}
-      {structure && !g && !s.erreur && <Chargement />}
+      {!chef && !structure && (
+        <Vide>
+          <span className="block font-medium text-zinc-600">Choisissez d’abord une structure ci-dessus.</span>
+          Ses agents s’afficheront alors ici, pour noter les arrivées et les départs du jour.
+        </Vide>
+      )}
+      {structure && !g && !s.erreur && <Chargement texte="Chargement des agents de la structure et de leurs heures prévues…" />}
       {g &&
         (i < 0 ? (
           <Vide>Aujourd’hui n’est pas un jour de travail (dimanche) : rien à pointer.</Vide>

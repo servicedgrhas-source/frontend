@@ -1,6 +1,6 @@
 "use client";
 
-import { Settings2, TriangleAlert } from "lucide-react";
+import { Search, Settings2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { duree, type ReglagesPresence } from "@/components/presence/pointage-jour";
@@ -8,6 +8,13 @@ import { ChoixStructure, type StructureCourte } from "@/components/recensement/c
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Champ, Chargement, Chiffre, Liste, Modale, Saisie, SaisieDate, Segments, Tableau, Vide } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
+
+/** Texte sans accents ni majuscules : « ecole » trouve « École ». */
+const plat = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
 
 interface CasDuJour {
   agentId: number;
@@ -27,6 +34,8 @@ interface LigneAgent {
   fonction: string | null;
   enseignant: boolean;
   structure: string;
+  /** Dans une école (sinon une structure administrative). */
+  scolaire?: boolean;
   sourceLibelle: string;
   attendus: number;
   pointes: number;
@@ -101,10 +110,20 @@ export function AnalysePresence() {
   const [filtre, setFiltre] = useState<Filtre>("");
   const [tri, setTri] = useState<Tri>("minutesRetard");
   const [reglage, setReglage] = useState(false);
+  const [recherche, setRecherche] = useState("");
+  const [genre, setGenre] = useState<"" | "scolaire" | "administration">("");
   const r = useApi<Analyse>(`/presence/analyse?du=${du}&au=${au}${structure ? `&structure=${structure}` : ""}${departement ? `&departement=${departement}` : ""}`);
   const d = r.donnees;
 
+  // Recherche sans accents sur le nom, la structure et la fonction ; puis école ou administration
+  const mots = plat(recherche).split(/\s+/).filter(Boolean);
   const lignes = (d?.agents ?? [])
+    .filter((l) => !genre || !!l.scolaire === (genre === "scolaire"))
+    .filter((l) => {
+      if (!mots.length) return true;
+      const t = plat(`${l.nomComplet} ${l.structure} ${l.fonction ?? ""}`);
+      return mots.every((m) => t.includes(m));
+    })
     .filter((l) =>
       filtre === "souvent"
         ? l.souventEnRetard || l.souventAbsent
@@ -237,6 +256,24 @@ export function AnalysePresence() {
 
           <Carte titre={`Agent par agent, du ${dateFr(d.du)} au ${dateFr(d.au)} (${d.totaux.agents} agents, ${d.structures} structure(s))`}>
             <div className="mb-3 flex flex-wrap items-center gap-3">
+              <div className="relative min-w-64 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" aria-hidden />
+                <Saisie aria-label="Rechercher un agent" placeholder="Rechercher un agent, une structure ou une fonction…" className="pl-9" value={recherche} onChange={(e) => setRecherche(e.target.value)} />
+              </div>
+              {!structure && (
+                <Segments
+                  valeur={genre}
+                  changer={setGenre}
+                  options={[
+                    { valeur: "", libelle: "Toutes les structures" },
+                    { valeur: "scolaire", libelle: "Scolaires" },
+                    { valeur: "administration", libelle: "Administratives" },
+                  ]}
+                />
+              )}
+              <span className="text-[12px] text-zinc-500">{lignes.length} agent(s)</span>
+            </div>
+            <div className="mb-3 flex flex-wrap items-center gap-3">
               <Segments
                 valeur={filtre}
                 changer={setFiltre}
@@ -265,7 +302,7 @@ export function AnalysePresence() {
               />
             </div>
             {!lignes.length ? (
-              <Vide>{d.agents.length ? "Aucun agent dans ce cas." : "Aucun pointage dans la période : les chefs de structure pointent dans « Pointage du jour » ou « Pointage de la semaine »."}</Vide>
+              <Vide>{d.agents.length ? "Aucun agent ne correspond à la recherche ou aux filtres choisis." : "Aucun pointage dans la période : les chefs de structure pointent dans « Pointage du jour » ou « Pointage de la semaine »."}</Vide>
             ) : (
               <div className="overflow-x-auto">
                 <Tableau>

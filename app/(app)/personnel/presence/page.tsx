@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarClock, ChevronLeft, ChevronRight, Clock, TriangleAlert } from "lucide-react";
+import { CalendarClock, ChevronLeft, ChevronRight, Clock, Search, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { AnalysePresence } from "@/components/presence/analyse-presence";
@@ -185,9 +185,9 @@ function Pointage() {
   return (
     <>
       {!chef && (
-        <Carte titre="Structure">
+        <Carte titre="1. Choisissez la structure à pointer">
           {!structures.donnees ? (
-            <Chargement />
+            <Chargement texte="Chargement de l’organigramme…" />
           ) : (
             <ChoixStructure
               structures={structures.donnees}
@@ -205,7 +205,13 @@ function Pointage() {
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
       {s.erreur && <Alerte>{s.erreur}</Alerte>}
-      {structure && !s.donnees && !s.erreur && <Chargement />}
+      {!chef && !structure && (
+        <Vide>
+          <span className="block font-medium text-zinc-600">Choisissez d’abord une structure ci-dessus.</span>
+          Sa semaine s’affichera alors ici, agent par agent, pour pointer chaque jour.
+        </Vide>
+      )}
+      {structure && !s.donnees && !s.erreur && <Chargement texte="Chargement de la semaine de la structure…" />}
       {s.donnees && (
         <Carte
           titre={`${s.donnees.structure.nom} — semaine du ${dateFr(s.donnees.lundi)}`}
@@ -546,6 +552,16 @@ function Horaire({ agent, structureId, jours, fermer, apres }: { agent: Semaine[
 /** Aujourd'hui à Brazzaville (UTC+1), comme le serveur. */
 const AUJOURDHUI = new Date(Date.now() + 3600_000).toISOString().slice(0, 10);
 
+/** Texte sans accents ni majuscules : « ecole » trouve « École ». */
+const plat = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+type TriRapport = "nom" | "pointage" | "absents" | "semaines" | "agents";
+const PAR_PAGE = 100;
+
 function RapportPresence() {
   const { profil, refs } = useSession();
   const aujourdhui = AUJOURDHUI;
@@ -553,7 +569,33 @@ function RapportPresence() {
   const [du, setDu] = useState(decaler(aujourdhui, -27));
   const [au, setAu] = useState(aujourdhui);
   const [departement, setDepartement] = useState("");
+  const [recherche, setRecherche] = useState("");
+  const [genre, setGenre] = useState<"" | "scolaire" | "administration">("");
+  const [etat, setEtat] = useState<"" | "retard" | "ajour">("");
+  const [tri, setTri] = useState<TriRapport>("nom");
+  const [nb, setNb] = useState(PAR_PAGE);
   const r = useApi<Rapport>(`/presence/rapport?du=${du}&au=${au}&departement=${departement}`);
+  // Recherche (sans accents, sur le nom et le département), type de structure, état, puis tri
+  const mots = plat(recherche).split(/\s+/).filter(Boolean);
+  const lignes = (r.donnees?.structures ?? [])
+    .filter((x) => !genre || (x.type === "ETABLISSEMENT") === (genre === "scolaire"))
+    .filter((x) => !etat || (x.semainesNonValidees.length > 0) === (etat === "retard"))
+    .filter((x) => {
+      if (!mots.length) return true;
+      const t = plat(`${x.nom} ${x.departement ?? ""}`);
+      return mots.every((m) => t.includes(m));
+    })
+    .sort((a, b) =>
+      tri === "pointage"
+        ? (a.tauxPointage ?? 101) - (b.tauxPointage ?? 101) || a.nom.localeCompare(b.nom)
+        : tri === "absents"
+          ? b.absents - a.absents || a.nom.localeCompare(b.nom)
+          : tri === "semaines"
+            ? b.semainesNonValidees.length - a.semainesNonValidees.length || a.nom.localeCompare(b.nom)
+            : tri === "agents"
+              ? b.agents - a.agents || a.nom.localeCompare(b.nom)
+              : a.nom.localeCompare(b.nom, "fr"),
+    );
   const central = !["DDEPPSA", "STRUCTURE"].includes(profil.role);
   return (
     <>
@@ -572,7 +614,7 @@ function RapportPresence() {
       </div>
       {r.erreur && <Alerte>{r.erreur}</Alerte>}
       {!r.donnees ? (
-        <Chargement />
+        <Chargement texte="Calcul du rapport : journées attendues et pointées de chaque structure…" />
       ) : (
         <>
           {!r.donnees.lancement && <Alerte ton="bleu">Aucun pointage n’a encore été fait dans le système : rien n’est dû pour l’instant.</Alerte>}
@@ -599,8 +641,69 @@ function RapportPresence() {
               Le pointage dit si le chef pointe vraiment ; la présence ne compte que les journées pointées. La dernière colonne donne les semaines terminées qu’il n’a pas encore validées. Les
               retards en minutes, les départs avant l’heure et les cours manqués sont dans « Retards et absences ».
             </p>
+            {!chef && r.donnees.structures.length > 1 && (
+              <div className="mb-3 space-y-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="relative min-w-64 flex-1">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" aria-hidden />
+                    <Saisie
+                      aria-label="Rechercher une structure"
+                      placeholder="Rechercher une structure ou un département…"
+                      className="pl-9"
+                      value={recherche}
+                      onChange={(e) => {
+                        setRecherche(e.target.value);
+                        setNb(PAR_PAGE);
+                      }}
+                    />
+                  </div>
+                  <Liste
+                    aria-label="Trier par"
+                    className="w-72"
+                    value={tri}
+                    onChange={(e) => setTri(e.target.value as TriRapport)}
+                    options={[
+                      { valeur: "nom", libelle: "Trier : nom" },
+                      { valeur: "pointage", libelle: "Trier : les moins pointées d’abord" },
+                      { valeur: "semaines", libelle: "Trier : le plus de semaines non validées" },
+                      { valeur: "absents", libelle: "Trier : le plus d’absences non justifiées" },
+                      { valeur: "agents", libelle: "Trier : le plus d’agents" },
+                    ]}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <Segments
+                    valeur={genre}
+                    changer={(v) => {
+                      setGenre(v);
+                      setNb(PAR_PAGE);
+                    }}
+                    options={[
+                      { valeur: "", libelle: "Toutes les structures" },
+                      { valeur: "scolaire", libelle: "Scolaires" },
+                      { valeur: "administration", libelle: "Administratives" },
+                    ]}
+                  />
+                  <Segments
+                    valeur={etat}
+                    changer={(v) => {
+                      setEtat(v);
+                      setNb(PAR_PAGE);
+                    }}
+                    options={[
+                      { valeur: "", libelle: "Toutes" },
+                      { valeur: "retard", libelle: "En retard de pointage" },
+                      { valeur: "ajour", libelle: "À jour" },
+                    ]}
+                  />
+                  <span className="text-[12px] text-zinc-500">{lignes.length} structure(s)</span>
+                </div>
+              </div>
+            )}
             {!r.donnees.structures.length ? (
               <Vide>Aucune structure avec des agents rattachés dans votre périmètre.</Vide>
+            ) : !lignes.length ? (
+              <Vide>Aucune structure ne correspond à la recherche ou aux filtres choisis.</Vide>
             ) : (
               <Tableau>
                 <thead>
@@ -616,7 +719,7 @@ function RapportPresence() {
                   </tr>
                 </thead>
                 <tbody>
-                  {r.donnees.structures.slice(0, 300).map((s) => (
+                  {lignes.slice(0, nb).map((s) => (
                     <tr key={s.id}>
                       <td>
                         <Link href={`/personnel/presence?structure=${s.id}`} className="font-medium text-marque-700 hover:underline" title="Ouvrir son pointage">
@@ -647,6 +750,14 @@ function RapportPresence() {
                   ))}
                 </tbody>
               </Tableau>
+            )}
+            {lignes.length > nb && (
+              <div className="mt-3 flex items-center justify-center gap-3 text-[12px] text-zinc-500">
+                {nb} affichée(s) sur {lignes.length}
+                <Bouton variante="secondaire" onClick={() => setNb(nb + PAR_PAGE)}>
+                  Afficher {Math.min(PAR_PAGE, lignes.length - nb)} de plus
+                </Bouton>
+              </div>
             )}
           </Carte>
           <Carte titre={`Alertes de fin de semaine (${r.donnees.alertes.length})`}>
