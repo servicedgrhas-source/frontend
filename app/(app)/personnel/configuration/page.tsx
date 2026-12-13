@@ -83,7 +83,7 @@ export default function ConfigurationRecensement() {
   return (
     <div className="space-y-6">
       <EnTete
-        titre="Configuration du recensement"
+        titre="Règles de la fiche de l’agent"
         sousTitre="La fiche de renseignements telle que la DGRHAS la veut : ses rubriques, ce qui est obligatoire pour chaque type d’agent, les pièces justificatives à joindre et les contrôles. Tout se règle ici ; le modèle Excel, la saisie et l’import suivent aussitôt."
         actions={
           modifiable && (

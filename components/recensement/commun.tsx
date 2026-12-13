@@ -784,6 +784,7 @@ export function ChoixStructure({
   changer,
   desactive,
   vide = "Aucune",
+  titre,
 }: {
   structures: StructureCourte[];
   valeur: string;
@@ -791,6 +792,8 @@ export function ChoixStructure({
   desactive?: boolean;
   /** null : le choix est obligatoire (pas de « Retirer »). */
   vide?: string | null;
+  /** Titre de la fenêtre de choix (par défaut : « Choisir la structure de rattachement », pour une fiche). */
+  titre?: string;
 }) {
   const { refs } = useSession();
   const choisie = structures.find((s) => String(s.id) === valeur);
@@ -834,6 +837,7 @@ export function ChoixStructure({
           structures={structures}
           choisie={choisie}
           decrire={decrire}
+          titre={titre}
           choisir={(id) => {
             changer(id);
             setOuvert(false);
@@ -851,12 +855,14 @@ function FenetreStructures({
   decrire,
   choisir,
   fermer,
+  titre = "Choisir la structure de rattachement",
 }: {
   structures: StructureCourte[];
   choisie: StructureCourte | undefined;
   decrire: (s: StructureCourte) => string;
   choisir: (id: string) => void;
   fermer: () => void;
+  titre?: string;
 }) {
   const { refs } = useSession();
   const parId = new Map(structures.map((s) => [s.id, s]));
@@ -985,7 +991,7 @@ function FenetreStructures({
   const chemin = domaine === "ADMIN" ? "Structures administratives" : domaine === "SCOLAIRE" ? `Structures scolaires${dep ? ` › ${refs.departements.find((d) => String(d.id) === dep)?.nom ?? ""}` : ""}` : "";
 
   return (
-    <Modale titre="Choisir la structure de rattachement" ouverte fermer={fermer} large>
+    <Modale titre={titre} ouverte fermer={fermer} large>
       <div
         className="space-y-3"
         onKeyDown={(e) => {

@@ -517,14 +517,6 @@ export const ESPACES: Espace[] = [
         visible: recenser,
         explication: "Le modèle Excel à envoyer aux établissements, l’import d’une liste (nouveaux agents ou corrections), les scans en masse.",
       },
-      {
-        groupe: "Réglages",
-        href: "/personnel/configuration",
-        libelle: "Configuration",
-        icone: Settings,
-        visible: traiter,
-        explication: "Les rubriques de la fiche, ce qui est obligatoire pour chaque type d’agent, les pièces à joindre et les contrôles. Réglée par le DG.",
-      },
     ],
   },
   {
@@ -860,6 +852,15 @@ export const ESPACES: Espace[] = [
         icone: GraduationCap,
         visible: parametrer,
         explication: "Pour chaque diplôme : cycle, grade, catégorie, échelle et indice. Réservé au DG.",
+      },
+      {
+        // Venue de Personnel › Réglages (13/12/2026) : tout en bas de l'espace, sous un nom vague,
+        // personne ne la trouvait. Rangée avec les autres réglages du DG, sous un nom qui dit ce qu'elle règle
+        href: "/personnel/configuration",
+        libelle: "Règles de la fiche de l’agent",
+        icone: ListChecks,
+        visible: traiter,
+        explication: "Ce qui est obligatoire pour chaque type d’agent, les rubriques de la fiche, les pièces à joindre et les contrôles. Réglées par le DG.",
       },
       {
         href: "/administration/organigramme",

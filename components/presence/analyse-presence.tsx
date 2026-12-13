@@ -4,7 +4,6 @@ import { Search, Settings2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { duree, type ReglagesPresence } from "@/components/presence/pointage-jour";
-import { ChoixStructure, type StructureCourte } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Champ, Chargement, Chiffre, Liste, Modale, Saisie, SaisieDate, Segments, Tableau, Vide } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
@@ -98,12 +97,9 @@ const AUJ = new Date(Date.now() + 3600_000).toISOString().slice(0, 10);
  * absences, ponctualité ; ceux qui sont souvent en retard ou souvent absents. Les marges et les
  * seuils se règlent ici (Directeur général) et s'appliquent partout.
  */
-export function AnalysePresence() {
+export function AnalysePresence({ structure }: { structure: string }) {
   const { profil, refs } = useSession();
-  const chef = profil.role === "STRUCTURE";
   const central = !["STRUCTURE", "DDEPPSA"].includes(profil.role);
-  const structures = useApi<StructureCourte[]>(chef ? null : "/recensement/structures");
-  const [structure, setStructure] = useState(chef ? String(profil.structureId ?? "") : "");
   const [departement, setDepartement] = useState("");
   const [du, setDu] = useState(decaler(AUJ, -29));
   const [au, setAu] = useState(AUJ);
@@ -112,7 +108,8 @@ export function AnalysePresence() {
   const [reglage, setReglage] = useState(false);
   const [recherche, setRecherche] = useState("");
   const [genre, setGenre] = useState<"" | "scolaire" | "administration">("");
-  const r = useApi<Analyse>(`/presence/analyse?du=${du}&au=${au}${structure ? `&structure=${structure}` : ""}${departement ? `&departement=${departement}` : ""}`);
+  // Une structure choisie en haut de la page : le département ne s'applique plus (il pourrait la contredire)
+  const r = useApi<Analyse>(`/presence/analyse?du=${du}&au=${au}${structure ? `&structure=${structure}` : departement ? `&departement=${departement}` : ""}`);
   const d = r.donnees;
 
   // Recherche sans accents sur le nom, la structure et la fonction ; puis école ou administration
@@ -163,7 +160,7 @@ export function AnalysePresence() {
 
   return (
     <div className="space-y-5">
-      <Carte titre="Période et structures">
+      <Carte titre="Période">
         <div className="grid gap-3 md:grid-cols-4">
           <Champ libelle="Du">
             <SaisieDate aria-label="Début de la période" value={du} onChange={(v) => v && setDu(v)} />
@@ -171,18 +168,12 @@ export function AnalysePresence() {
           <Champ libelle="Au">
             <SaisieDate aria-label="Fin de la période" value={au} onChange={(v) => v && setAu(v > AUJ ? AUJ : v)} />
           </Champ>
-          {central && (
+          {central && !structure && (
             <Champ libelle="Département">
               <Liste value={departement} onChange={(e) => setDepartement(e.target.value)} vide="Tous" options={refs.departements.map((x) => ({ valeur: String(x.id), libelle: x.nom }))} />
             </Champ>
           )}
         </div>
-        {!chef && structures.donnees && (
-          <div className="mt-3">
-            <div className="mb-1 text-xs font-medium text-zinc-500">Une seule structure (sinon toutes celles qui ont pointé dans la période)</div>
-            <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide="Toutes" />
-          </div>
-        )}
         {d && (
           <p className="mt-3 flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
             <span>

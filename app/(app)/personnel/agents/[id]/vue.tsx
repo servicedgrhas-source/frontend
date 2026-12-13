@@ -462,6 +462,12 @@ function Formulaire({
             ...(a.manques.champs ?? []).map((k) => c.champs.find((x) => x.code === k)?.libelle ?? k),
             ...(a.manques.pieces ?? []).map((p) => `${c.pieces.find((x) => x.code === p.code)?.libelle ?? p.code}${p.manque > 1 ? ` (${p.manque})` : ""} — pièce`),
           ].join(" · ")}
+          {/* C'est ici qu'on se demande « pourquoi est-ce obligatoire ? » : le chemin vers la règle */}
+          {peut.modifierConfiguration(profil.role) && (
+            <Link href="/personnel/configuration" className="ml-2 font-medium whitespace-nowrap underline underline-offset-2">
+              Modifier ce qui est obligatoire
+            </Link>
+          )}
         </Alerte>
       )}
       {a && !!a.manques.aVerifier?.length && (

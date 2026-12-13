@@ -102,13 +102,48 @@ const decaler = (d: string, n: number) => {
 export default function Presence() {
   const { profil } = useSession();
   const chef = profil.role === "STRUCTURE";
-  const [vue, setVue] = useState<"jour" | "pointage" | "analyse" | "rapport">("jour");
+  // Ouverte depuis une alerte (« ?structure=…&date=… ») : la semaine de l'agent
+  const [vue, setVue] = useState<"jour" | "pointage" | "analyse" | "rapport">(() => (parametre("date") ? "pointage" : "jour"));
+  // Une seule structure pour les quatre onglets (13/12/2026) : choisie une fois, elle suit partout.
+  // Vide : toutes les structures (Retards et absences, Rapport) ; les pointages en demandent une.
+  const structures = useApi<StructureCourte[]>(chef ? null : "/recensement/structures");
+  const [structure, setStructureBrute] = useState(() => (chef ? String(profil.structureId ?? "") : (parametre("structure") ?? "")));
+  const setStructure = (x: string) => {
+    setStructureBrute(x);
+    // Gardée dans l'adresse : un rechargement ou un lien copié retrouve la même structure
+    const u = new URL(window.location.href);
+    if (x) u.searchParams.set("structure", x);
+    else u.searchParams.delete("structure");
+    u.searchParams.delete("date");
+    window.history.replaceState(null, "", u);
+  };
+  /** Depuis le rapport : ouvrir le pointage d'une structure. */
+  const ouvrir = (id: number) => {
+    setStructure(String(id));
+    setVue("pointage");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
   return (
     <div className="space-y-5">
       <EnTete
         titre="Présence du personnel"
         sousTitre="Chaque agent a ses heures prévues : son emploi du temps pour un enseignant, sinon ses jours et heures de travail. Le chef de structure note les arrivées et les départs chaque jour (ou pointe en fin de semaine), puis valide la semaine. Retards, départs avant l’heure, cours manqués et absences se lisent dans « Retards et absences »."
       />
+      {!chef && (
+        <Carte titre="Structure">
+          {!structures.donnees ? (
+            <Chargement texte="Chargement de l’organigramme…" />
+          ) : (
+            <>
+              <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide="Toutes les structures" titre="Choisir la structure" />
+              <p className="mt-2 text-[12px] text-zinc-500">
+                Ce choix vaut pour les quatre onglets. Pour pointer, il faut une structure ; « Retards et absences » et « Rapport » montrent toutes les structures tant qu’aucune n’est
+                choisie.
+              </p>
+            </>
+          )}
+        </Carte>
+      )}
       <Segments
         valeur={vue}
         changer={setVue}
@@ -119,19 +154,26 @@ export default function Presence() {
           { valeur: "rapport", libelle: chef ? "Bilan de ma structure" : "Rapport" },
         ]}
       />
-      {vue === "jour" ? <PointageJour /> : vue === "pointage" ? <Pointage /> : vue === "analyse" ? <AnalysePresence /> : <RapportPresence />}
+      {/* « key » : changer de structure repart d'une page propre (pointages non enregistrés compris) */}
+      {vue === "jour" ? (
+        <PointageJour key={structure} structure={structure} />
+      ) : vue === "pointage" ? (
+        <Pointage key={structure} structure={structure} />
+      ) : vue === "analyse" ? (
+        <AnalysePresence structure={structure} />
+      ) : (
+        <RapportPresence structure={structure} ouvrir={ouvrir} />
+      )}
     </div>
   );
 }
 
 const parametre = (k: string) => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(k));
 
-function Pointage() {
+function Pointage({ structure }: { structure: string }) {
   const { profil } = useSession();
   const chef = profil.role === "STRUCTURE";
-  const structures = useApi<StructureCourte[]>(chef ? null : "/recensement/structures");
-  // « ?structure=…&date=… » : ouverte depuis une alerte de présence, sur la semaine de l'agent
-  const [structure, setStructure] = useState(() => (chef ? String(profil.structureId ?? "") : (parametre("structure") ?? "")));
+  // « ?date=… » : ouverte depuis une alerte de présence, sur la semaine de l'agent
   const [date, setDate] = useState(() => parametre("date") ?? "");
   const s = useApi<Semaine>(structure ? `/presence/semaine?structure=${structure}${date ? `&date=${date}` : ""}` : null);
   const [changes, setChanges] = useState<Record<string, string>>({});
@@ -184,30 +226,13 @@ function Pointage() {
 
   return (
     <>
-      {!chef && (
-        <Carte titre="1. Choisissez la structure à pointer">
-          {!structures.donnees ? (
-            <Chargement texte="Chargement de l’organigramme…" />
-          ) : (
-            <ChoixStructure
-              structures={structures.donnees}
-              valeur={structure}
-              changer={(x) => {
-                setStructure(x);
-                setChanges({});
-              }}
-              vide={null}
-            />
-          )}
-        </Carte>
-      )}
       {chef && !profil.structureId && <Alerte>Votre compte n’est rattaché à aucune structure : demandez à l’administrateur de l’indiquer.</Alerte>}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
       {s.erreur && <Alerte>{s.erreur}</Alerte>}
       {!chef && !structure && (
         <Vide>
-          <span className="block font-medium text-zinc-600">Choisissez d’abord une structure ci-dessus.</span>
+          <span className="block font-medium text-zinc-600">Pour pointer, choisissez une structure en haut de la page.</span>
           Sa semaine s’affichera alors ici, agent par agent, pour pointer chaque jour.
         </Vide>
       )}
@@ -562,7 +587,7 @@ const plat = (t: string) =>
 type TriRapport = "nom" | "pointage" | "absents" | "semaines" | "agents";
 const PAR_PAGE = 100;
 
-function RapportPresence() {
+function RapportPresence({ structure, ouvrir }: { structure: string; ouvrir: (id: number) => void }) {
   const { profil, refs } = useSession();
   const aujourdhui = AUJOURDHUI;
   const chef = profil.role === "STRUCTURE";
@@ -574,7 +599,8 @@ function RapportPresence() {
   const [etat, setEtat] = useState<"" | "retard" | "ajour">("");
   const [tri, setTri] = useState<TriRapport>("nom");
   const [nb, setNb] = useState(PAR_PAGE);
-  const r = useApi<Rapport>(`/presence/rapport?du=${du}&au=${au}&departement=${departement}`);
+  // Une structure choisie en haut de la page : le département ne s'applique plus
+  const r = useApi<Rapport>(`/presence/rapport?du=${du}&au=${au}${structure ? `&structure=${structure}` : `&departement=${departement}`}`);
   // Recherche (sans accents, sur le nom et le département), type de structure, état, puis tri
   const mots = plat(recherche).split(/\s+/).filter(Boolean);
   const lignes = (r.donnees?.structures ?? [])
@@ -606,7 +632,7 @@ function RapportPresence() {
         <Champ libelle="Au">
           <SaisieDate aria-label="Fin de la période" value={au} onChange={(v) => v && setAu(v > aujourdhui ? aujourdhui : v)} />
         </Champ>
-        {central && (
+        {central && !structure && (
           <Champ libelle="Département">
             <Liste className="w-56" value={departement} onChange={(e) => setDepartement(e.target.value)} vide="Tous" options={refs.departements.map((x) => ({ valeur: x.id, libelle: x.nom }))} />
           </Champ>
@@ -722,9 +748,9 @@ function RapportPresence() {
                   {lignes.slice(0, nb).map((s) => (
                     <tr key={s.id}>
                       <td>
-                        <Link href={`/personnel/presence?structure=${s.id}`} className="font-medium text-marque-700 hover:underline" title="Ouvrir son pointage">
+                        <button type="button" onClick={() => ouvrir(s.id)} className="text-left font-medium text-marque-700 hover:underline" title="Ouvrir son pointage de la semaine">
                           {s.nom}
-                        </Link>
+                        </button>
                         <div className="text-[11px] text-zinc-400">{s.departement ?? ""}</div>
                       </td>
                       <td className="text-right tabular-nums">{s.agents}</td>

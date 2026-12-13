@@ -3,7 +3,6 @@
 import { LogIn, LogOut, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { ChoixStructure, type StructureCourte } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, Bouton, Carte, Champ, Chargement, Modale, Saisie, Vide } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
@@ -55,7 +54,6 @@ export const SOURCE_HORAIRE = { EDT: "emploi du temps", HORAIRE: "horaire saisi"
 /** 70 → « 1 h 10 », 25 → « 25 min ». */
 export const duree = (min: number) => (min >= 60 ? `${Math.floor(min / 60)} h${min % 60 ? ` ${String(min % 60).padStart(2, "0")}` : ""}` : `${min} min`);
 const maintenant = () => new Date().toTimeString().slice(0, 5);
-const parametre = (k: string) => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(k));
 
 /**
  * Pointage du jour, comme à l'entrée d'une école (DG, 30/10/2026) : pour chaque agent attendu
@@ -63,11 +61,9 @@ const parametre = (k: string) => (typeof window === "undefined" ? null : new URL
  * notent l'heure exacte (modifiable), et le système dit tout de suite s'il est en retard et de
  * combien, s'il part avant l'heure, et quels cours il a manqués. Une absence se note d'un clic.
  */
-export function PointageJour() {
+export function PointageJour({ structure }: { structure: string }) {
   const { profil } = useSession();
   const chef = profil.role === "STRUCTURE";
-  const structures = useApi<StructureCourte[]>(chef ? null : "/recensement/structures");
-  const [structure, setStructure] = useState(() => (chef ? String(profil.structureId ?? "") : (parametre("structure") ?? "")));
   const s = useApi<SemaineJour>(structure ? `/presence/semaine?structure=${structure}` : null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -241,18 +237,13 @@ export function PointageJour() {
 
   return (
     <>
-      {!chef && (
-        <Carte titre="1. Choisissez la structure à pointer">
-          {!structures.donnees ? <Chargement texte="Chargement de l’organigramme…" /> : <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide={null} />}
-        </Carte>
-      )}
       {chef && !profil.structureId && <Alerte>Votre compte n’est rattaché à aucune structure : demandez à l’administrateur de l’indiquer.</Alerte>}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
       {s.erreur && <Alerte>{s.erreur}</Alerte>}
       {!chef && !structure && (
         <Vide>
-          <span className="block font-medium text-zinc-600">Choisissez d’abord une structure ci-dessus.</span>
+          <span className="block font-medium text-zinc-600">Pour pointer, choisissez une structure en haut de la page.</span>
           Ses agents s’afficheront alors ici, pour noter les arrivées et les départs du jour.
         </Vide>
       )}

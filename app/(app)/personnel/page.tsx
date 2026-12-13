@@ -185,7 +185,7 @@ export default function TableauRecensement() {
               Le chiffre à gauche est le nombre d’agents concernés ; « Voir » ouvre leur liste, avec « Corriger » sur chaque fiche. Les seuils de ces contrôles (âge minimum, âge de la retraite, nombre de
               fiches pour un même téléphone) et les règles de cohérence se modifient dans{" "}
               <Link href="/personnel/configuration" className="font-medium text-marque-700 hover:underline">
-                Personnel › Configuration
+                Administration › Règles de la fiche de l’agent
               </Link>
               .
             </p>
