@@ -126,7 +126,7 @@ export default function Presence() {
   return (
     <div className="space-y-5">
       <EnTete
-        titre="Présence du personnel"
+        titre="Gestion des présences"
         sousTitre="Chaque agent a ses heures prévues : son emploi du temps pour un enseignant, sinon ses jours et heures de travail. Le chef de structure note les arrivées et les départs chaque jour (ou pointe en fin de semaine), puis valide la semaine. Retards, départs avant l’heure, cours manqués et absences se lisent dans « Retards et absences »."
       />
       {!chef && (

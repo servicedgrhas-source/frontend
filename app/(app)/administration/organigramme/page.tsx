@@ -1748,6 +1748,24 @@ function StructuresDUneLigne({ cle }: { cle: string }) {
       return n;
     });
   const nomDep = (id: number | null) => refs.departements.find((d) => d.id === id)?.nom;
+  // Services centraux et bureaux : rangés sous leur supérieure, avec son chemin (« IGEPSA › IPA »),
+  // pour retrouver ceux de chaque direction ou de l'inspection générale (DG, 14/12/2026)
+  const parSuperieure =
+    cle === "SERVICES" || cle === "BUREAUX"
+      ? (() => {
+          const groupes = new Map<string, { cle: string; chemin: string; nom: string; structures: Structure[] }>();
+          for (const s of racines) {
+            const sup = s.parentId ? parId.get(s.parentId) : undefined;
+            const chemin: string[] = [];
+            for (let x = sup; x && chemin.length < 4; x = x.parentId ? parId.get(x.parentId) : undefined) if (x.type !== "MINISTERE") chemin.unshift(x.sigle);
+            const k = sup ? String(sup.id) : "aucune";
+            const g = groupes.get(k) ?? { cle: k, chemin: chemin.join(" › ") || "Sans supérieure", nom: sup?.nom ?? "à rattacher dans l’organigramme", structures: [] };
+            g.structures.push(s);
+            groupes.set(k, g);
+          }
+          return [...groupes.values()].sort((a, b) => a.chemin.localeCompare(b.chemin, "fr"));
+        })()
+      : null;
 
   const branche = (s: Structure, profondeur: number): React.ReactNode => {
     const sous = parParent.get(s.id) ?? [];
@@ -1824,7 +1842,18 @@ function StructuresDUneLigne({ cle }: { cle: string }) {
           <p className="text-[13px] text-zinc-500">Aucune structure de ce type dans l’organigramme.</p>
         </Carte>
       )}
-      {racines.length > 0 && <ul className="space-y-2">{racines.map((s) => branche(s, 0))}</ul>}
+      {racines.length > 0 && !parSuperieure && <ul className="space-y-2">{racines.map((s) => branche(s, 0))}</ul>}
+      {parSuperieure?.map((g) => (
+        <section key={g.cle} className="space-y-2">
+          <h2 className="flex flex-wrap items-baseline gap-x-2 px-1 pt-2 text-[13px] font-semibold text-encre">
+            {g.chemin}
+            <span className="text-[12px] font-normal text-zinc-500">
+              {g.nom} · {g.structures.length}
+            </span>
+          </h2>
+          <ul className="space-y-2">{g.structures.map((s) => branche(s, 0))}</ul>
+        </section>
+      ))}
     </div>
   );
 }

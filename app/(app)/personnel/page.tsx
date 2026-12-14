@@ -123,7 +123,7 @@ export default function TableauRecensement() {
   const c = config.donnees?.configuration;
   const entete = (
     <EnTete
-      titre="Personnel : tableau de bord"
+      titre="Contrôle du personnel"
       sousTitre="Où en est la base du personnel : toutes les fiches du système justifiées (centre de contrôle), fiches complètes, rubriques et pièces qui manquent, incohérences à corriger. Chaque ligne s’ouvre sur la liste des agents concernés."
     />
   );

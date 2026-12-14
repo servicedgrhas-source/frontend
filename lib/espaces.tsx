@@ -438,14 +438,6 @@ export const ESPACES: Espace[] = [
       },
       {
         groupe: "La base du personnel",
-        href: "/personnel",
-        libelle: "Tableau de bord",
-        icone: BarChart3,
-        visible: recenser,
-        explication: "Où en est la base : fiches complètes, rubriques et pièces qui manquent, incohérences à corriger (dont les volontaires payés qui sont aussi fonctionnaires).",
-      },
-      {
-        groupe: "La base du personnel",
         href: "/personnel/agents",
         libelle: "Base du personnel",
         icone: Users,
@@ -479,7 +471,7 @@ export const ESPACES: Espace[] = [
       {
         groupe: "Suivi des agents",
         href: "/personnel/presence",
-        libelle: "Présence",
+        libelle: "Gestion des présences",
         icone: CalendarCheck,
         visible: recenser,
         explication: "Le chef de structure pointe ses agents (chaque jour ou en fin de semaine) et valide sa semaine ; le rapport montre les absences et les chefs qui n’ont pas pointé.",
@@ -487,7 +479,7 @@ export const ESPACES: Espace[] = [
       {
         groupe: "Suivi des agents",
         href: "/personnel/evaluations",
-        libelle: "Évaluations",
+        libelle: "Gestion des évaluations",
         icone: Star,
         visible: recenser,
         explication: "L’évaluation annuelle par le chef immédiat : compétence professionnelle et compétence sociale sur 5, la globale et ce que dit leur écart.",
@@ -495,7 +487,7 @@ export const ESPACES: Espace[] = [
       {
         groupe: "Suivi des agents",
         href: "/personnel/retards-echelons",
-        libelle: "Échelons en retard",
+        libelle: "Gestion des carrières",
         icone: Award,
         visible: (p) => peut.traiter(p.role) || p.role === "DDEPPSA",
         explication: "Les agents qui ont des échelons en retard (promotions ou avancements dus), avec des filtres et l’export Excel, Word, PDF : préparer la commission administrative paritaire sans demander de dossier.",
@@ -509,45 +501,6 @@ export const ESPACES: Espace[] = [
         icone: FileSpreadsheet,
         visible: recenser,
         explication: "Le modèle Excel à envoyer aux établissements, l’import d’une liste (nouveaux agents ou corrections), les scans en masse.",
-      },
-    ],
-  },
-  {
-    cle: "mutations",
-    titre: "Mutations",
-    icone: ArrowLeftRight,
-    resume: "Les demandes, de l’enregistrement à la décision du ministre.",
-    description: "Les demandes de mutation, de leur enregistrement à la décision du ministre.",
-    circuit: "Nouvelle demande → avis → décision du ministre → note de mutation",
-    rubriques: [
-      {
-        href: "/mutations/nouvelle",
-        libelle: "Nouvelle demande",
-        icone: FilePlus2,
-        visible: traiter,
-        explication: "Enregistrer une demande de mutation reçue.",
-      },
-      {
-        href: "/mutations",
-        libelle: "Demandes",
-        icone: ArrowLeftRight,
-        explication: "Suivre chaque demande : avis, décision du ministre.",
-        compteur: (c) => ({ n: c.mutationsEnCours, texte: `${c.mutationsEnCours} demande(s) en cours` }),
-      },
-      {
-        href: "/mutations/recommandations",
-        libelle: "Recommandations",
-        icone: Stamp,
-        visible: traiter,
-        explication: "Les recommandations sur les demandes : autre département, autre lieu ou autre motif. Le chef de service propose, le directeur donne son avis, le DG décide.",
-        compteur: (c) => ({ n: c.recommandationsMut ?? 0, texte: `${c.recommandationsMut ?? 0} en attente (avis du directeur ou décision du DG)` }),
-      },
-      {
-        href: "/mutations/statistiques",
-        visible: (p) => peut.traiter(p.role) || p.role === "DDEPPSA" || p.role === "CABINET",
-        libelle: "Statistiques",
-        icone: BarChart3,
-        explication: "Les chiffres des mutations par motif et par département.",
       },
     ],
   },
@@ -588,7 +541,7 @@ export const ESPACES: Espace[] = [
     titre: "Demandes de prestations",
     icone: FilePlus2,
     resume: "Les demandes des agents, du dépôt à l’acte signé.",
-    description: "Les demandes des agents autres que les mutations (affectations, nominations…, d’après les circuits d’approbation de la DGRHAS) : de leur dépôt à l’acte signé.",
+    description: "Les demandes des agents (mutations, affectations, nominations…, d’après les circuits d’approbation de la DGRHAS) : de leur dépôt à l’acte signé.",
     circuit: "Dépôt par la structure ou sur le portail → avis → décision → acte",
     rubriques: [
       {
@@ -604,6 +557,30 @@ export const ESPACES: Espace[] = [
         icone: ListChecks,
         visible: recenser,
         explication: "Les demandes de prestations à viser (« à traiter »), à suivre et décidées : où en est chacune, qui doit donner son avis, le formulaire et l’acte.",
+      },
+      // Les mutations sont des prestations comme les autres (DG, 14/12/2026) : on les dépose dans
+      // « Déposer une demande de prestation » ; leur module (avis, décision, notes) reste en place
+      {
+        href: "/mutations",
+        libelle: "Demandes de mutation",
+        icone: ArrowLeftRight,
+        explication: "Suivre chaque demande de mutation : avis, décision du ministre ; enregistrer un dossier papier reçu.",
+        compteur: (c) => ({ n: c.mutationsEnCours, texte: `${c.mutationsEnCours} demande(s) de mutation en cours` }),
+      },
+      {
+        href: "/mutations/recommandations",
+        libelle: "Recommandations sur les mutations",
+        icone: Stamp,
+        visible: traiter,
+        explication: "Les recommandations sur les demandes de mutation : autre département, autre lieu ou autre motif. Le chef de service propose, le directeur donne son avis, le DG décide.",
+        compteur: (c) => ({ n: c.recommandationsMut ?? 0, texte: `${c.recommandationsMut ?? 0} en attente (avis du directeur ou décision du DG)` }),
+      },
+      {
+        href: "/mutations/statistiques",
+        visible: (p) => peut.traiter(p.role) || p.role === "DDEPPSA" || p.role === "CABINET",
+        libelle: "Statistiques des mutations",
+        icone: BarChart3,
+        explication: "Les chiffres des mutations par motif et par département.",
       },
       {
         // Même adresse qu'avant (droits par rubrique et menus enregistrés gardés), rangée ici le 05/12/2026
@@ -743,6 +720,14 @@ export const ESPACES: Espace[] = [
     circuit: "Comparer des fichiers → listes des années passées → notes déjà signées",
     rubriques: [
       {
+        // Ex-« Tableau de bord » du personnel (DG, 14/12/2026) : c'est du contrôle, rangé ici
+        href: "/personnel",
+        libelle: "Contrôle du personnel",
+        icone: BarChart3,
+        visible: recenser,
+        explication: "Où en est la base du personnel : fiches complètes, rubriques et pièces qui manquent, incohérences à corriger (dont les volontaires payés qui sont aussi fonctionnaires).",
+      },
+      {
         href: "/doublons",
         libelle: "Doublons probables",
         icone: Users,
@@ -788,10 +773,11 @@ export const ESPACES: Espace[] = [
   },
   {
     cle: "banque-mondiale",
-    titre: "Banque mondiale",
+    // Ex-« Banque mondiale » (DG, 14/12/2026) : tout ce qui touche au programme, puis ses archives
+    titre: "Programme Trésor",
     icone: Landmark,
     description:
-      "Le travail pour la Banque mondiale : suivi de l’intégration, effectifs par école, rapprochement des rapports des DDEPPSA. Ce volet LIT nos bases mais n’y écrit JAMAIS : les corrections, décisions et listes faites ici restent ici (DG, 17/11/2026).",
+      "Le travail du programme Trésor (Banque mondiale) : suivi de l’intégration, effectifs par école, rapprochement des rapports des DDEPPSA ; une fois le programme terminé, ses archives. Ce volet LIT nos bases mais n’y écrit JAMAIS : les corrections, décisions et listes faites ici restent ici (DG, 17/11/2026).",
     rubriques: [
       {
         href: "/enrolement/suivi-integration",
@@ -962,18 +948,19 @@ export const POLES: Pole[] = [
     icone: Users,
     description:
       "Tout ce qui touche aux agents du ministère : leur base et leur recensement, leur recrutement à la Fonction Publique, leurs affectations et mutations, les volontaires et communautaires, et leurs demandes.",
-    espaces: ["personnel", "recrutement", "affectations", "mutations", "nominations", "enrolement", "demandes"],
+    espaces: ["personnel", "recrutement", "affectations", "nominations", "enrolement", "demandes"],
   },
 ];
 
 /** Ordre du menu, après le tableau de bord, les dossiers à traiter et les alertes. */
 // « Structures et besoins » : entrée à part, après Personnel (DG, 26/10/2026)
-export const MENU: { pole?: string; espace?: string }[] = [{ pole: "rh" }, { espace: "structures" }, { espace: "notes" }, { espace: "controle" }, { espace: "banque-mondiale" }, { espace: "administration" }];
+// Contrôle avant les notes (on contrôle d'abord), Programme Trésor en dernier (DG, 14/12/2026)
+export const MENU: { pole?: string; espace?: string }[] = [{ pole: "rh" }, { espace: "structures" }, { espace: "controle" }, { espace: "notes" }, { espace: "administration" }, { espace: "banque-mondiale" }];
 
 export const poleDe = (cleEspace: string | null | undefined) => (cleEspace ? (POLES.find((p) => p.espaces.includes(cleEspace)) ?? null) : null);
 
 /** Domaines ouverts aux comptes des écoles, inspections… : leur personnel, leurs demandes, leur école. */
-const ORIGINES_STRUCTURE = ["personnel", "demandes", "structures"];
+const ORIGINES_STRUCTURE = ["personnel", "demandes", "structures", "controle"];
 
 /**
  * Rubriques d'un espace que ce profil peut voir. Les droits suivent la rubrique (et son domaine
@@ -1093,7 +1080,7 @@ export function espaceDe(chemin: string): Espace | null {
     if (chemin === "/pilotage") return espaceAvecOrigine("recrutement");
     if (chemin.startsWith("/structures")) return espaceAvecOrigine("structures");
     if (chemin.startsWith("/note/")) return espaceAvecOrigine("notes");
-    if (chemin.startsWith("/mutation/")) return espaceAvecOrigine("mutations");
+    if (chemin.startsWith("/mutation/")) return espaceAvecOrigine("demandes");
   }
   return meilleur?.e ?? null;
 }

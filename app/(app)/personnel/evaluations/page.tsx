@@ -94,7 +94,7 @@ export default function Evaluations() {
   return (
     <div className="space-y-5">
       <EnTete
-        titre="Évaluations du personnel"
+        titre="Gestion des évaluations"
         sousTitre="Une fois par an, le chef immédiat (école, inspection, direction, service…) note la compétence professionnelle et la compétence sociale de chacun de ses agents, de 1 (très faible) à 5 (excellent). La moyenne est 2,5 : en dessous, l’agent est à suivre."
       />
       <div className="flex flex-wrap items-end gap-3">

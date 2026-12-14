@@ -13,7 +13,8 @@ import { useContenuPortail } from "@/lib/portail";
 const MENU = [
   { href: "/portail", libelle: "Accueil" },
   { href: "/portail/direction", libelle: "La Direction" },
-  { href: "/portail/demarches", libelle: "Démarches en ligne" },
+  // Une seule entrée pour déposer une demande (DG, 14/12/2026) : le bouton vert, dans le menu
+  { href: "/portail/demarches", libelle: "Faire une demande" },
   { href: "/portail/suivi", libelle: "Suivre ma demande" },
   { href: "/portail/actualites", libelle: "Actualités" },
   { href: "/portail/contact", libelle: "Contact" },
@@ -38,6 +39,14 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
   const [ouvertSur, setOuvertSur] = useState<string | null>(null);
   const ouvert = ouvertSur === chemin;
   const pageDuSite = PAGES_DU_SITE.has(chemin);
+  // Le portail a été vu dans ce navigateur : « Espace agents » mène ensuite droit au système
+  useEffect(() => {
+    try {
+      sessionStorage.setItem("dgrhas.portailVu", "1");
+    } catch {
+      /* stockage fermé */
+    }
+  }, []);
 
   // En-tête fixé au défilement. Il garde toujours la même place dans la page (la cale ci-dessous) :
   // en défilant, seuls des glissements (transform) le font bouger, sans jamais déplacer la page.
@@ -124,7 +133,8 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
             <div className="mx-auto flex max-w-6xl items-center gap-3 px-4 py-3 sm:px-6 lg:py-4">
               <Link href="/portail" className="flex min-w-0 flex-1 items-center gap-3 sm:gap-4">
                 <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={64} height={64} className="size-11 shrink-0 object-contain sm:size-14" priority />
-                <span className="min-w-0 border-l border-zinc-200 pl-3 leading-tight sm:pl-4">
+                {/* Centrée, comme les en-têtes officiels (DG, 14/12/2026) */}
+                <span className="min-w-0 border-l border-zinc-200 pl-3 leading-tight sm:pl-4 sm:text-center">
                   <span className="block text-[10px] font-semibold tracking-[0.14em] text-zinc-500 uppercase sm:text-[11px]">{CONTENU.republique}</span>
                   {/* Deux lignes, coupées là où la DGRHAS l'a demandé */}
                   <span className="hidden text-[12px] text-zinc-600 sm:block">
@@ -142,17 +152,14 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
                       </span>
                     ))}
                   </span>
+                  {/* Le système de gestion de la DGRHAS, nommé sur le site (DG, 14/12/2026) : un seul ensemble */}
+                  <span className="mt-1 hidden items-center gap-1.5 text-[11px] text-zinc-500 sm:flex sm:justify-center" title="Système d’Information de Gestion des Ressources Humaines et de l’Administration Scolaire du MEPPSA">
+                    <span className="rounded-md bg-nuit px-1.5 py-0.5 text-[10.5px] font-bold tracking-wide text-or-400">SIGRHAS-MEPPSA</span>
+                    Système d’information de la DGRHAS
+                  </span>
                   <span className="block truncate text-[11px] text-zinc-500 sm:hidden">{CONTENU.sigleMinistere} · Ressources humaines</span>
                 </span>
               </Link>
-              <div className="hidden shrink-0 items-center gap-2 lg:flex">
-                <Link href="/portail/suivi" className="inline-flex items-center gap-2 rounded-full border border-zinc-300 px-4 py-2.5 text-[14px] font-semibold hover:border-marque-500 hover:text-marque-700">
-                  <Search className="size-4" /> Suivre ma demande
-                </Link>
-                <Link href="/portail/demarches" className="inline-flex items-center gap-2 rounded-full bg-marque-600 px-4 py-2.5 text-[14px] font-semibold text-white hover:bg-marque-700">
-                  <FilePlus2 className="size-4" /> Faire une demande
-                </Link>
-              </div>
               <button
                 type="button"
                 onClick={() => setOuvertSur(ouvert ? null : chemin)}
@@ -176,17 +183,23 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
             cache ? "lg:-translate-y-full" : defile ? "shadow-[0_2px_12px_rgb(16_24_20/0.08)]" : ""
           }`}
         >
-          <ul className="mx-auto flex max-w-6xl flex-col px-4 py-2 sm:px-6 lg:flex-row lg:gap-1 lg:py-0">
+          <ul className="mx-auto flex max-w-6xl flex-col px-4 py-2 sm:px-6 lg:flex-row lg:items-center lg:gap-1 lg:py-0">
             {MENU.map((m) => (
               <li key={m.href}>
                 <Link
                   href={m.href}
                   tabIndex={cache ? -1 : undefined}
                   aria-current={actif === m.href ? "page" : undefined}
-                  className={`block border-l-4 px-3 py-3 text-[15px] font-semibold lg:border-b-[3px] lg:border-l-0 lg:px-4 lg:py-3.5 lg:text-[14px] ${
-                    actif === m.href ? "border-marque-500 text-marque-700" : "border-transparent text-zinc-700 hover:text-marque-700"
-                  }`}
+                  className={
+                    m.href === "/portail/demarches"
+                      ? `my-1.5 flex items-center gap-2 rounded-full bg-marque-600 px-4 py-2.5 text-[15px] font-semibold text-white hover:bg-marque-700 lg:mx-1 lg:my-1.5 lg:text-[14px] ${actif === m.href ? "ring-2 ring-marque-300 ring-offset-1" : ""}`
+                      : `block border-l-4 px-3 py-3 text-[15px] font-semibold lg:border-b-[3px] lg:border-l-0 lg:px-4 lg:py-3.5 lg:text-[14px] ${
+                          actif === m.href ? "border-marque-500 text-marque-700" : "border-transparent text-zinc-700 hover:text-marque-700"
+                        }`
+                  }
                 >
+                  {m.href === "/portail/demarches" && <FilePlus2 className="size-4" />}
+                  {m.href === "/portail/suivi" && <Search className="mr-1.5 inline size-4 align-[-3px]" />}
                   {m.libelle}
                 </Link>
               </li>
@@ -237,10 +250,8 @@ function PiedDePage() {
         <div>
           <h2 className="text-[13px] font-semibold tracking-wider text-white/50 uppercase">Services en ligne</h2>
           <ul className="mt-3 space-y-2">
-            <li><Link className={lien} href="/portail/demarches">Toutes les démarches</Link></li>
-            <li><Link className={lien} href="/portail/mutation">Demande de mutation</Link></li>
+            <li><Link className={lien} href="/portail/demarches">Faire une demande</Link></li>
             <li><Link className={lien} href="/portail/suivi">Suivre ma demande</Link></li>
-            <li><Link className={lien} href="/portail#comment-faire">Comment faire une demande</Link></li>
           </ul>
         </div>
 

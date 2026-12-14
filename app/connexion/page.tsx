@@ -30,6 +30,12 @@ export default function Connexion() {
     try {
       const r = await api.post<{ jeton: string; utilisateur: Profil }>("/auth/connexion", { email, motDePasse, code });
       ouvrirSession(r.jeton, r.utilisateur);
+      // Juste connecté : droit au système, pas de détour par le portail
+      try {
+        sessionStorage.setItem("dgrhas.portailVu", "1");
+      } catch {
+        /* stockage fermé */
+      }
       // Un recenseur va droit au formulaire du terrain
       router.replace(r.utilisateur.role === "RECENSEUR" ? "/recensement/terrain" : "/");
     } catch (err) {

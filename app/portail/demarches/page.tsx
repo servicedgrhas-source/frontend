@@ -14,6 +14,13 @@ const simple = (t: string) =>
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase();
 
+const ETAPES = [
+  { titre: "Écrire la demande", texte: "Écrivez et signez votre demande manuscrite, puis faites-la enregistrer dans le registre de votre établissement." },
+  { titre: "La déposer en ligne", texte: "Choisissez votre démarche, remplissez le formulaire et joignez la photo ou le scan de la demande et des pièces." },
+  { titre: "Garder numéro et code", texte: "Notez le numéro et le code affichés à la fin : ils servent à suivre votre dossier." },
+  { titre: "Suivre et imprimer l’acte", texte: "La demande suit la voie hiérarchique jusqu’à la DGRHAS. Accordée, son acte s’imprime depuis « Suivre ma demande »." },
+];
+
 /**
  * « Faire une demande » : toutes les démarches ouvertes, rangées par famille, avec une recherche
  * (« congé », « prime », « attestation »…) qui filtre la liste aussitôt.
@@ -67,9 +74,24 @@ export default function Demarches() {
         <Link href="/portail" className="text-[13px] text-marque-700">
           ← Accueil
         </Link>
-        <h1 className="mt-2 text-[26px] font-bold tracking-tight sm:text-[32px]">Démarches en ligne</h1>
+        <h1 className="mt-2 text-[26px] font-bold tracking-tight sm:text-[32px]">Faire une demande</h1>
         <p className="mt-1 text-[14px] text-zinc-600">Choisissez votre démarche. Vous devez être enregistré(e) dans la base du personnel du ministère.</p>
       </div>
+      {/* Mode d'emploi (ex-accueil, DG 14/12/2026) : de l'établissement jusqu'à l'acte */}
+      <details className="rounded-3xl bg-white p-4 shadow-doux">
+        <summary className="cursor-pointer text-[14px] font-semibold text-marque-700">Comment faire une demande : 4 étapes</summary>
+        <ol className="mt-3 grid gap-3 sm:grid-cols-2">
+          {ETAPES.map((e, i) => (
+            <li key={e.titre} className="flex gap-3">
+              <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-marque-600 text-[13px] font-bold text-white">{i + 1}</span>
+              <span>
+                <span className="block text-[14px] font-semibold">{e.titre}</span>
+                <span className="block text-[13px] leading-relaxed text-zinc-600">{e.texte}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      </details>
       {erreur && <div className="rounded-2xl bg-rouge-100 px-4 py-3 text-[14px] text-rouge-600">{erreur}</div>}
 
       <label className="relative block">

@@ -59,7 +59,7 @@ const PAQUETS_LISTE = 6;
 /** Les blocs d'une rubrique (rien pour les autres, ni pour un compte qui ne traite pas). */
 export function BlocsRubrique({ domaine }: { domaine: string }) {
   const { profil } = useSession();
-  const avecBlocs = ["recrutement", "affectations", "enrolement", "mutations", "notes", "controle"].includes(domaine);
+  const avecBlocs = ["recrutement", "affectations", "enrolement", "demandes", "notes", "controle"].includes(domaine);
   // Compte vide (ex. « Pointage du bottin ») : le tableau de bord ne lui est pas ouvert, pas d'appel refusé
   const { donnees: t } = useApi<TableauBord>(avecBlocs && peut.traiter(profil.role) && !profil.compteVide ? "/tableau-de-bord" : null);
   if (!t) return null;
@@ -126,7 +126,8 @@ export function BlocsRubrique({ domaine }: { domaine: string }) {
       </div>
     );
 
-  if (domaine === "mutations")
+  // Les mutations sont dans les demandes de prestations (DG, 14/12/2026)
+  if (domaine === "demandes")
     return (
       <div className="grid gap-4 md:grid-cols-2">
         <Chiffre

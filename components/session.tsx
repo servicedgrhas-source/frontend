@@ -146,6 +146,21 @@ export function Coquille({ children }: { children: ReactNode }) {
       router.replace(window.location.pathname === "/" && !installee ? "/portail" : "/connexion");
       return;
     }
+    // Tout le monde entre par le site public (DG, 14/12/2026), même déjà connecté : à la première
+    // ouverture de l'adresse du site dans ce navigateur, le portail ; « Espace agents » ramène ici.
+    // L'application installée (téléphones, recenseurs) ouvre toujours directement le système.
+    if (window.location.pathname === "/" && !window.matchMedia?.("(display-mode: standalone)").matches) {
+      let vu = true;
+      try {
+        vu = sessionStorage.getItem("dgrhas.portailVu") === "1";
+      } catch {
+        /* stockage fermé : on ne bloque pas l'entrée */
+      }
+      if (!vu) {
+        router.replace("/portail");
+        return;
+      }
+    }
     Promise.all([
       api.get<Profil>("/auth/moi"),
       api.get<Referentiels>("/referentiels"),
@@ -418,16 +433,18 @@ export function Coquille({ children }: { children: ReactNode }) {
           {/* Réduit : ni armoiries ni titre, seulement un peu d'air au-dessus des icônes */}
           <div className="hidden h-5 shrink-0 md:group-data-[reduit=true]/menu:block" aria-hidden />
           <div className="w-64 shrink-0 px-6 pt-7 pb-6 md:group-data-[reduit=true]/menu:hidden">
-            <div className="flex items-center gap-3">
-              <div className="flex size-16 shrink-0 items-center justify-center rounded-2xl bg-white p-1.5 shadow-lg shadow-black/20">
-                <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={56} height={56} className="h-full w-full object-contain" priority />
+            {/* En-tête officiel (DG, 14/12/2026) : chaque ligne soulignée d'un trait, comme sur les
+                en-têtes du ministère ; la dénomination du ministère, puis SIGRHAS */}
+            <div className="flex flex-col items-center text-center leading-tight">
+              <div className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-white p-1.5 shadow-lg shadow-black/20">
+                <Image src="/armoiries.png" alt="Armoiries de la République du Congo" width={48} height={48} className="h-full w-full object-contain" priority />
               </div>
-              {/* Même hauteur que les armoiries : le texte est centré dans les deux sens, à côté d'elles */}
-              <div className="flex h-16 min-w-0 flex-1 flex-col items-center justify-center text-center leading-tight">
-                <div className="text-[10.5px] font-semibold whitespace-nowrap uppercase text-white">République du Congo</div>
-                <div className="mt-1 text-[10px] whitespace-nowrap text-white/45">Unité · Travail · Progrès</div>
-                <div className="mt-1.5 text-[11px] font-bold tracking-wide whitespace-nowrap text-or-400">SIGRHAS-MEPPSA</div>
-              </div>
+              <div className="mt-2.5 text-[10.5px] font-semibold whitespace-nowrap uppercase text-white">République du Congo</div>
+              <div className="mt-0.5 text-[10px] whitespace-nowrap text-white/55">Unité · Travail · Progrès</div>
+              <div className="mt-1.5 h-px w-12 bg-white/40" aria-hidden />
+              <div className="mt-1.5 text-[9.5px] leading-snug font-medium text-white/85">Ministère de l’Enseignement Préscolaire, Primaire, Secondaire et de l’Alphabétisation</div>
+              <div className="mt-1.5 h-px w-12 bg-white/40" aria-hidden />
+              <div className="mt-1.5 text-[11px] font-bold tracking-wide whitespace-nowrap text-or-400">SIGRHAS-MEPPSA</div>
             </div>
           </div>
 

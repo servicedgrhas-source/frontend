@@ -84,7 +84,7 @@ export default function RetardsEchelons() {
   return (
     <div className="space-y-5">
       <EnTete
-        titre="Échelons en retard"
+        titre="Gestion des carrières : échelons en retard"
         sousTitre="Les fonctionnaires (une promotion tous les 2 ans) et les contractuels (un avancement tous les 2 ans et 4 mois) qui auraient dû avancer, d’après la date de leur dernière promotion, leur échelon et leur échelle. Pour préparer la commission administrative paritaire (révision de carrière) sans demander de dossier aux agents."
         actions={
           <div className="no-print flex flex-wrap gap-2">
