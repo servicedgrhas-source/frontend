@@ -1,15 +1,13 @@
 "use client";
 
-import { CalendarClock, ChevronLeft, ChevronRight, Clock, Search, TriangleAlert } from "lucide-react";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { AnalysePresence } from "@/components/presence/analyse-presence";
-import { PointageJour, SOURCE_HORAIRE } from "@/components/presence/pointage-jour";
 import { ChoixStructure, type StructureCourte } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, SaisieDate, Segments, Tableau, Vide } from "@/components/ui";
+import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Saisie, SaisieDate, Segments, Tableau, Vide } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { CYCLE_PRESENCE, STATUTS_PRESENCE } from "@/lib/ecoles";
 
 interface Semaine {
   structure: { id: number; nom: string };
@@ -87,7 +85,6 @@ const heures = (min: number) => {
 };
 
 const dateFr = (d: string) => d.split("-").reverse().join("/");
-const jourCourt = (d: string) => d.slice(8, 10) + "/" + d.slice(5, 7);
 const decaler = (d: string, n: number) => {
   const x = new Date(`${d}T00:00:00Z`);
   x.setUTCDate(x.getUTCDate() + n);
@@ -95,17 +92,16 @@ const decaler = (d: string, n: number) => {
 };
 
 /**
- * Présence du personnel : le chef de structure pointe ses agents (chaque jour, ou en fin de semaine
- * sur sa fiche de présence) puis valide la semaine ; le rapport montre les absences et les
- * structures dont le chef n'a pas pointé.
+ * Gestion des présences (DG, 14/12/2026) : le pointage se fait dans la fiche de chaque agent, par
+ * le chef de sa structure ; ici, le traitement de ce qui est remonté : où l'on s'absente, qui
+ * arrive en retard, les heures dues (décret : 7 h par jour, ou les heures de cours), les semaines
+ * à valider et les structures qui ne pointent pas.
  */
 export default function Presence() {
   const { profil } = useSession();
   const chef = profil.role === "STRUCTURE";
-  // Ouverte depuis une alerte (« ?structure=…&date=… ») : la semaine de l'agent
-  const [vue, setVue] = useState<"jour" | "pointage" | "analyse" | "rapport">(() => (parametre("date") ? "pointage" : "jour"));
-  // Une seule structure pour les quatre onglets (13/12/2026) : choisie une fois, elle suit partout.
-  // Vide : toutes les structures (Retards et absences, Rapport) ; les pointages en demandent une.
+  const [vue, setVue] = useState<"analyse" | "heures" | "rapport">(() => (parametre("vue") === "heures" ? "heures" : parametre("vue") === "rapport" ? "rapport" : "analyse"));
+  // Une seule structure pour les trois onglets : choisie une fois, elle suit partout (vide : toutes)
   const structures = useApi<StructureCourte[]>(chef ? null : "/recensement/structures");
   const [structure, setStructureBrute] = useState(() => (chef ? String(profil.structureId ?? "") : (parametre("structure") ?? "")));
   const setStructure = (x: string) => {
@@ -114,267 +110,99 @@ export default function Presence() {
     const u = new URL(window.location.href);
     if (x) u.searchParams.set("structure", x);
     else u.searchParams.delete("structure");
-    u.searchParams.delete("date");
     window.history.replaceState(null, "", u);
   };
-  /** Depuis le rapport : ouvrir le pointage d'une structure. */
+  /** Depuis le rapport : la semaine et les retards d'une structure. */
   const ouvrir = (id: number) => {
     setStructure(String(id));
-    setVue("pointage");
+    setVue("analyse");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   return (
     <div className="space-y-5">
       <EnTete
         titre="Gestion des présences"
-        sousTitre="Chaque agent a ses heures prévues : son emploi du temps pour un enseignant, sinon ses jours et heures de travail. Le chef de structure note les arrivées et les départs chaque jour (ou pointe en fin de semaine), puis valide la semaine. Retards, départs avant l’heure, cours manqués et absences se lisent dans « Retards et absences »."
+        sousTitre="Le chef de la structure pointe chaque agent dans sa fiche (Personnel › Base du personnel › l’agent › Présence), chaque jour ou en fin de semaine. Ici, le traitement : où l’on s’absente, qui arrive en retard, les heures dues et les semaines à valider."
       />
       {!chef && (
         <Carte titre="Structure">
           {!structures.donnees ? (
             <Chargement texte="Chargement de l’organigramme…" />
           ) : (
-            <>
-              <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide="Toutes les structures" titre="Choisir la structure" />
-              <p className="mt-2 text-[12px] text-zinc-500">
-                Ce choix vaut pour les quatre onglets. Pour pointer, il faut une structure ; « Retards et absences » et « Rapport » montrent toutes les structures tant qu’aucune n’est
-                choisie.
-              </p>
-            </>
+            <ChoixStructure structures={structures.donnees} valeur={structure} changer={setStructure} vide="Toutes les structures" titre="Choisir la structure" />
           )}
         </Carte>
       )}
+      {structure && <SemaineAValider key={structure} structure={structure} />}
       <Segments
         valeur={vue}
         changer={setVue}
         options={[
-          { valeur: "jour", libelle: "Pointage du jour" },
-          { valeur: "pointage", libelle: "Pointage de la semaine" },
           { valeur: "analyse", libelle: "Retards et absences" },
-          { valeur: "rapport", libelle: chef ? "Bilan de ma structure" : "Rapport" },
+          { valeur: "heures", libelle: "Heures dues" },
+          { valeur: "rapport", libelle: chef ? "Bilan de ma structure" : "Structures qui pointent" },
         ]}
       />
-      {/* « key » : changer de structure repart d'une page propre (pointages non enregistrés compris) */}
-      {vue === "jour" ? (
-        <PointageJour key={structure} structure={structure} />
-      ) : vue === "pointage" ? (
-        <Pointage key={structure} structure={structure} />
-      ) : vue === "analyse" ? (
-        <AnalysePresence structure={structure} />
-      ) : (
-        <RapportPresence structure={structure} ouvrir={ouvrir} />
-      )}
+      {vue === "analyse" ? <AnalysePresence structure={structure} /> : vue === "heures" ? <HeuresDues structure={structure} /> : <RapportPresence structure={structure} ouvrir={ouvrir} />}
     </div>
   );
 }
 
 const parametre = (k: string) => (typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(k));
 
-function Pointage({ structure }: { structure: string }) {
-  const { profil } = useSession();
-  const chef = profil.role === "STRUCTURE";
-  // « ?date=… » : ouverte depuis une alerte de présence, sur la semaine de l'agent
+/**
+ * La semaine d'une structure : qui n'est pas encore pointé (lien vers sa fiche) et la validation
+ * par le chef, qui clôt la semaine et fait tomber les alertes.
+ */
+function SemaineAValider({ structure }: { structure: string }) {
   const [date, setDate] = useState(() => parametre("date") ?? "");
-  const s = useApi<Semaine>(structure ? `/presence/semaine?structure=${structure}${date ? `&date=${date}` : ""}` : null);
-  const [changes, setChanges] = useState<Record<string, string>>({});
+  const s = useApi<Semaine>(`/presence/semaine?structure=${structure}${date ? `&date=${date}` : ""}`);
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
-  const [horaire, setHoraire] = useState<Semaine["agents"][number] | null>(null);
-  const [heuresDe, setHeuresDe] = useState<Semaine["agents"][number] | null>(null);
-  const cle = (a: number, d: string) => `${a}|${d}`;
-  const valeur = (a: Semaine["agents"][number], d: string) => changes[cle(a.id, d)] ?? a.saisies[d]?.statut ?? "";
-  const nbChanges = Object.keys(changes).length;
-
-  async function enregistrer() {
-    if (!s.donnees || !nbChanges) return true;
-    setErreur(null);
-    try {
-      await api.put("/presence/semaine", {
-        structureId: Number(structure),
-        saisies: Object.entries(changes).map(([k, statut]) => {
-          const [agentId, d] = k.split("|");
-          const avant = s.donnees!.agents.find((a) => a.id === Number(agentId))?.saisies[d];
-          return { agentId: Number(agentId), date: d, statut: statut || null, motif: avant?.motif ?? null, arrivee: avant?.arrivee ?? null, depart: avant?.depart ?? null };
-        }),
-      });
-      setChanges({});
-      s.recharger();
-      return true;
-    } catch (e) {
-      setErreur((e as Error).message);
-      return false;
-    }
-  }
-  /** Toutes les cases attendues et vides (jusqu'à aujourd'hui, ou seulement aujourd'hui) : présent. */
-  function toutPresent(seulementAujourdhui: boolean) {
-    if (!s.donnees) return;
-    const g = s.donnees;
-    const n: Record<string, string> = { ...changes };
-    for (const a of g.agents)
-      g.dates.forEach((d, i) => {
-        if (!a.attendus[i] || d > g.aujourdhui || (seulementAujourdhui && d !== g.aujourdhui)) return;
-        if (!valeur(a, d)) n[cle(a.id, d)] = "PRESENT";
-      });
-    setChanges(n);
-  }
-
-  const changerSemaine = (n: number) => {
-    if (nbChanges && !confirm("Des pointages ne sont pas enregistrés : changer de semaine quand même ?")) return;
-    setChanges({});
-    setDate(decaler(s.donnees?.lundi ?? new Date().toISOString().slice(0, 10), n));
-  };
-
+  const g = s.donnees;
+  // Agents avec des journées attendues, passées et vides
+  const aPointer = (g?.agents ?? [])
+    .map((a) => ({ a, jours: g!.dates.map((d, i) => (a.attendus[i] && d <= g!.aujourdhui && !a.saisies[d] ? i : -1)).filter((i) => i >= 0) }))
+    .filter((x) => x.jours.length);
   return (
     <>
-      {chef && !profil.structureId && <Alerte>Votre compte n’est rattaché à aucune structure : demandez à l’administrateur de l’indiquer.</Alerte>}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
-      {erreur && <Alerte>{erreur}</Alerte>}
       {s.erreur && <Alerte>{s.erreur}</Alerte>}
-      {!chef && !structure && (
-        <Vide>
-          <span className="block font-medium text-zinc-600">Pour pointer, choisissez une structure en haut de la page.</span>
-          Sa semaine s’affichera alors ici, agent par agent, pour pointer chaque jour.
-        </Vide>
-      )}
-      {structure && !s.donnees && !s.erreur && <Chargement texte="Chargement de la semaine de la structure…" />}
-      {s.donnees && (
+      {erreur && <Alerte>{erreur}</Alerte>}
+      {g && (
         <Carte
-          titre={`${s.donnees.structure.nom} — semaine du ${dateFr(s.donnees.lundi)}`}
+          titre={`${g.structure.nom} — semaine du ${dateFr(g.lundi)}`}
           actions={
             <div className="flex items-center gap-1">
-              <BoutonIcone libelle="Semaine précédente" onClick={() => changerSemaine(-7)}>
+              <BoutonIcone libelle="Semaine précédente" onClick={() => setDate(decaler(g.lundi, -7))}>
                 <ChevronLeft />
               </BoutonIcone>
-              <BoutonIcone libelle="Semaine suivante" disabled={decaler(s.donnees.lundi, 7) > s.donnees.aujourdhui} onClick={() => changerSemaine(7)}>
+              <BoutonIcone libelle="Semaine suivante" disabled={decaler(g.lundi, 7) > g.aujourdhui} onClick={() => setDate(decaler(g.lundi, 7))}>
                 <ChevronRight />
               </BoutonIcone>
             </div>
           }
         >
-          <div className="-mt-2 mb-3 flex flex-wrap items-center gap-2 text-[12px] text-zinc-500">
-            {s.donnees.validee && (
+          <div className="-mt-2 flex flex-wrap items-center gap-2 text-[12px]">
+            <Badge ton="gris">{g.agents.length} agent(s) en poste</Badge>
+            {g.validee ? (
               <Badge ton="vert">
-                Semaine validée par {s.donnees.validee.par} le {new Date(s.donnees.validee.le).toLocaleDateString("fr-FR")} : plus modifiable
+                Validée par {g.validee.par} le {new Date(g.validee.le).toLocaleDateString("fr-FR")}
               </Badge>
+            ) : g.manquantes ? (
+              <Badge ton="jaune">{g.manquantes} journée(s) attendue(s) pas encore pointée(s)</Badge>
+            ) : (
+              <Badge ton="vert">Tout est pointé</Badge>
             )}
-            {/* Une semaine validée est close : ce qui n'y est pas pointé le reste */}
-            {!s.donnees.validee && s.donnees.manquantes > 0 && <Badge ton="jaune">{s.donnees.manquantes} journée(s) attendue(s) à pointer</Badge>}
-            {!s.donnees.validee && !s.donnees.manquantes && <Badge ton="gris">Pas encore validée</Badge>}
-            <span className={s.donnees.validee ? "hidden" : ""}>
-              Touchez une case pour passer de vide à{" "}
-              {CYCLE_PRESENCE.filter(Boolean)
-                .map((k) => `${STATUTS_PRESENCE[k].court} (${STATUTS_PRESENCE[k].libelle.toLowerCase()})`)
-                .join(", ")}
-              . Les jours grisés ne sont pas des jours de travail de l’agent.
-            </span>
-          </div>
-          {!s.donnees.agents.length ? (
-            <Vide>
-              Aucun agent en poste rattaché à cette structure. Les agents se rattachent dans leur fiche (
-              <Link href="/personnel/agents" className="text-marque-700 underline">
-                Base du personnel
-              </Link>
-              ).
-            </Vide>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[34rem] border-separate border-spacing-1 text-[13px]">
-                <thead>
-                  <tr>
-                    <th className="text-left text-[12px] font-medium text-zinc-500">Agent</th>
-                    {s.donnees.dates.map((d, i) => (
-                      <th key={d} className={`w-14 text-center text-[11px] font-medium ${d === s.donnees!.aujourdhui ? "text-marque-700" : "text-zinc-500"}`}>
-                        {s.donnees!.jours[i].slice(0, 3)}
-                        <div className="text-[10px] font-normal">{jourCourt(d)}</div>
-                      </th>
-                    ))}
-                    <th className="min-w-36 text-left text-[11px] font-medium text-zinc-500">Semaine</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {s.donnees.agents.map((a) => (
-                    <tr key={a.id}>
-                      <td className="pr-2">
-                        <div className="flex items-center gap-1">
-                          <Link href={`/personnel/agents/${a.id}`} className="font-medium hover:underline">
-                            {a.nomComplet}
-                          </Link>
-                          <BoutonIcone libelle="Jours et heures de travail" onClick={() => setHoraire(a)}>
-                            <CalendarClock />
-                          </BoutonIcone>
-                          {!s.donnees!.validee && (
-                            <BoutonIcone libelle="Heures d’arrivée et de départ de la semaine" onClick={() => setHeuresDe(a)}>
-                              <Clock />
-                            </BoutonIcone>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          {[a.fonction, `heures : ${SOURCE_HORAIRE[a.source]}`].filter(Boolean).join(" · ")}
-                        </div>
-                      </td>
-                      {s.donnees!.dates.map((d, i) => {
-                        const v = valeur(a, d);
-                        const futur = d > s.donnees!.aujourdhui;
-                        const modifie = cle(a.id, d) in changes;
-                        return (
-                          <td key={d} className="text-center">
-                            <button
-                              type="button"
-                              disabled={futur || !!s.donnees!.validee}
-                              title={v ? STATUTS_PRESENCE[v].libelle : a.attendus[i] ? "À pointer" : "Pas un jour de travail"}
-                              onClick={() => setChanges((c) => ({ ...c, [cle(a.id, d)]: CYCLE_PRESENCE[(CYCLE_PRESENCE.indexOf(v) + 1) % CYCLE_PRESENCE.length] }))}
-                              className={`h-9 w-full rounded-lg text-[12px] font-semibold transition ${
-                                v ? STATUTS_PRESENCE[v].classe : a.attendus[i] ? (futur ? "bg-zinc-50" : "bg-white ring-1 ring-zinc-300") : "bg-zinc-100 text-zinc-300"
-                              } ${modifie ? "ring-2 ring-encre/40" : ""} disabled:cursor-not-allowed`}
-                            >
-                              {v ? STATUTS_PRESENCE[v].court : a.attendus[i] && !futur ? "·" : ""}
-                            </button>
-                            {/* Heures notées et retard de la journée */}
-                            {!modifie && a.saisies[d]?.arrivee && (
-                              <div className="mt-0.5 text-[10px] leading-tight text-zinc-500 tabular-nums">
-                                {a.saisies[d].arrivee}
-                                {a.saisies[d].depart ? `–${a.saisies[d].depart}` : ""}
-                                {!!a.saisies[d].retard && <div className="text-or-700">+{a.saisies[d].retard} min</div>}
-                              </div>
-                            )}
-                          </td>
-                        );
-                      })}
-                      <td className="align-top text-[11px] leading-snug text-zinc-600">
-                        <div>
-                          {a.bilan.joursAbsent ? <span className="font-medium text-rouge-600">{a.bilan.joursAbsent} absence(s)</span> : "aucune absence"} sur {a.bilan.joursAttendus} jour(s)
-                        </div>
-                        {a.bilan.minutesPrevues !== null && (
-                          <div className="tabular-nums">
-                            {heures(a.bilan.minutesFaites ?? 0)} / {heures(a.bilan.minutesPrevues)}
-                            {!!a.bilan.minutesRetard && <span className="text-or-700"> · {a.bilan.minutesRetard} min de retard</span>}
-                          </div>
-                        )}
-                        {a.bilan.alertes.map((x) => (
-                          <div key={x.code} className="mt-0.5 flex items-start gap-1 font-medium text-rouge-600">
-                            <TriangleAlert className="mt-px size-3 shrink-0" /> {x.texte}
-                          </div>
-                        ))}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {!!s.donnees.agents.length && !s.donnees.validee && (
-            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-              <Bouton onClick={() => toutPresent(true)}>Tous présents aujourd’hui</Bouton>
-              <Bouton onClick={() => toutPresent(false)}>Compléter la semaine : présents</Bouton>
-              <Bouton disabled={!nbChanges} onClick={async () => (await enregistrer()) && setMessage("Pointages enregistrés.")}>
-                Enregistrer{nbChanges ? ` (${nbChanges})` : ""}
-              </Bouton>
+            {!!g.alertes && <Badge ton="rouge">{g.alertes} alerte(s)</Badge>}
+            {!g.validee && !!g.agents.length && (
               <Bouton
                 variante="principal"
+                className="ml-auto"
                 onClick={async () => {
-                  if (!(await enregistrer())) return;
+                  setErreur(null);
                   try {
-                    const r = await api.post<{ alertes: { agent: string; alertes: AlertePresence[] }[] }>("/presence/semaine/valider", { structureId: Number(structure), date: s.donnees!.lundi });
+                    const r = await api.post<{ alertes: { agent: string; alertes: AlertePresence[] }[] }>("/presence/semaine/valider", { structureId: Number(structure), date: g.lundi });
                     setMessage(
                       r.alertes.length
                         ? `Semaine validée. ${r.alertes.length} agent(s) en alerte : ${r.alertes.map((x) => `${x.agent} (${x.alertes.map((a) => a.texte.toLowerCase()).join(" ; ")})`).join(" · ")}.`
@@ -388,189 +216,203 @@ function Pointage({ structure }: { structure: string }) {
               >
                 Valider la semaine
               </Bouton>
-            </div>
+            )}
+          </div>
+          {!g.validee && !!aPointer.length && (
+            <details className="mt-3">
+              <summary className="cursor-pointer text-[12px] font-medium text-zinc-600">À pointer dans leur fiche ({aPointer.length} agent(s))</summary>
+              <ul className="mt-2 grid gap-1 sm:grid-cols-2">
+                {aPointer.map(({ a, jours }) => (
+                  <li key={a.id} className="text-[12px]">
+                    <Link href={`/personnel/agents/${a.id}?semaine=${g.lundi}#presence`} className="font-medium text-marque-700 hover:underline">
+                      {a.nomComplet}
+                    </Link>{" "}
+                    <span className="text-zinc-500">{jours.map((i) => g.jours[i].slice(0, 3).toLowerCase()).join(", ")}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </Carte>
-      )}
-      {heuresDe && s.donnees && (
-        <HeuresSemaine
-          agent={heuresDe}
-          semaine={s.donnees}
-          statuts={Object.fromEntries(s.donnees.dates.map((d) => [d, valeur(heuresDe, d)]))}
-          structureId={Number(structure)}
-          fermer={() => setHeuresDe(null)}
-          apres={() => {
-            // Les cases de cet agent sont enregistrées avec leurs heures
-            setChanges((c) => Object.fromEntries(Object.entries(c).filter(([k]) => !k.startsWith(`${heuresDe.id}|`))));
-            setHeuresDe(null);
-            s.recharger();
-          }}
-        />
-      )}
-      {horaire && s.donnees && (
-        <Horaire
-          agent={horaire}
-          structureId={Number(structure)}
-          jours={s.donnees.jours}
-          fermer={() => setHoraire(null)}
-          apres={() => {
-            setHoraire(null);
-            s.recharger();
-          }}
-        />
       )}
     </>
   );
 }
 
-/**
- * Heures d'arrivée et de départ d'un agent pour chaque jour où il est venu (facultatives) : elles
- * donnent ses retards et ses heures faites dans la semaine. Arrivé après l'heure prévue : en retard.
- */
-function HeuresSemaine({
-  agent,
-  semaine,
-  statuts,
-  structureId,
-  fermer,
-  apres,
-}: {
-  agent: Semaine["agents"][number];
-  semaine: Semaine;
-  statuts: Record<string, string>;
+interface LigneHeures {
+  agentId: number;
+  nomComplet: string;
+  fonction: string | null;
+  enseignant: boolean;
   structureId: number;
-  fermer: () => void;
-  apres: () => void;
-}) {
-  const venus = semaine.dates.filter((d) => ["PRESENT", "RETARD"].includes(statuts[d] ?? "") && d <= semaine.aujourdhui);
-  const [h, setH] = useState<Record<string, { arrivee: string; depart: string }>>(() =>
-    Object.fromEntries(venus.map((d) => [d, { arrivee: agent.saisies[d]?.arrivee ?? "", depart: agent.saisies[d]?.depart ?? "" }])),
-  );
-  const [erreur, setErreur] = useState<string | null>(null);
-  const prevu = (d: string) => agent.prevu?.[String(semaine.dates.indexOf(d) + 1)];
-  return (
-    <Modale titre={`Heures de la semaine — ${agent.nomComplet}`} ouverte fermer={fermer}>
-      <p className="mb-3 text-[12px] text-zinc-500">
-        Pour chaque jour où l’agent est venu : son heure d’arrivée et son heure de départ (facultatives). Arrivé après l’heure prévue, il est noté en retard ; les heures faites comptent pour
-        l’alerte « moins de la moitié des heures ».
-      </p>
-      {!venus.length ? (
-        <Vide>Aucun jour pointé « présent » ou « en retard » cette semaine : pointez d’abord ses jours de présence.</Vide>
-      ) : (
-        <div className="space-y-2">
-          <div className="grid grid-cols-[8rem_1fr_1fr] gap-2 text-[11px] font-medium text-zinc-400">
-            <span />
-            <span>Arrivée</span>
-            <span>Départ</span>
-          </div>
-          {venus.map((d) => (
-            <div key={d} className="grid grid-cols-[8rem_1fr_1fr] items-center gap-2">
-              <div className="text-[13px]">
-                {semaine.jours[semaine.dates.indexOf(d)]} {jourCourt(d)}
-                {prevu(d)?.debut && (
-                  <div className="text-[11px] text-zinc-400">
-                    prévu {prevu(d)!.debut}–{prevu(d)!.fin}
-                  </div>
-                )}
-              </div>
-              <Saisie type="time" aria-label="Heure d’arrivée" value={h[d]?.arrivee ?? ""} onChange={(e) => setH((x) => ({ ...x, [d]: { ...x[d], arrivee: e.target.value } }))} />
-              <Saisie type="time" aria-label="Heure de départ" value={h[d]?.depart ?? ""} onChange={(e) => setH((x) => ({ ...x, [d]: { ...x[d], depart: e.target.value } }))} />
-            </div>
-          ))}
-          {erreur && <Alerte>{erreur}</Alerte>}
-        </div>
-      )}
-      <div className="mt-5 flex justify-end gap-2">
-        <Bouton onClick={fermer}>Annuler</Bouton>
-        {!!venus.length && (
-          <Bouton
-            variante="principal"
-            onClick={async () => {
-              setErreur(null);
-              try {
-                await api.put("/presence/semaine", {
-                  structureId,
-                  saisies: venus.map((d) => ({
-                    agentId: agent.id,
-                    date: d,
-                    statut: statuts[d],
-                    motif: agent.saisies[d]?.motif ?? null,
-                    arrivee: h[d]?.arrivee || null,
-                    depart: h[d]?.depart || null,
-                  })),
-                });
-                apres();
-              } catch (e) {
-                setErreur((e as Error).message);
-              }
-            }}
-          >
-            Enregistrer les heures
-          </Bouton>
-        )}
-      </div>
-    </Modale>
-  );
+  structure: string;
+  attendus: number;
+  pointes: number;
+  nonPointes: number;
+  retards: number;
+  absencesNonJustifiees: number;
+  absencesJustifiees: number;
+  coursManques: number;
+  minutesPrevues: number;
+  minutesDues: number;
+  minutesJustifiees: number;
 }
 
-/** Jours et heures de travail d'un agent (un professeur ne vient pas tous les jours). */
-function Horaire({ agent, structureId, jours, fermer, apres }: { agent: Semaine["agents"][number]; structureId: number; jours: string[]; fermer: () => void; apres: () => void }) {
-  const [h, setH] = useState<Record<string, { debut: string | null; fin: string | null }>>(
-    agent.horaire && Object.keys(agent.horaire).length ? agent.horaire : Object.fromEntries([1, 2, 3, 4, 5].map((j) => [String(j), { debut: "07:30", fin: "14:00" }])),
+/**
+ * Heures dues (décret) : pour chaque agent, les heures prévues et non faites sur la période
+ * (retards, départs avant l'heure, cours manqués, absences non justifiées), par structure ou par agent.
+ */
+function HeuresDues({ structure }: { structure: string }) {
+  const { profil, refs } = useSession();
+  const central = !["STRUCTURE", "DDEPPSA"].includes(profil.role);
+  const [du, setDu] = useState(`${AUJOURDHUI.slice(0, 8)}01`);
+  const [au, setAu] = useState(AUJOURDHUI);
+  const [departement, setDepartement] = useState("");
+  const [par, setPar] = useState<"structure" | "agent">(structure ? "agent" : "structure");
+  const [recherche, setRecherche] = useState("");
+  const r = useApi<{ du: string; au: string; reglages: { debutDefaut: string; finDefaut: string }; agents: LigneHeures[] }>(
+    `/presence/analyse?du=${du}&au=${au}${structure ? `&structure=${structure}` : departement ? `&departement=${departement}` : ""}`,
   );
-  const [erreur, setErreur] = useState<string | null>(null);
+  const mots = plat(recherche).split(/\s+/).filter(Boolean);
+  const agents = (r.donnees?.agents ?? []).filter((l) => !mots.length || mots.every((m) => plat(`${l.nomComplet} ${l.structure} ${l.fonction ?? ""}`).includes(m)));
+  const total = (k: keyof LigneHeures) => agents.reduce((n, l) => n + (Number(l[k]) || 0), 0);
+  const taux = (dues: number, prevues: number) => (prevues ? `${((100 * dues) / prevues).toFixed(2).replace(".", ",")} %` : "—");
+  const parStructure = [...agents.reduce((m, l) => {
+    const x = m.get(l.structureId) ?? { id: l.structureId, nom: l.structure, agents: 0, avecDues: 0, prevues: 0, dues: 0, absences: 0, nonPointes: 0 };
+    x.agents++;
+    if (l.minutesDues) x.avecDues++;
+    x.prevues += l.minutesPrevues;
+    x.dues += l.minutesDues;
+    x.absences += l.absencesNonJustifiees;
+    x.nonPointes += l.nonPointes;
+    m.set(l.structureId, x);
+    return m;
+  }, new Map<number, { id: number; nom: string; agents: number; avecDues: number; prevues: number; dues: number; absences: number; nonPointes: number }>()).values()].sort((a, b) => b.dues - a.dues || a.nom.localeCompare(b.nom));
+  const parAgent = [...agents].sort((a, b) => b.minutesDues - a.minutesDues || a.nomComplet.localeCompare(b.nomComplet));
   return (
-    <Modale titre={`Jours et heures de travail — ${agent.nomComplet}`} ouverte fermer={fermer}>
-      <p className="mb-3 text-[12px] text-zinc-500">
-        Cochez les jours où l’agent est attendu et ses heures (l’administration du lundi au vendredi, parfois le samedi). Pour un enseignant qui a des cours dans l’emploi du temps, ce sont ses cours
-        qui comptent : du début de son premier cours à la fin de son dernier. Sans emploi du temps ni horaire saisi, il est attendu aux heures par défaut, du lundi au vendredi.
-      </p>
-      <div className="space-y-2">
-        {jours.map((j, i) => {
-          const k = String(i + 1);
-          const x = h[k];
-          return (
-            <div key={k} className="grid grid-cols-[7rem_1fr_1fr] items-center gap-2">
-              <label className="flex items-center gap-2 text-[13px]">
-                <input
-                  type="checkbox"
-                  checked={!!x}
-                  onChange={(e) =>
-                    setH((y) => {
-                      const n = { ...y };
-                      if (e.target.checked) n[k] = { debut: "07:30", fin: "14:00" };
-                      else delete n[k];
-                      return n;
-                    })
-                  }
-                />
-                {j}
-              </label>
-              <Saisie type="time" disabled={!x} value={x?.debut ?? ""} onChange={(e) => setH((y) => ({ ...y, [k]: { ...y[k], debut: e.target.value } }))} />
-              <Saisie type="time" disabled={!x} value={x?.fin ?? ""} onChange={(e) => setH((y) => ({ ...y, [k]: { ...y[k], fin: e.target.value } }))} />
+    <div className="space-y-5">
+      <Carte titre="Période">
+        <div className="grid gap-3 md:grid-cols-4">
+          <Champ libelle="Du">
+            <SaisieDate aria-label="Début de la période" value={du} onChange={(v) => v && setDu(v)} />
+          </Champ>
+          <Champ libelle="Au">
+            <SaisieDate aria-label="Fin de la période" value={au} onChange={(v) => v && setAu(v > AUJOURDHUI ? AUJOURDHUI : v)} />
+          </Champ>
+          {central && !structure && (
+            <Champ libelle="Département">
+              <Liste value={departement} onChange={(e) => setDepartement(e.target.value)} vide="Tous" options={refs.departements.map((x) => ({ valeur: String(x.id), libelle: x.nom }))} />
+            </Champ>
+          )}
+        </div>
+        <p className="mt-3 text-[12px] text-zinc-500">
+          Heures dues : les heures prévues et non faites, d’après le décret. Prévues : 7 h par jour pour l’administration
+          {r.donnees ? ` (${r.donnees.reglages.debutDefaut}–${r.donnees.reglages.finDefaut} sans horaire saisi)` : ""}, ses heures de cours pour un enseignant. Dues : retards, départs avant l’heure,
+          cours manqués et absences non justifiées. Une absence justifiée ne se doit pas ; une journée non pointée ne compte pas.
+        </p>
+      </Carte>
+      {r.erreur ? (
+        <Alerte>{r.erreur}</Alerte>
+      ) : !r.donnees ? (
+        <Chargement texte="Calcul des heures prévues et des heures faites…" />
+      ) : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <Chiffre libelle="Heures dues" valeur={heures(total("minutesDues"))} ton={total("minutesDues") ? "rouge" : undefined} detail={`${taux(total("minutesDues"), total("minutesPrevues"))} des heures prévues`} />
+            <Chiffre libelle="Heures prévues (journées pointées)" valeur={heures(total("minutesPrevues"))} detail={`${agents.length} agent(s)`} />
+            <Chiffre libelle="Agents qui doivent des heures" valeur={agents.filter((l) => l.minutesDues).length} detail={`sur ${agents.length}`} />
+            <Chiffre libelle="Journées non pointées" valeur={total("nonPointes")} ton={total("nonPointes") ? "jaune" : undefined} detail="pas comptées : à pointer dans les fiches" />
+          </div>
+          <Carte titre={par === "structure" ? "Par structure" : "Par agent"}>
+            <div className="mb-3 flex flex-wrap items-center gap-3">
+              <Segments
+                valeur={par}
+                changer={setPar}
+                options={[
+                  { valeur: "structure", libelle: "Par structure" },
+                  { valeur: "agent", libelle: "Par agent" },
+                ]}
+              />
+              <div className="relative min-w-64 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-zinc-400" aria-hidden />
+                <Saisie value={recherche} onChange={(e) => setRecherche(e.target.value)} placeholder="Rechercher un agent, une structure…" className="pl-9" />
+              </div>
             </div>
-          );
-        })}
-        {erreur && <Alerte>{erreur}</Alerte>}
-      </div>
-      <div className="mt-5 flex justify-end gap-2">
-        <Bouton onClick={fermer}>Annuler</Bouton>
-        <Bouton
-          variante="principal"
-          onClick={async () => {
-            setErreur(null);
-            try {
-              await api.put(`/presence/horaires/${agent.id}`, { structureId, jours: h });
-              apres();
-            } catch (e) {
-              setErreur((e as Error).message);
-            }
-          }}
-        >
-          Enregistrer
-        </Bouton>
-      </div>
-    </Modale>
+            {!agents.length ? (
+              <Vide>Aucun pointage dans la période : les chefs pointent leurs agents dans leur fiche.</Vide>
+            ) : par === "structure" ? (
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Structure</th>
+                    <th className="text-right">Agents</th>
+                    <th className="text-right">Qui doivent des heures</th>
+                    <th className="text-right">Heures dues</th>
+                    <th className="text-right">Part des heures prévues</th>
+                    <th className="text-right">Absences non justifiées</th>
+                    <th className="text-right">Journées non pointées</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {parStructure.map((x) => (
+                    <tr key={x.id}>
+                      <td>
+                        <button
+                          type="button"
+                          className="text-left font-medium text-marque-700 hover:underline"
+                          onClick={() => {
+                            setRecherche(x.nom);
+                            setPar("agent");
+                          }}
+                        >
+                          {x.nom}
+                        </button>
+                      </td>
+                      <td className="text-right tabular-nums">{x.agents}</td>
+                      <td className="text-right tabular-nums">{x.avecDues}</td>
+                      <td className={`text-right font-semibold tabular-nums ${x.dues ? "text-rouge-600" : ""}`}>{heures(x.dues)}</td>
+                      <td className="text-right tabular-nums">{taux(x.dues, x.prevues)}</td>
+                      <td className="text-right tabular-nums">{x.absences}</td>
+                      <td className="text-right tabular-nums">{x.nonPointes}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Tableau>
+            ) : (
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Agent</th>
+                    <th className="text-right">Heures dues</th>
+                    <th className="text-right">Prévues</th>
+                    <th className="text-right">Retards</th>
+                    <th className="text-right">Absences non justifiées</th>
+                    <th className="text-right">Cours manqués</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {parAgent.slice(0, 500).map((l) => (
+                    <tr key={`${l.structureId}-${l.agentId}`}>
+                      <td>
+                        <Link href={`/personnel/agents/${l.agentId}#presence`} className="font-medium text-marque-700 hover:underline">
+                          {l.nomComplet}
+                        </Link>
+                        <div className="text-[11px] text-zinc-400">{[l.fonction, l.structure].filter(Boolean).join(" · ")}</div>
+                      </td>
+                      <td className={`text-right font-semibold tabular-nums ${l.minutesDues ? "text-rouge-600" : ""}`}>{heures(l.minutesDues)}</td>
+                      <td className="text-right tabular-nums">{heures(l.minutesPrevues)}</td>
+                      <td className="text-right tabular-nums">{l.retards}</td>
+                      <td className="text-right tabular-nums">{l.absencesNonJustifiees}</td>
+                      <td className="text-right tabular-nums">{l.enseignant ? l.coursManques : "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Tableau>
+            )}
+          </Carte>
+        </>
+      )}
+    </div>
   );
 }
 
@@ -662,7 +504,7 @@ function RapportPresence({ structure, ouvrir }: { structure: string; ouvrir: (id
           </div>
           <Carte titre="Par structure">
             <p className="-mt-2 mb-3 text-[12px] leading-relaxed text-zinc-500">
-              Chaque semaine, le chef de la structure pointe ses agents puis <strong>valide la semaine</strong> (onglet « Pointage de la semaine »). Agents : ceux en poste (les seuls que l’on
+              Chaque semaine, le chef de la structure pointe ses agents puis <strong>valide la semaine</strong> (dans la fiche de chaque agent). Agents : ceux en poste (les seuls que l’on
               pointe). Journées attendues : les jours de travail de chaque agent (son emploi du temps, sinon son horaire, sinon du lundi au vendredi), depuis la mise en service de la présence.
               Le pointage dit si le chef pointe vraiment ; la présence ne compte que les journées pointées. La dernière colonne donne les semaines terminées qu’il n’a pas encore validées. Les
               retards en minutes, les départs avant l’heure et les cours manqués sont dans « Retards et absences ».
@@ -748,7 +590,7 @@ function RapportPresence({ structure, ouvrir }: { structure: string; ouvrir: (id
                   {lignes.slice(0, nb).map((s) => (
                     <tr key={s.id}>
                       <td>
-                        <button type="button" onClick={() => ouvrir(s.id)} className="text-left font-medium text-marque-700 hover:underline" title="Ouvrir son pointage de la semaine">
+                        <button type="button" onClick={() => ouvrir(s.id)} className="text-left font-medium text-marque-700 hover:underline" title="Voir sa semaine et ses retards">
                           {s.nom}
                         </button>
                         <div className="text-[11px] text-zinc-400">{s.departement ?? ""}</div>

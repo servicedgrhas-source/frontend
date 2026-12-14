@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Competences, ModaleEvaluation, type Evaluation } from "@/components/recensement/evaluation";
+import { Competences, type Evaluation } from "@/components/recensement/evaluation";
 import { ChoixStructure, type StructureCourte } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Chargement, Chiffre, EnTete, Liste, Saisie, Segments, Tableau, Vide } from "@/components/ui";
@@ -52,12 +52,17 @@ interface Campagne {
     annulations: Evaluation["annulations"];
   }[];
   decisions: Record<string, string[]>;
+  parStructure: { id: number | null; nom: string | null; total: number; evalues: number; brouillons: number; moyenne: number | null; aSuivre: number }[];
 }
 const virgule = (n: number | null) => (n === null ? "—" : String(n).replace(".", ","));
 /** « 3 (19 %) » : l'effectif et sa part des agents évalués. */
 const part = (n: number, sur: number) => (sur ? `${Math.round((100 * n) / sur)} %` : "—");
 
-/** Campagne d'évaluation de l'année : qui est évalué, la répartition, les profils à suivre. */
+/**
+ * Gestion des évaluations (DG, 14/12/2026) : le chef évalue chaque agent dans sa fiche ; ici, le
+ * traitement de la campagne de l'année : qui est évalué, la répartition, les structures en retard,
+ * les profils à suivre.
+ */
 export default function Evaluations() {
   const { profil } = useSession();
   const chef = profil.role === "STRUCTURE";
@@ -70,22 +75,15 @@ export default function Evaluations() {
   const [recherche, setRecherche] = useState("");
   const [page, setPage] = useState(1);
   const [annee, setAnnee] = useState("");
-  const [evaluer, setEvaluer] = useState<Campagne["lignes"][number] | null>(null);
-  // Agents évalués pendant la séance : ils restent à leur place dans la liste, même hors du filtre (DG, 11/12/2026)
-  const [gardes, setGardes] = useState<number[]>([]);
-  const filtrer = () => {
-    setGardes([]);
-    setPage(1);
-  };
+  const filtrer = () => setPage(1);
   useEffect(() => {
     const t = setTimeout(() => {
       setRecherche(q);
       setPage(1);
-      setGardes([]);
     }, 300);
     return () => clearTimeout(t);
   }, [q]);
-  const c = useApi<Campagne>(`/evaluations?structure=${structure}&etat=${etat}&appreciation=${encodeURIComponent(appreciation)}&q=${encodeURIComponent(recherche)}&page=${page}&annee=${annee}&garder=${gardes.join(",")}`);
+  const c = useApi<Campagne>(`/evaluations?structure=${structure}&etat=${etat}&appreciation=${encodeURIComponent(appreciation)}&q=${encodeURIComponent(recherche)}&page=${page}&annee=${annee}`);
   // L'année en cours et les quatre précédentes (une évaluation par an)
   const anneeCourante = Number(new Date().getFullYear());
   const annees = [0, 1, 2, 3, 4].map((i) => String(anneeCourante - i));
@@ -95,7 +93,7 @@ export default function Evaluations() {
     <div className="space-y-5">
       <EnTete
         titre="Gestion des évaluations"
-        sousTitre="Une fois par an, le chef immédiat (école, inspection, direction, service…) note la compétence professionnelle et la compétence sociale de chacun de ses agents, de 1 (très faible) à 5 (excellent). La moyenne est 2,5 : en dessous, l’agent est à suivre."
+        sousTitre="Une fois par an, le chef immédiat évalue chacun de ses agents dans sa fiche (Évaluations) : compétence professionnelle et compétence sociale, de 1 (très faible) à 5 (excellent). Ici, le traitement : qui est évalué, la répartition, les structures en retard, les agents à suivre (sous 2,5, la moyenne)."
       />
       <div className="flex flex-wrap items-end gap-3">
         <div>
@@ -222,6 +220,52 @@ export default function Evaluations() {
               </p>
             </Carte>
           )}
+          {!structure && c.donnees.parStructure.length > 1 && (
+            <Carte titre="Par structure">
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Structure</th>
+                    <th className="text-right">Agents</th>
+                    <th className="text-right">Évalués</th>
+                    <th className="text-right">Brouillons</th>
+                    <th className="text-right">Moyenne sur 5</th>
+                    <th className="text-right">À suivre</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {c.donnees.parStructure.slice(0, 200).map((x) => (
+                    <tr key={x.id ?? 0}>
+                      <td>
+                        {x.id ? (
+                          <button
+                            type="button"
+                            className="text-left font-medium text-marque-700 hover:underline"
+                            title="Voir les agents de cette structure"
+                            onClick={() => {
+                              setStructure(String(x.id));
+                              filtrer();
+                            }}
+                          >
+                            {x.nom}
+                          </button>
+                        ) : (
+                          <span className="text-zinc-500">Sans lieu de service</span>
+                        )}
+                      </td>
+                      <td className="text-right tabular-nums">{x.total}</td>
+                      <td className={`text-right tabular-nums ${x.evalues < x.total ? "text-or-700" : "text-marque-700"}`}>
+                        {x.evalues} <span className="text-zinc-400">({part(x.evalues, x.total)})</span>
+                      </td>
+                      <td className="text-right tabular-nums">{x.brouillons || ""}</td>
+                      <td className="text-right tabular-nums">{virgule(x.moyenne)}</td>
+                      <td className={`text-right tabular-nums ${x.aSuivre ? "font-semibold text-rouge-600" : ""}`}>{x.aSuivre || ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Tableau>
+            </Carte>
+          )}
           <Carte titre="Agents">
             <div className="mb-3 grid gap-3 sm:grid-cols-[1fr_20rem]">
               <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Rechercher un agent…" />
@@ -282,9 +326,9 @@ export default function Evaluations() {
                       </td>
                       <td className="text-[12px] text-zinc-600">{l.decision ?? ""}</td>
                       <td className="text-right">
-                        <Bouton variante={l.evaluationId ? "discret" : "secondaire"} onClick={() => setEvaluer(l)}>
-                          {!l.evaluationId ? "Évaluer" : l.valideeLe ? "Voir" : "Reprendre"}
-                        </Bouton>
+                        <Link href={`/personnel/agents/${l.id}#evaluations`} className="text-[12px] font-medium whitespace-nowrap text-marque-700 hover:underline">
+                          {!l.evaluationId ? "Évaluer dans sa fiche" : l.valideeLe ? "Voir dans sa fiche" : "Reprendre dans sa fiche"}
+                        </Link>
                       </td>
                     </tr>
                   ))}
@@ -301,39 +345,6 @@ export default function Evaluations() {
             </div>
           </Carte>
         </>
-      )}
-      {evaluer && c.donnees && (
-        <ModaleEvaluation
-          agentId={evaluer.id}
-          nom={evaluer.nomComplet}
-          annee={c.donnees.annee}
-          existante={
-            evaluer.evaluationId
-              ? {
-                  competenceProfessionnelle: evaluer.competenceProfessionnelle ?? undefined,
-                  competenceSociale: evaluer.competenceSociale ?? undefined,
-                  decision: evaluer.decision,
-                  date: evaluer.date ?? undefined,
-                  commentaireProfessionnel: evaluer.commentaireProfessionnel,
-                  commentaireSocial: evaluer.commentaireSocial,
-                  id: evaluer.evaluationId,
-                  valideeLe: evaluer.valideeLe,
-                  valideePar: evaluer.valideePar,
-                  avisDgrhas: evaluer.avisDgrhas,
-                  viseeLe: evaluer.viseeLe,
-                  viseePar: evaluer.viseePar,
-                  annulations: evaluer.annulations,
-                }
-              : null
-          }
-          decisions={c.donnees.decisions}
-          fermer={() => setEvaluer(null)}
-          apres={() => {
-            // La fenêtre reste ouverte ; derrière, la ligne se met à jour à sa place
-            if (!gardes.includes(evaluer.id)) setGardes([...gardes, evaluer.id]);
-            else c.recharger();
-          }}
-        />
       )}
     </div>
   );

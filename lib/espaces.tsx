@@ -156,7 +156,7 @@ export const ESPACES: Espace[] = [
     cle: "recrutement",
     titre: "Recrutement FP",
     icone: UserPlus,
-    resume: "Des candidats retenus jusqu’au retour des textes de la FP.",
+    resume: "Les candidats retenus par la commission, le quota de chaque catégorie et le suivi des dossiers jusqu’au retour des textes de la Fonction Publique.",
     description: "Le recrutement à la Fonction Publique : des candidats retenus par la commission jusqu’au retour des textes, avec la gestion du quota.",
     circuit: "Saisie → contrôle → validation du DG → envoi à la FP → réception des textes",
     rubriques: [
@@ -207,7 +207,7 @@ export const ESPACES: Espace[] = [
     cle: "affectations",
     titre: "Affectations",
     icone: ClipboardCheck,
-    resume: "Des textes reçus de la FP jusqu’aux notes d’affectation.",
+    resume: "Les textes reçus de la Fonction Publique, les lots à placer par département et par école, jusqu’aux notes d’affectation signées.",
     description: "Des textes reçus de la FP jusqu’aux notes d’affectation.",
     circuit: "Dates de signature du lot → compléter chaque personne → préparer les notes",
     rubriques: [
@@ -248,7 +248,7 @@ export const ESPACES: Espace[] = [
     cle: "enrolement",
     titre: "Volontaires et communautaires",
     icone: HandHeart,
-    resume: "L’enrôlement chaque année, la bourse et le pointage chaque mois.",
+    resume: "L’enrôlement des volontaires chaque année, leur bourse et la liste des communautaires chaque mois, et le pointage du bottin.",
     description: "La gestion des volontaires et des communautaires : chaque année on enrôle les volontaires (campagne, dossiers, notes de service), chaque mois on paie leur bourse. Les communautaires ont aussi leur liste de paiement mensuelle (sans note ni vague). Le guide ci-dessous dit, étape par étape, quoi faire, qui le fait et où.",
     rubriques: [
       {
@@ -378,7 +378,7 @@ export const ESPACES: Espace[] = [
     cle: "personnel",
     titre: "Base du personnel",
     icone: ClipboardList,
-    resume: "Une fiche par agent, du recensement jusqu’à la retraite.",
+    resume: "Une seule fiche par agent (fonctionnaire, contractuel, volontaire, communautaire), avec ses pièces et son parcours, jusqu’à la retraite.",
     description:
       "La base générale du personnel : une seule fiche par personne (fonctionnaire, contractuel, volontaire, communautaire), avec ses pièces et son historique. Les autres modules l’alimentent : chaque volontaire du registre y a sa fiche, et le recensement la complète et la met à jour.",
     circuit: "Recensement (saisie, import, scans) → Contrôles → Fiches complètes",
@@ -508,7 +508,7 @@ export const ESPACES: Espace[] = [
     cle: "nominations",
     titre: "Nominations",
     icone: Award,
-    resume: "Les cadres de gestion des établissements et des inspections.",
+    resume: "Les directeurs, proviseurs, économes, inspecteurs… : la DDEPPSA propose, la DGRHAS décide, puis viennent les notes de nomination.",
     description:
       "Les nominations des cadres de gestion des établissements et des inspections : directeurs, directeurs des études, surveillants généraux, économes, proviseurs, intendants, inspecteurs, conseillers pédagogiques… Chaque année, la DDEPPSA propose (reconduire, muter, promouvoir, permuter, relever), la DGRHAS décide, puis les notes de service.",
     circuit: "Reprise de l’année précédente → propositions des DDEPPSA → décision DGRHAS → notes de nomination → signature",
@@ -540,7 +540,7 @@ export const ESPACES: Espace[] = [
     cle: "demandes",
     titre: "Demandes de prestations",
     icone: FilePlus2,
-    resume: "Les demandes des agents, du dépôt à l’acte signé.",
+    resume: "Les demandes des agents (mutations, attestations, congés…), suivant le circuit d’approbation de la DGRHAS, du dépôt à l’acte signé.",
     description: "Les demandes des agents (mutations, affectations, nominations…, d’après les circuits d’approbation de la DGRHAS) : de leur dépôt à l’acte signé.",
     circuit: "Dépôt par la structure ou sur le portail → avis → décision → acte",
     rubriques: [
@@ -947,7 +947,7 @@ export const POLES: Pole[] = [
     titre: "Personnel",
     icone: Users,
     description:
-      "Tout ce qui touche aux agents du ministère : leur base et leur recensement, leur recrutement à la Fonction Publique, leurs affectations et mutations, les volontaires et communautaires, et leurs demandes.",
+      "Tout ce qui touche aux agents du ministère : leur base et leur recensement, leur recrutement à la Fonction Publique, leurs affectations et nominations, les volontaires et communautaires, et leurs demandes (mutations comprises).",
     espaces: ["personnel", "recrutement", "affectations", "nominations", "enrolement", "demandes"],
   },
 ];

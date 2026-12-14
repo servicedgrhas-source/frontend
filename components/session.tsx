@@ -819,7 +819,7 @@ function PanneauAlertes({ fermer, aller }: { fermer: () => void; aller: (href: s
         type="button"
         onClick={() => {
           fermer();
-          aller(`/personnel/presence?structure=${a.structureId}&date=${a.lundi}`);
+          aller(`/personnel/agents/${a.agentId}?semaine=${a.lundi}#presence`);
         }}
         className={cx("w-full rounded-2xl px-3 py-2 text-left text-[13px] transition hover:bg-zinc-50", deuxSemaines(a) ? "bg-rouge-100/60" : "bg-or-100/40")}
       >

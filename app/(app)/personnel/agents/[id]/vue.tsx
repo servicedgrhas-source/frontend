@@ -25,6 +25,7 @@ import {
 import { PhotoProfil, PrisePhoto, envoyerPhotoAgent } from "@/components/photo";
 import { ProblemesFiche } from "@/components/recensement/anomalies";
 import { CarteCarriere } from "@/components/recensement/carriere";
+import { CartePresence } from "@/components/presence/presence-agent";
 import { CarteEvaluations } from "@/components/recensement/evaluation";
 import { ModaleDoublons } from "@/components/doublons";
 import { useSession } from "@/components/session";
@@ -629,8 +630,15 @@ function Formulaire({
 
       {a && <Parcours c={c} fiche={fiche!} recharger={recharger} />}
 
+      {/* Le chef pointe et évalue l'agent depuis sa fiche (DG, 14/12/2026) */}
+      {a && <CartePresence key={`presence-${a.id}`} agentId={a.id} structureId={a.structureId ?? null} />}
+
       {/* Au-dessus du dossier de carrière (DG, 09/12/2026) */}
-      {a && <CarteEvaluations agentId={a.id} nom={a.nomComplet} />}
+      {a && (
+        <div id="evaluations" className="scroll-mt-24">
+          <CarteEvaluations agentId={a.id} nom={a.nomComplet} />
+        </div>
+      )}
 
       {a && (
         <div id="bloc-carriere" className="scroll-mt-24 transition-shadow">

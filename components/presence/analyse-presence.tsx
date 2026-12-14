@@ -293,7 +293,7 @@ export function AnalysePresence({ structure }: { structure: string }) {
               />
             </div>
             {!lignes.length ? (
-              <Vide>{d.agents.length ? "Aucun agent ne correspond à la recherche ou aux filtres choisis." : "Aucun pointage dans la période : les chefs de structure pointent dans « Pointage du jour » ou « Pointage de la semaine »."}</Vide>
+              <Vide>{d.agents.length ? "Aucun agent ne correspond à la recherche ou aux filtres choisis." : "Aucun pointage dans la période : les chefs de structure pointent leurs agents dans leur fiche (Présence)."}</Vide>
             ) : (
               <div className="overflow-x-auto">
                 <Tableau>
@@ -390,7 +390,7 @@ function Reglages({ r, fermer, apres }: { r: ReglagesPresence; fermer: () => voi
         {champ("PRESENCE_RETARD_GRAVE", "Retard important (minutes)", "Signalé en rouge (60 : « 1 h de retard ou plus »).")}
         {champ("PRESENCE_RETARDS_FREQUENTS", "Souvent en retard : à partir de… retards", "Sur la période choisie.")}
         {champ("PRESENCE_ABSENCES_FREQUENTES", "Souvent absent : à partir de… absences", "Absences non justifiées, sur la période.")}
-        {champ("PRESENCE_HORAIRE_DEFAUT", "Heures par défaut (lundi à vendredi)", "Sans emploi du temps ni horaire saisi. Ex. 07:30-14:00")}
+        {champ("PRESENCE_HORAIRE_DEFAUT", "Heures par défaut (lundi à vendredi)", "Sans emploi du temps ni horaire saisi. Ex. 07:30-14:30 (7 h par jour)")}
       </div>
       {erreur && (
         <div className="mt-3">
