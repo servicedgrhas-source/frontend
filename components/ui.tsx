@@ -747,7 +747,7 @@ export function Tableau({
     <div className={cx("-mx-1 overflow-x-auto", className)}>
       <table
         className={cx(
-          "w-full border-separate border-spacing-0 text-left text-[13px] [&_td]:border-b [&_td]:border-zinc-100 [&_td]:px-3 [&_td]:py-3 [&_th]:px-3 [&_th]:pb-3 [&_th]:text-[11px] [&_th]:font-medium [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-zinc-400 [&_tbody_tr]:transition-colors [&_tbody_tr]:duration-200 [&_tbody_tr:hover]:bg-zinc-50/80 [&_tbody_tr:last-child_td]:border-b-0",
+          "w-full border-separate border-spacing-0 text-left text-[13px] [&_td]:border-b [&_td]:border-zinc-100 [&_td]:px-3 [&_td]:py-3 [&_th]:px-3 [&_th]:pb-3 [&_th]:text-[11px] [&_th]:font-medium [&_th]:uppercase [&_th]:tracking-wider [&_th]:text-zinc-400 [&_tbody_tr]:transition-colors [&_tbody_tr]:duration-200 [&_tbody_tr:hover]:bg-marque-50 [&_tbody_tr:hover_td]:border-marque-100 [&_tbody_tr:last-child_td]:border-b-0",
           fixe && "table-fixed",
         )}
       >

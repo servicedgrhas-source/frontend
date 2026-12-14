@@ -1299,6 +1299,8 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
           <QuotaBeneficiaire
             quota={v.quota}
             cycle={regle?.cycle ?? null}
+            departementId={v.departementId}
+            diplomeCode={v.diplomeCode}
             origine={v.origineBrute}
             viaMembre={false}
             ficheId={fiche?.id}

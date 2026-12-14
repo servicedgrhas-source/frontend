@@ -661,6 +661,13 @@ export const ESPACES: Espace[] = [
         explication: "Le type d’une école vient de son cycle : CEP, EP, CEG, LEG, CA, puis son nom propre (« EP MINANGOU LAURENT »). Mettre toutes les écoles à la règle, voir les doublons et les écoles sans cycle.",
       },
       {
+        href: "/ecoles/autre-inspection",
+        libelle: "Écoles sous une autre inspection",
+        icone: Route,
+        visible: traiter,
+        explication: "Les écoles rattachées à l’inspection d’un autre cycle (un CEG sous une IEPA…) : les mettre sous l’ICEG, l’ILZ ou l’IP de leur département, ou créer celle qui manque.",
+      },
+      {
         groupe: "Besoins en personnel",
         href: "/ecoles/besoins",
         libelle: "Besoins en enseignants",
