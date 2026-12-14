@@ -12,6 +12,7 @@ interface DossierEnCours {
   horsLimite: boolean;
   lieu: string | null;
   diplome: string;
+  promotion?: string | null;
   cycle: string | null;
   specialite: string | null;
   souhaite1: string | null;
@@ -33,6 +34,7 @@ const colonnes = (aDecider: boolean): ColonneImprimee<DossierEnCours>[] => [
   { titre: "Âge", largeur: 4, valeur: (l) => (l.age === null ? "—" : <span className={l.horsLimite ? "font-bold text-red-700" : ""}>{l.age}</span>), droite: true },
   { titre: "Lieu de naissance", largeur: 7, valeur: (l) => l.lieu ?? "—" },
   { titre: "Diplôme", largeur: 8, valeur: (l) => l.diplome },
+  { titre: "Promotion", largeur: 6, valeur: (l) => l.promotion ?? "—" },
   { titre: "Cycle", largeur: 6, valeur: (l) => l.cycle ?? "—" },
   { titre: "Spécialité", largeur: 7, valeur: (l) => l.specialite ?? "—" },
   { titre: "Département souhaité 1", largeur: 6, valeur: (l) => l.souhaite1 ?? "—" },

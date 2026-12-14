@@ -10,6 +10,7 @@ interface NonRetenu {
   age: number | null;
   horsLimite: boolean;
   diplome: string;
+  promotion?: string | null;
   cycle: string | null;
   specialite?: string | null;
   souhaite1?: string | null;
@@ -28,6 +29,7 @@ const COLONNES: ColonneImprimee<NonRetenu>[] = [
   { titre: "Date de naissance", largeur: 9, valeur: (l) => l.naissance || "—" },
   { titre: "Âge", largeur: 5, valeur: (l) => (l.age === null ? "—" : <span className={l.horsLimite ? "font-bold text-red-700" : ""}>{l.age}</span>), droite: true },
   { titre: "Diplôme", largeur: 11, valeur: (l) => l.diplome },
+  { titre: "Promotion", largeur: 6, valeur: (l) => l.promotion ?? "—" },
   { titre: "Cycle", largeur: 8, valeur: (l) => l.cycle ?? "—" },
   { titre: "Spécialité", largeur: 9, valeur: (l) => l.specialite ?? "—" },
   { titre: "Département souhaité 1", largeur: 7, valeur: (l) => l.souhaite1 ?? "—" },

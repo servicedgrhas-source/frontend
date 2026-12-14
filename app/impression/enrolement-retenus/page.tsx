@@ -11,6 +11,7 @@ interface Retenu {
   horsLimite: boolean;
   lieu: string | null;
   diplome: string;
+  promotion?: string | null;
   cycle: string | null;
   departement: string | null;
   etablissement: string | null;
@@ -28,6 +29,7 @@ const COLONNES: ColonneImprimee<Retenu>[] = [
   { titre: "Âge", largeur: 5, valeur: age, droite: true },
   { titre: "Lieu de naissance", largeur: 10, valeur: (l) => l.lieu ?? "—" },
   { titre: "Diplôme", largeur: 12, valeur: (l) => l.diplome },
+  { titre: "Promotion", largeur: 6, valeur: (l) => l.promotion ?? "—" },
   { titre: "Cycle · spécialité", largeur: 13, valeur: (l) => l.cycle ?? "—" },
   { titre: "Département retenu", largeur: 10, valeur: (l) => l.departement ?? "à placer" },
   { titre: "Établissement", largeur: 14, valeur: (l) => l.etablissement ?? "—" },
