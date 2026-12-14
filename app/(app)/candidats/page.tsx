@@ -30,6 +30,14 @@ type Fiche = Agent & {
   /** Fiche de la base du personnel choisie à la saisie. */
   agentRecenseId?: number | null;
   vagueNumero?: number | null;
+  /** Promotion (volontaires) et première prise de service : départagent une même vague. */
+  promotion?: number | null;
+  datePriseService?: string | null;
+  /** Calculés par le système : ancienneté depuis la prise de service, groupe du quota, rang. */
+  anciennete?: string | null;
+  groupe?: "VOLONTAIRE" | "COMMUNAUTAIRE" | "ADMINISTRATIF";
+  groupeLibelle?: string;
+  priorite?: { rang: number; sur: number } | null;
   /** Rendu à la création : une vague récente passe avant des vagues plus anciennes. */
   avertissementVague?: string | null;
 };
@@ -50,7 +58,22 @@ interface PersonneBase {
   registre: string | null;
   candidat: string | null;
   presentable: boolean;
+  promotion: number | null;
+  datePriseService: string | null;
 }
+/** Ancienneté depuis la prise de service, au jour : « 5 ans et 2 mois ». */
+function ancienneteDe(date: string): string | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  const [a1, m1, j1] = date.split("-").map(Number);
+  const [a2, m2, j2] = aujourdhui().split("-").map(Number);
+  const mois = (a2 - a1) * 12 + (m2 - m1) - (j2 < j1 ? 1 : 0);
+  if (mois < 0) return null;
+  const a = Math.floor(mois / 12);
+  const m = mois % 12;
+  if (!a && !m) return "moins d’un mois";
+  return [a ? `${a} an${a > 1 ? "s" : ""}` : null, m ? `${m} mois` : null].filter(Boolean).join(" et ");
+}
+const VAGUES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 const vagueLisible = (n: number | null | undefined) => (n ? `${n}${n === 1 ? "re" : "e"} vague` : n === 0 ? "avant la 1re vague" : "vague inconnue");
 type Etat = "A_CONTROLER" | "CONTROLEE" | "VALIDEE" | "TRANSMISE" | "CONTENTIEUX";
 type Compteurs = { aControler: number; controlees: number; validees: number; transmises: number; contentieux: number };
@@ -345,6 +368,7 @@ export default function SaisieCandidats() {
                     <div className="text-[11px] text-zinc-400">
                       {f.feuille === "QUOTA_AUTRES" ? "Quota « Autres »" : `Quota ${f.quota ?? ""} · ${f.statut ?? ""} · ${f.lotCommission ?? "sans lot"}`}
                     </div>
+                    <Criteres f={f} />
                   </td>
                   <td className="space-y-1 text-[12px]">
                     <div className="text-zinc-500">Saisie par {f.saisiePar ?? "—"}</div>
@@ -735,6 +759,8 @@ interface RapportImport {
   contentieux: number;
   aCompleter: number;
   ressemblances: number;
+  /** Lignes complétées (vague, promotion, prise de service) par la fiche du personnel. */
+  completeesParLePersonnel?: number;
   avecTexte: number;
   ignoreesAvecTexte: number;
   exemplesTexte: { nom: string; texte: string; lot: string | null }[];
@@ -843,7 +869,8 @@ function ImportListe({ apres }: { apres: () => void }) {
             {rapport.dejaPresentes ? `, ${rapport.dejaPresentes} déjà dans la base (ignorées)` : ""}
             {rapport.tropJeunes ? `, ${rapport.tropJeunes} refusée(s) car moins de 18 ans` : ""}
             {rapport.contentieux ? `, ${rapport.contentieux} en contentieux (âge)` : ""}
-            {rapport.aCompleter ? `, ${rapport.aCompleter} à compléter (diplôme, département ou date illisible)` : ""}
+            {rapport.aCompleter ? `, ${rapport.aCompleter} à compléter (diplôme, département, date, vague ou promotion illisible)` : ""}
+            {rapport.completeesParLePersonnel ? `, ${rapport.completeesParLePersonnel} complétée(s) par la base du personnel (vague, promotion ou prise de service)` : ""}
             {rapport.ressemblances ? `, ${rapport.ressemblances} qui ressemblent à une personne déjà enregistrée` : ""}
             {rapport.ignoreesAvecTexte ? `, ${rapport.ignoreesAvecTexte} non créée(s) car leur arrêté ou décret est déjà arrivé` : ""}.
             {!!rapport.feuillesIgnorees?.length && (
@@ -928,6 +955,9 @@ interface Valeurs {
   observation: string;
   agentRecenseId: string;
   personneBase: string;
+  vagueNumero: string;
+  promotion: string;
+  datePriseService: string;
 }
 
 function valeursDe(f?: Fiche): Valeurs {
@@ -950,6 +980,9 @@ function valeursDe(f?: Fiche): Valeurs {
     observation: f?.observation ?? "",
     agentRecenseId: f?.agentRecenseId ? String(f.agentRecenseId) : "",
     personneBase: f?.agentRecenseId ? `${f.nomComplet}${f.vagueNumero ? ` · ${vagueLisible(f.vagueNumero)}` : ""}` : "",
+    vagueNumero: f?.vagueNumero !== null && f?.vagueNumero !== undefined ? String(f.vagueNumero) : "",
+    promotion: f?.promotion ? String(f.promotion) : "",
+    datePriseService: f?.datePriseService ?? "",
   };
 }
 
@@ -1023,6 +1056,10 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
   const limite = regle?.categorie === "I" ? reglages.limiteCatI : reglages.limite;
   const memeNaissance = doublons.filter((d) => d.bloquant);
   const diplomes = [...refs.regles].sort((a, b) => a.libelle.localeCompare(b.libelle, "fr"));
+  // Groupe du quota : administratif (cycle Administration), sinon d'après le statut
+  const groupe = regle?.cycle === "ADMINISTRATION" ? "administratifs" : v.statut === "Volontaire" ? "volontaires" : "communautaires";
+  const avecPromotion = groupe === "volontaires";
+  const anciennete = ancienneteDe(v.datePriseService);
   const lotChoisi = lots?.lots.find((l) => l.lot === v.lotCommission && (l.nature === "MIXTE") === (v.lotNature === "MIXTE"));
 
   async function enregistrer(e: React.FormEvent | null, forcer = false) {
@@ -1054,6 +1091,9 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
       observation: v.observation || null,
       forcerDoublon: forcer,
       agentRecenseId: v.agentRecenseId ? Number(v.agentRecenseId) : null,
+      vagueNumero: v.vagueNumero !== "" ? Number(v.vagueNumero) : null,
+      promotion: avecPromotion && v.promotion ? Number(v.promotion) : null,
+      datePriseService: v.datePriseService || null,
     };
     try {
       const f = fiche ? await api.put<Fiche>(`/candidats/${fiche.id}`, corps) : await api.post<Fiche>("/candidats", corps);
@@ -1062,7 +1102,7 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
           `Fiche de ${f.nomComplet} enregistrée${f.numeroOrdre ? ` (n° d’ordre ${f.numeroOrdre}, ${f.lotCommission ?? "sans lot"})` : ""}. Vous pouvez saisir le candidat suivant.${f.avertissementVague ? ` Attention : ${f.avertissementVague}` : ""}`,
         );
         // On garde la liste, le quota, le département, le statut, le lot et la date de dépôt
-        setV((s) => ({ ...s, numeroOrdre: "", nomComplet: "", dateNaissance: "", lieuNaissance: "", observation: "", lieuServiceBrut: "", origineBrute: "", agentRecenseId: "", personneBase: "" }));
+        setV((s) => ({ ...s, numeroOrdre: "", nomComplet: "", dateNaissance: "", lieuNaissance: "", observation: "", lieuServiceBrut: "", origineBrute: "", agentRecenseId: "", personneBase: "", vagueNumero: "", promotion: "", datePriseService: "" }));
         setDoublons([]);
         champNom.current?.focus();
       }
@@ -1086,7 +1126,7 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
 
       <ChercherDansLaBase
         choisie={v.agentRecenseId ? v.personneBase : null}
-        retirer={() => setV((s) => ({ ...s, agentRecenseId: "", personneBase: "" }))}
+        retirer={() => setV((s) => ({ ...s, agentRecenseId: "", personneBase: "", vagueNumero: "", promotion: "", datePriseService: "" }))}
         choisir={(p) =>
           setV((s) => ({
             ...s,
@@ -1099,6 +1139,9 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
             departementId: p.departementId ? String(p.departementId) : s.departementId,
             lieuServiceBrut: p.lieuService ?? s.lieuServiceBrut,
             statut: p.statut === "VOLONTAIRE" ? "Volontaire" : "Communautaire",
+            vagueNumero: p.vague !== null ? String(p.vague) : "",
+            promotion: p.promotion ? String(p.promotion) : "",
+            datePriseService: p.datePriseService ?? "",
             lotCommission: "",
             lotNature: "",
           }))
@@ -1144,13 +1187,13 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
         <>
             <Champ
               libelle={meppsa ? "Statut" : "Statut (facultatif)"}
-              aide={
+              aide={`${
                 v.agentRecenseId
                   ? "Repris de la base du personnel"
                   : meppsa
                     ? "Hors de la base : communautaire (un volontaire se choisit dans la base)"
                     : "Laissé vide : « Autres »"
-              }
+              }${regle && v.statut ? `. Compté dans les places des ${groupe}${groupe === "administratifs" ? " (diplôme du cycle Administration)" : ""}` : ""}`}
             >
               <Liste
                 disabled={!!v.agentRecenseId}
@@ -1212,6 +1255,34 @@ function FormulaireCandidat({ fiche, apres, annuler }: { fiche?: Fiche; apres: (
               <Saisie inputMode="numeric" value={v.numeroOrdre} onChange={(e) => maj("numeroOrdre", e.target.value.replace(/\D/g, ""))} placeholder={meppsa && prochain ? String(prochain) : ""} />
             </Champ>
         </>
+        <Champ
+          libelle="Vague"
+          bulle={
+            <>
+              À places égales, la <strong>vague la plus ancienne</strong> passe d’abord ; dans une même vague, la <strong>promotion</strong> (volontaires),
+              puis l’<strong>ancienneté</strong>.
+            </>
+          }
+          aide={v.agentRecenseId && v.vagueNumero !== "" ? "Reprise de la base du personnel" : "Facultatif (souvent vide pour un communautaire)"}
+        >
+          <Liste
+            value={v.vagueNumero}
+            onChange={(e) => maj("vagueNumero", e.target.value)}
+            vide="— Non précisée —"
+            options={VAGUES.map((n) => ({ valeur: String(n), libelle: n === 0 ? "Avant la 1re vague (avant 2019)" : vagueLisible(n) }))}
+          />
+        </Champ>
+        {avecPromotion && (
+          <Champ libelle="Promotion" aide={v.agentRecenseId && v.promotion ? "Reprise de la base du personnel" : "Année de sortie de l’école (volontaires)"}>
+            <Saisie inputMode="numeric" maxLength={4} value={v.promotion} onChange={(e) => maj("promotion", e.target.value.replace(/\D/g, ""))} placeholder="Ex. 2019" />
+          </Champ>
+        )}
+        <Champ
+          libelle="Date de prise de service"
+          aide={anciennete ? `Ancienneté : ${anciennete} (calculée par le système)` : v.agentRecenseId && v.datePriseService ? "Reprise de la base du personnel" : "Facultatif — donne l’ancienneté"}
+        >
+          <Saisie type="date" value={v.datePriseService} max={aujourdhui()} onChange={(e) => maj("datePriseService", e.target.value)} />
+        </Champ>
         <Champ libelle="Date de dépôt du dossier" aide="L’âge minimum s’apprécie à cette date">
           <Saisie type="date" value={v.dateDepot} onChange={(e) => maj("dateDepot", e.target.value)} />
         </Champ>
@@ -1290,6 +1361,30 @@ function cycleLisible(c: string) {
   return { PRESCOLAIRE: "Préscolaire", PRIMAIRE: "Primaire", COLLEGE: "Collège", LYCEE: "Lycée", ALPHABETISATION: "Alphabétisation", ADMINISTRATION: "Administration" }[c] ?? c;
 }
 
+/** Vague, promotion, ancienneté et rang de priorité dans le groupe (volontaires, communautaires, administratifs) et le cycle. */
+function Criteres({ f }: { f: Fiche }) {
+  const morceaux = [
+    f.vagueNumero !== null && f.vagueNumero !== undefined ? vagueLisible(f.vagueNumero) : null,
+    f.promotion ? `promo ${f.promotion}` : null,
+    f.anciennete ? `${f.anciennete} d’ancienneté` : null,
+  ].filter(Boolean);
+  if (!morceaux.length && !f.priorite) return null;
+  return (
+    <div className="text-[11px] text-zinc-500">
+      {morceaux.join(" · ")}
+      {f.priorite && (
+        <span
+          className="ml-1 rounded bg-zinc-100 px-1 font-medium text-zinc-600"
+          title="Rang dans le quota, parmi les candidats du même groupe et du même cycle : vague la plus ancienne d’abord, puis promotion (volontaires), puis ancienneté"
+        >
+          priorité {f.priorite.rang}/{f.priorite.sur} · {f.groupeLibelle?.toLowerCase()}
+          {f.cycle && f.groupe !== "ADMINISTRATIF" ? ` du ${f.cycle.toLowerCase()}` : ""}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function ListeDoublons({ liste }: { liste: Doublon[] }) {
   return (
     <ul className="mt-1.5 space-y-0.5 text-[12px]">
@@ -1332,6 +1427,16 @@ function ControleFiche({ fiche, fermer, apres }: { fiche: Fiche; fermer: () => v
     ["Département · lieu de service", `${fiche.departement?.nom ?? "—"}${fiche.lieuServiceBrut ? ` · ${fiche.lieuServiceBrut}` : ""}`],
     ["Liste", fiche.feuille === "QUOTA_AUTRES" ? "Quota « Autres »" : `MEPPSA · quota ${fiche.quota} · n° d’ordre ${fiche.numeroOrdre}`],
     ["Statut · lot", [fiche.statut, fiche.lotCommission].filter(Boolean).join(" · ") || "—"],
+    [
+      "Vague · promotion · prise de service",
+      [
+        fiche.vagueNumero !== null && fiche.vagueNumero !== undefined ? vagueLisible(fiche.vagueNumero) : null,
+        fiche.promotion ? `promotion ${fiche.promotion}` : null,
+        fiche.datePriseService ? `prise de service le ${dateCourte(fiche.datePriseService)}${fiche.anciennete ? ` (${fiche.anciennete} d’ancienneté)` : ""}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ") || "—",
+    ],
     ["Origine du dossier", fiche.origineBrute ?? "—"],
     ["Observation", fiche.observation ?? "—"],
     ["Saisie par", fiche.saisiePar ?? "—"],

@@ -26,12 +26,23 @@ interface Tableau {
   perimetre: string;
   libelle: string;
   pointIndiciaire: number;
-  enveloppe: { montantAnnuel: number; placesCatI: number | null; placesCatII: number | null; placesCatIII: number | null; modifiePar: string | null } | null;
+  enveloppe: {
+    montantAnnuel: number;
+    placesCatI: number | null;
+    placesCatII: number | null;
+    placesCatIII: number | null;
+    placesVolontaires: number | null;
+    placesCommunautaires: number | null;
+    placesAdministratifs: number | null;
+    modifiePar: string | null;
+  } | null;
   total: { effectif: number; mensuel: number; annuel: number };
   reste: number | null;
   taux: number | null;
   etapes: { etape: string; libelle: string; effectif: number; annuel: number }[];
   categories: { categorie: string; effectif: number; places: number | null; mensuel: number; annuel: number }[];
+  /** Volontaires, communautaires, administratifs (diplôme du cycle Administration). */
+  groupes: { groupe: string; libelle: string; effectif: number; places: number | null; annuel: number }[];
   diplomes: { diplome: string; categorie: string | null; echelle: number | null; indice: number | null; effectif: number; contractuels: number; mensuel: number; annuel: number }[];
   sansIndice: number;
   contentieux: number;
@@ -472,6 +483,7 @@ function Incidences({ quota }: { quota: string }) {
           )}
 
           <div className="grid gap-5 xl:grid-cols-[1fr_22rem]">
+            <div className="space-y-5">
             <Carte titre="Par catégorie : places autorisées et recrutés">
               <Tableau>
                 <thead>
@@ -509,6 +521,37 @@ function Incidences({ quota }: { quota: string }) {
                 </tbody>
               </Tableau>
             </Carte>
+            <Carte titre="Par groupe : volontaires, communautaires, administratifs">
+              <Tableau>
+                <thead>
+                  <tr>
+                    <th>Groupe</th>
+                    <th className="text-right">Places du quota</th>
+                    <th className="text-right">Recrutés</th>
+                    <th className="text-right">Écart</th>
+                    <th className="text-right">Incidence annuelle</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {d.groupes.map((g) => {
+                    const ecart = g.places === null ? null : g.places - g.effectif;
+                    return (
+                      <tr key={g.groupe}>
+                        <td className="font-medium">
+                          {g.libelle}
+                          {g.groupe === "ADMINISTRATIF" && <div className="text-[11px] font-normal text-zinc-400">Diplôme du cycle Administration</div>}
+                        </td>
+                        <td className="text-right tabular-nums">{f(g.places)}</td>
+                        <td className="text-right tabular-nums">{f(g.effectif)}</td>
+                        <td className="text-right">{ecart === null ? "—" : <Badge ton={ecart < 0 ? "rouge" : "vert"}>{ecart < 0 ? `${-ecart} de trop` : `${ecart} libre(s)`}</Badge>}</td>
+                        <td className="text-right font-medium tabular-nums">{f(g.annuel)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </Tableau>
+            </Carte>
+            </div>
             <FormEnveloppe tableau={d} apres={t.recharger} />
           </div>
 
@@ -581,6 +624,9 @@ function FormEnveloppe({ tableau, apres }: { tableau: Tableau; apres: () => void
     i: e?.placesCatI?.toString() ?? "",
     ii: e?.placesCatII?.toString() ?? "",
     iii: e?.placesCatIII?.toString() ?? "",
+    vol: e?.placesVolontaires?.toString() ?? "",
+    com: e?.placesCommunautaires?.toString() ?? "",
+    adm: e?.placesAdministratifs?.toString() ?? "",
   });
   const [msg, setMsg] = useState<{ ton: "vert" | "rouge"; texte: string } | null>(null);
   const chiffres = (s: string) => s.replace(/\D/g, "");
@@ -598,6 +644,20 @@ function FormEnveloppe({ tableau, apres }: { tableau: Tableau; apres: () => void
             </Champ>
           ))}
         </div>
+        <div className="grid grid-cols-3 gap-2">
+          {(
+            [
+              ["vol", "Places volontaires"],
+              ["com", "Places communautaires"],
+              ["adm", "Places administratifs"],
+            ] as const
+          ).map(([k, libelle]) => (
+            <Champ key={k} libelle={libelle}>
+              <Saisie inputMode="numeric" value={v[k]} onChange={(x) => setV({ ...v, [k]: chiffres(x.target.value) })} />
+            </Champ>
+          ))}
+        </div>
+        <p className="text-[11px] text-zinc-400">Administratifs : candidats dont le diplôme est du cycle Administration. Laissez vide : pas de limite pour ce groupe.</p>
         {msg && <Alerte ton={msg.ton}>{msg.texte}</Alerte>}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-zinc-400">{e?.modifiePar ? `Modifiée par ${e.modifiePar}` : ""}</span>
@@ -605,7 +665,15 @@ function FormEnveloppe({ tableau, apres }: { tableau: Tableau; apres: () => void
             variante="principal"
             onClick={async () => {
               try {
-                await api.put(`/pilotage/enveloppe/${tableau.perimetre}`, { montantAnnuel: Number(v.montant || 0), placesCatI: n(v.i), placesCatII: n(v.ii), placesCatIII: n(v.iii) });
+                await api.put(`/pilotage/enveloppe/${tableau.perimetre}`, {
+                  montantAnnuel: Number(v.montant || 0),
+                  placesCatI: n(v.i),
+                  placesCatII: n(v.ii),
+                  placesCatIII: n(v.iii),
+                  placesVolontaires: n(v.vol),
+                  placesCommunautaires: n(v.com),
+                  placesAdministratifs: n(v.adm),
+                });
                 setMsg({ ton: "vert", texte: "Enveloppe enregistrée." });
                 apres();
               } catch (err) {
