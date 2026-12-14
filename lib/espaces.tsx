@@ -757,6 +757,13 @@ export const ESPACES: Espace[] = [
         explication: "Jusqu’à 4 fichiers Excel comparés entre eux et avec la base : doublons, mêmes personnes, homonymes. Une vérification : rien n’est enregistré.",
       },
       {
+        href: "/rapprochement?onglet=recrutables",
+        libelle: "Qui peut être recruté ?",
+        icone: UserCheck,
+        visible: traiter,
+        explication: "Un fichier Excel vérifié dans toutes les bases : déjà recruté (affecté, en attente de texte), volontaire ou communautaire pas encore recruté, inconnu ; règle d’âge appliquée. La vérification est gardée : on la retrouve en revenant.",
+      },
+      {
         href: "/rapprochement?onglet=doublons",
         libelle: "Rapprochement et détection des doublons",
         icone: ScanSearch,
