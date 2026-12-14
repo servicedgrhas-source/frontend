@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowRightLeft, MapPin, Stamp, UsersRound } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChoixEtablissement } from "@/components/choix-etablissement";
 import { ChangerNote, EcrireSpecialite, PastilleSpecialite, SpecialitesACompleter } from "@/components/enrolement/changer-note";
 import { CelluleAge, type Enrole, FicheEnrole, SelecteurCampagne, useCampagne } from "@/components/enrolement/commun";
@@ -60,6 +60,8 @@ function Placement({ e, fermer, apres }: { e: Enrole; fermer: () => void; apres:
   );
 }
 
+const PAGE = 100;
+
 /** Base des enrôlés : les volontaires retenus par la DGRHAS. */
 export default function BaseEnroles() {
   const { profil, refs } = useSession();
@@ -76,10 +78,23 @@ export default function BaseEnroles() {
   const limites = conf ? { min: conf.ageMinimum, max: conf.ageMaximum } : null;
   const [erreurExport, setErreurExport] = useState<string | null>(null);
   const diplomes = useApi<{ code: string; libelle: string }[]>("/enrolement/diplomes");
+  // La recherche part quand on s'arrête de taper (14/12/2026 : chaque lettre rechargeait et redessinait
+  // toute la base des enrôlés)
+  const [texte, setTexte] = useState("");
   const [recherche, setRecherche] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setRecherche(texte.trim()), 400);
+    return () => clearTimeout(t);
+  }, [texte]);
+  // 100 lignes à la fois : dessiner les 4 000 retenus d'un coup ralentissait le navigateur (14/12/2026)
+  const [affiche, setAffiche] = useState({ filtre: "", nb: PAGE });
   const [diplome, setDiplome] = useState("");
   const [departement, setDepartement] = useState("");
-  const dossiers = useApi<Enrole[]>(campagne ? `/enrolement/dossiers${qs({ campagne: campagne.id, etat: "RETENU", recherche, diplome, departement, origine })}` : null);
+  const filtre = `/enrolement/dossiers${qs({ campagne: campagne?.id, etat: "RETENU", recherche, diplome, departement, origine })}`;
+  const dossiers = useApi<Enrole[]>(campagne ? filtre : null);
+  // Nouveaux filtres : on repart des 100 premiers
+  const nb = affiche.filtre === filtre ? affiche.nb : PAGE;
+  const setNb = (n: number) => setAffiche({ filtre, nb: n });
   const [fiche, setFiche] = useState<Enrole | null>(null);
   const [placer, setPlacer] = useState<Enrole | null>(null);
   const [recommander, setRecommander] = useState<Enrole | null>(null);
@@ -127,25 +142,35 @@ export default function BaseEnroles() {
               Changer la note de la liste affichée
               <Aide>Filtrez d’abord (par diplôme, par nom…), puis envoyez tous les volontaires affichés dans une autre note, ou remettez-les à la règle automatique.</Aide>
             </Bouton>
-            <Bouton onClick={() => api.telecharger(`/enrolement/dossiers/excel${qs({ campagne: campagne.id, etat: "RETENU" })}`, `Enrolement ${campagne.annee} - base des enroles.xlsx`)}>
-              Télécharger en Excel
-            </Bouton>
-            <Bouton onClick={() => api.telecharger(`/enrolement/dossiers/excel${qs({ campagne: campagne.id, etat: "NON_RETENU" })}`, `Enrolement ${campagne.annee} - non retenus.xlsx`)}>
-              Télécharger les non retenus
-              <Aide>Tous les non retenus de la campagne, avec toutes leurs informations et le motif de chacun.</Aide>
-            </Bouton>
             <BoutonComparer onClick={() => setComparer(true)} libelle="Comparer avec un fichier" />
             {voitOrigine && (
               <Bouton onClick={() => setVoirOrigines(true)} title="Qui a recommandé les enrôlés : chiffres et incidence par origine, regroupements, récupération depuis les fichiers">
                 <UsersRound className="size-4" aria-hidden /> Origines
               </Bouton>
             )}
-            <BarreExport chemin="/enrolement/listes/retenus" impression="/impression/enrolement-retenus" nom={`Liste des retenus ${campagne.annee}`} filtres={{ campagne: campagne.id }} erreur={setErreurExport} />
             </span>
           }
         >
+          {/* Deux fichiers différents, dits clairement (14/12/2026 : « Télécharger en Excel » et « Excel » côte à côte ne disaient rien) */}
+          <div className="mb-4 space-y-2 rounded-2xl bg-zinc-50 p-3 text-[13px]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-medium text-encre">Liste officielle des retenus</span>
+              <span className="text-zinc-500">en-tête du ministère, « Arrêtée la présente liste », à signer</span>
+              <BarreExport chemin="/enrolement/listes/retenus" impression="/impression/enrolement-retenus" nom={`Liste des retenus ${campagne.annee}`} filtres={{ campagne: campagne.id }} erreur={setErreurExport} />
+            </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-medium text-encre">Tableau de travail complet</span>
+              <span className="text-zinc-500">toutes les informations : téléphone, départements souhaités, origine, étape, motif</span>
+              <Bouton onClick={() => api.telecharger(`/enrolement/dossiers/excel${qs({ campagne: campagne.id, etat: "RETENU" })}`, `Enrolement ${campagne.annee} - retenus (tableau complet).xlsx`).catch((x: Error) => setErreurExport(x.message))}>
+                Retenus (Excel)
+              </Bouton>
+              <Bouton onClick={() => api.telecharger(`/enrolement/dossiers/excel${qs({ campagne: campagne.id, etat: "NON_RETENU" })}`, `Enrolement ${campagne.annee} - non retenus (tableau complet).xlsx`).catch((x: Error) => setErreurExport(x.message))}>
+                Non retenus (Excel)
+              </Bouton>
+            </div>
+          </div>
           <div className={`mb-4 grid gap-3 ${voitOrigine ? "md:grid-cols-4" : "md:grid-cols-3"}`}>
-            <Saisie placeholder="Rechercher un nom…" value={recherche} onChange={(e) => setRecherche(e.target.value)} />
+            <Saisie placeholder="Rechercher un nom…" value={texte} onChange={(e) => setTexte(e.target.value)} />
             <Liste value={diplome} onChange={(e) => setDiplome(e.target.value)} vide="Tous les diplômes" options={(diplomes.donnees ?? []).map((d) => ({ valeur: d.code, libelle: d.libelle }))} />
             <Liste value={departement} onChange={(e) => setDepartement(e.target.value)} vide="Tous les départements" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
             {voitOrigine && <Liste value={origine} onChange={(e) => setOrigine(e.target.value)} vide="Toutes les origines" options={[{ valeur: "SANS", libelle: "Sans origine écrite" }, ...(origines.donnees?.groupes ?? []).map((g) => ({ valeur: g.cle, libelle: `${g.libelle} (${g.n})` }))]} />}
@@ -184,7 +209,7 @@ export default function BaseEnroles() {
                 </tr>
               </thead>
               <tbody>
-                {lignes.map((e, i) => (
+                {lignes.slice(0, nb).map((e, i) => (
                   <tr key={e.id}>
                     <td className="tabular-nums text-zinc-400">{i + 1}</td>
                     <td>
@@ -236,6 +261,13 @@ export default function BaseEnroles() {
                 ))}
               </tbody>
             </Tableau>
+          )}
+          {lignes.length > nb && (
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[13px] text-zinc-500">
+              {nb} affiché(s) sur {lignes.length} ·
+              <Bouton onClick={() => setNb(nb + PAGE)}>Voir les {Math.min(PAGE, lignes.length - nb)} suivants</Bouton>
+              <Bouton onClick={() => setNb(lignes.length)}>Tout afficher (plus lent)</Bouton>
+            </div>
           )}
         </Carte>
       )}
