@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useSession } from "@/components/session";
 import { Alerte, Bouton, Carte, Chargement, Champ, EnTete, Liste, Modale, Saisie, Segments, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { accesDonne } from "@/lib/espaces";
+import { accesDonne, niveauPage } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 
 /*
@@ -42,7 +42,9 @@ const cycleInspection = (c: string) => (c === "ALPHABETISATION" ? "PRIMAIRE" : c
 export default function Page() {
   const { profil } = useSession();
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS.</Alerte>;
-  return <EcolesAutreInspection dg={profil.role === "DG"} />;
+  // Rattacher et créer : le DG, l'administrateur, ou un compte à qui la rubrique est ouverte en « Modifier »
+  const agir = profil.role === "DG" || profil.role === "ADMIN" || niveauPage("/ecoles/autre-inspection", profil) === "MODIFICATION";
+  return <EcolesAutreInspection dg={agir} />;
 }
 
 function EcolesAutreInspection({ dg }: { dg: boolean }) {
@@ -115,6 +117,12 @@ function EcolesAutreInspection({ dg }: { dg: boolean }) {
         }
       />
       {message && <Alerte ton={message.ton}>{message.texte}</Alerte>}
+      {!dg && total > 0 && (
+        <Alerte ton="jaune">
+          Votre compte voit la liste sans pouvoir la corriger : rattacher les écoles et créer les inspections sont réservés au DG (ou à un compte à qui il ouvre cette
+          rubrique en « Modifier », dans Administration › Droits).
+        </Alerte>
+      )}
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {[
