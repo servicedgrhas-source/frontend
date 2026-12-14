@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, Camera, Eye, GitMerge, Paperclip, Trash2, Upload, UserCheck, X } from "lucide-react";
+import { Archive, ArrowLeft, Camera, Eye, GitMerge, Paperclip, Trash2, Upload, UserCheck, X } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useRef, useState } from "react";
@@ -250,6 +250,7 @@ function Formulaire({
   apresSuppression: () => void;
 }) {
   const { profil, refs } = useSession();
+  const router = useRouter();
   const a = fiche?.agent ?? null;
   const statuts = c.statuts.filter((s) => s.actif || s.code === a?.statut);
   const [statut, setStatut] = useState(a?.statut ?? statuts[0]?.code ?? "");
@@ -703,6 +704,28 @@ function Formulaire({
             </div>
           )}
         </div>
+        {a && (profil.role === "DG" || profil.role === "ADMIN") && (
+          <BoutonIcone
+            libelle="Mettre à l’écart (hors de la base du personnel, on peut la faire revenir)"
+            onClick={async () => {
+              if (
+                !(await demander(
+                  `Mettre ${a.nomComplet} (${a.numeroFiche}) à l’écart ? Sa fiche quitte la base du personnel et ne compte plus nulle part ; on peut la faire revenir depuis Personnel › Personnes mises à l’écart.`,
+                  "Mettre à l’écart",
+                ))
+              )
+                return;
+              try {
+                await api.post("/recensement/ecartees", { ids: [a.id] });
+                router.push("/personnel/retraits");
+              } catch (x) {
+                setErreur((x as Error).message);
+              }
+            }}
+          >
+            <Archive />
+          </BoutonIcone>
+        )}
         {a && (
           <BoutonIcone
             libelle="Supprimer la fiche"

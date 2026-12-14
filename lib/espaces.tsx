@@ -463,10 +463,10 @@ export const ESPACES: Espace[] = [
       {
         groupe: "La base du personnel",
         href: "/personnel/retraits",
-        libelle: "Base des retraits",
+        libelle: "Personnes mises à l’écart",
         icone: Archive,
         visible: traiter,
-        explication: "Les volontaires et communautaires qui ne sont pas payés en bourse : hors des effectifs, consultables, et réintégrables.",
+        explication: "Les volontaires et communautaires non payés, rangés à part : hors de la base du personnel et de tous les chiffres, consultables, et qu’on peut faire revenir.",
       },
       {
         groupe: "Suivi des agents",
