@@ -1529,11 +1529,12 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
     if (ratees.length) setErreur(`${ratees.length} école(s) non téléchargée(s) : ${ratees.slice(0, 3).join(", ")}${ratees.length > 3 ? "…" : ""}. Réessayez avec une meilleure connexion.`);
   };
 
+  // Déjà sur l'appareil : elle s'ouvre, avec ou sans réseau (15/12/2026 : l'icône « télécharger » sur
+  // toutes les lignes faisait croire qu'il fallait le réseau ; la synchronisation la tient à jour)
+  const surAppareil = useMemo(() => new Set(locales.map((x) => x.id)), [locales]);
   const telecharger = async (id: number) => {
-    const deja = lire<Etat>(`ecole:${id}`);
-    if (deja && !enLigne) return ouvrir(id);
-    if (deja && enAttenteEcole(deja)) return ouvrir(id);
-    if (!enLigne) return setErreur("Sans connexion : seules les écoles déjà téléchargées s’ouvrent.");
+    if (lire<Etat>(`ecole:${id}`)) return ouvrir(id);
+    if (!enLigne) return setErreur("Pas encore sur cet appareil : il faut du réseau pour la télécharger une première fois.");
     setCharge(id);
     setErreur(null);
     try {
@@ -1608,14 +1609,33 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
           <ul className="divide-y divide-zinc-100">
             {trouvees.map((e) => (
               <li key={e.id}>
-                <button type="button" onClick={() => void telecharger(e.id)} className="flex w-full cursor-pointer items-center gap-3 px-1 py-3 text-left hover:bg-zinc-50">
+                <button
+                  type="button"
+                  onClick={() => void telecharger(e.id)}
+                  disabled={!surAppareil.has(e.id) && !enLigne}
+                  className="flex w-full cursor-pointer items-center gap-3 px-1 py-3 text-left hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
                   <div className="min-w-0 flex-1">
                     <div className="text-[15px] font-medium">{e.nom}</div>
                     <div className="text-[12px] text-zinc-500">
                       {[e.type !== "ETABLISSEMENT" ? typeStructure(e.type).libelle : null, e.cycle ? CYCLES[e.cycle] : null, e.localite, e.departementId === 0 ? "Administration centrale" : null].filter(Boolean).join(" · ")}
                     </div>
                   </div>
-                  {charge === e.id ? <RefreshCw className="size-5 animate-spin text-marque-600" /> : <Download className="size-5 text-zinc-400" />}
+                  {charge === e.id ? (
+                    <RefreshCw className="size-5 animate-spin text-marque-600" />
+                  ) : surAppareil.has(e.id) ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
+                      <CheckCircle2 className="size-4" /> Sur l’appareil
+                    </span>
+                  ) : enLigne ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-zinc-500">
+                      <Download className="size-4" /> Télécharger
+                    </span>
+                  ) : (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-zinc-500">
+                      <CloudOff className="size-4" /> Pas sur l’appareil
+                    </span>
+                  )}
                 </button>
               </li>
             ))}
