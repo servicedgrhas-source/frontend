@@ -10,6 +10,8 @@ import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi } from "@/lib/api";
 import { CYCLES } from "@/lib/ecoles";
+import { typeStructure } from "@/lib/structures";
+import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet } from "@/components/recensement/emploi-du-temps-terrain";
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noterServeur, surAvantEffacement } from "@/lib/coffre-terrain";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
@@ -39,11 +41,16 @@ interface Paquet {
   empreinte?: string;
   ecole: Position & {
     id: number;
+    /** ETABLISSEMENT, INSPECTION, DDEPPSA, SERVICE, DIRECTION_CENTRALE… (toute structure se recense, DG 14/12/2026). */
+    type?: string;
     nom: string;
     cycle: string | null;
     localite: string | null;
     departementId: number | null;
     inspection: string | null;
+    /** Où la trouver : quartier (ou village) et adresse (rue, numéro, repère). */
+    quartier?: string | null;
+    adresse?: string | null;
     posteResponsable: string;
     responsable: string | null;
     salles: number;
@@ -55,6 +62,8 @@ interface Paquet {
   /** Les salles de l'école, et les classes ouvertes cette année. */
   listeSalles?: SalleT[];
   listeClasses?: ClasseT[];
+  /** L'emploi du temps à remplir sur place (une école seulement) : horaires et plages déjà notées. */
+  edt?: EdtPaquet | null;
   /** Ce que proposent les formulaires de l'école (niveaux par cycle, types, états, année). */
   referentiels?: RefsEcole;
   /** Les pièces qu'on peut photographier sur place (diplôme, acte de naissance…). */
@@ -62,7 +71,8 @@ interface Paquet {
   colonnes: Colonne[];
   statuts: { code: string; libelle: string }[];
   /** aControler : ajouté par une équipe, effectif tout de suite, en attente de la décision du DG. */
-  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null }[];
+  /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
+  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number }[];
 }
 interface SalleT {
   id: number;
@@ -163,6 +173,10 @@ interface PhotoPiece {
 interface Ligne {
   cle: string;
   agentId: number | null;
+  /** Son rang dans la structure (0 responsable … 4 collaborateur) : on recense les chefs d'abord. */
+  rang?: number;
+  /** Le temps passé sur lui depuis le dernier envoi (secondes), envoyé avec son constat. */
+  duree?: number;
   /** Photos des pièces prises sur place, en attente d'envoi. */
   photos?: PhotoPiece[];
   statut: string;
@@ -196,6 +210,10 @@ interface Etat {
   lignes: Ligne[];
   /** Positions prélevées sans connexion, envoyées avec le reste. */
   positions: { ecole?: Position; batiments: Record<string, Position> };
+  /** Quartier et adresse notés sur place, en attente d'envoi. */
+  adresse?: { quartier: string; adresse: string };
+  /** Horaires de l'école et plages des enseignants notés sur place, en attente d'envoi. */
+  edt?: EdtEnAttente;
   /** Bâtiments ou annexes ajoutés sur place, en attente d'envoi (avec leur position si prélevée). */
   nouveauxBatiments?: { cle: string; nom: string; type?: string; etat?: string; position?: Position; erreur?: string }[];
   nouvellesSalles?: NouvelleSalle[];
@@ -374,7 +392,34 @@ function enTexte(c: Colonne, v: unknown): string {
 
 function nouvelleLigne(p: Paquet, a: Paquet["agents"][number], rattacher = false): Ligne {
   const valeurs = Object.fromEntries(p.colonnes.map((c) => [c.code, enTexte(c, c.code === "NOMS_PRENOMS" ? (a.donnees.NOMS_PRENOMS ?? a.nomComplet) : a.donnees[c.code])]));
-  return { cle: `a${a.id}`, agentId: a.id, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null) };
+  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null) };
+}
+/** Les responsables d'abord (DG, 14/12/2026) : le chef de la structure, les directeurs, chefs de service et de bureau. */
+const RANGS = ["Responsable de la structure", "Direction", "Chef de service", "Chef de bureau"];
+function BadgeRang({ ligne }: { ligne: Ligne }) {
+  if (ligne.rang === undefined || !RANGS[ligne.rang]) return null;
+  return (
+    <Badge ton="vert" titre="À recenser en premier : les responsables, puis leurs collaborateurs">
+      {RANGS[ligne.rang]}
+    </Badge>
+  );
+}
+/**
+ * Le temps passé sur chaque agent (DG, 14/12/2026) : chaque geste sur une ligne (toucher, taper)
+ * compte le temps écoulé depuis le geste précédent pour la ligne d'avant ; une pause de plus de
+ * 2 minutes ne compte que 2 minutes. Mesuré sur l'appareil, envoyé avec le constat de l'agent.
+ */
+const chrono: { cle: string | null; depuis: number } = { cle: null, depuis: 0 };
+function compterTemps(setEtat: (f: (e: Etat) => Etat) => void, cle: string | null) {
+  const t = Date.now();
+  const avant = chrono.cle;
+  const ecoule = Math.round((t - chrono.depuis) / 1000);
+  // (la même ligne : on ne compte que toutes les 15 secondes, pour ne pas réécrire l'école à chaque touche)
+  if (avant === cle && ecoule < 15) return;
+  chrono.cle = cle;
+  chrono.depuis = t;
+  const s = Math.min(120, ecoule);
+  if (avant && s > 0) setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === avant ? { ...l, duree: (l.duree ?? 0) + s } : l)) }));
 }
 /** Une ligne a été changée ici (valeurs, statut, constat) : on peut annuler avant l'envoi. */
 const modifiee = (l: Ligne) => !l.nouveau && !l.rattacher && (changees(l).length > 0 || l.statut !== l.statutOrigine || !!l.presence);
@@ -397,6 +442,8 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: { valeurs: Record<string, s
     presence: (l.presence ?? "") === s.presence ? "" : l.presence,
     observation: (l.presence ?? "") === s.presence ? "" : l.observation,
     constat,
+    // (le temps parti avec le constat ne se compte plus)
+    duree: s.presence || l.nouveau ? undefined : l.duree,
     erreur: undefined,
     semblables: undefined,
     forcer: false,
@@ -418,6 +465,7 @@ const modificationsDe = (e: Etat) =>
       presence: l.presence || undefined,
       observation: l.presence && l.presence !== "PRESENT" ? l.observation?.trim() || undefined : undefined,
       constateLe: l.presence ? l.presenceLe : undefined,
+      dureeSecondes: (l.presence || l.nouveau) && l.duree ? l.duree : undefined,
       forcer: l.forcer || undefined,
       ecoleId: e.paquet.ecole.id,
       donnees,
@@ -436,6 +484,8 @@ async function envoyerToutAvantEffacement() {
     try {
       if (modifications.length) await api.post("/recensement/terrain/envoyer", { modifications });
       if (e.positions.ecole) await api.put(`/etablissements/${e.paquet.ecole.id}/localisation`, { ...e.positions.ecole, precision: e.positions.ecole.precisionGps });
+      if (e.adresse) await api.put(`/etablissements/${e.paquet.ecole.id}/adresse`, e.adresse);
+      if (e.edt) await envoyerEdt(e.paquet.ecole.id, e.edt);
       for (const [b, pos] of Object.entries(e.positions.batiments)) await api.put(`/etablissements/${e.paquet.ecole.id}/batiments/${b}/localisation`, { ...pos, precision: pos.precisionGps });
       await envoyerBatiments(e);
       await envoyerConstatEcole(e);
@@ -480,7 +530,7 @@ export interface ResultatSynchro {
 const photosEnAttente = (e: Etat) => e.lignes.reduce((n, l) => n + (l.photos?.filter((x) => !x.erreur).length ?? 0), 0);
 /** Les lignes à garder telles quelles à la mise à jour de l'école : à envoyer, ou avec des photos. */
 const aGarder = (e: Etat) => e.lignes.filter((l) => aEnvoyer(e).includes(l) || !!l.photos?.length);
-const enAttenteEcole = (e: Etat) => aEnvoyer(e).length > 0 || photosEnAttente(e) > 0 || !!e.positions.ecole || Object.keys(e.positions.batiments).length > 0 || infraEnAttente(e) > 0 || !!e.constatEcole;
+const enAttenteEcole = (e: Etat) => aEnvoyer(e).length > 0 || photosEnAttente(e) > 0 || !!e.positions.ecole || Object.keys(e.positions.batiments).length > 0 || infraEnAttente(e) > 0 || !!e.constatEcole || !!e.adresse || edtEnAttente(e.edt) > 0;
 /** L'école est terminée (par cette équipe, en attente d'envoi, ou par une équipe déjà) . */
 const ecoleTerminee = (e: Etat) => (e.constatEcole?.terminee !== undefined ? e.constatEcole.terminee : !!e.paquet.ecole.constat?.termineeLe);
 
@@ -739,7 +789,8 @@ function rangerPaquet(brut: PaquetBase, dansMission: boolean): boolean {
   const parAgent = new Map(attente.filter((l) => l.agentId !== null).map((l) => [l.agentId as number, l]));
   const presents = new Set(p.agents.map((a) => a.id));
   const lignes = [...attente.filter((l) => l.agentId === null || !presents.has(l.agentId)), ...p.agents.map((a) => parAgent.get(a.id) ?? nouvelleLigne(p, a))];
-  ecrire(`ecole:${id}`, { paquet: p, lignes, positions: deja.positions, nouveauxBatiments: deja.nouveauxBatiments, nouvellesSalles: deja.nouvellesSalles, nouvellesClasses: deja.nouvellesClasses, constatEcole: deja.constatEcole, ici: deja.ici } satisfies Etat);
+  // (tout ce qui attend l'envoi est gardé : positions, infrastructure, constat, adresse, emploi du temps…)
+  ecrire(`ecole:${id}`, { ...deja, paquet: p, lignes } satisfies Etat);
   return true;
 }
 
@@ -749,11 +800,11 @@ function appliquerMission(mission: number[]) {
   if (!info || JSON.stringify([...info.mission].sort()) === JSON.stringify([...mission].sort())) return;
   for (const k of idsBase()) {
     const p = lire<PaquetBase>(k);
-    if (p && mission.includes(p.ecole.departementId ?? -1)) rangerPaquet(p, true);
+    if (p && mission.includes(p.ecole.departementId ?? 0)) rangerPaquet(p, true);
   }
   for (const k of cles("ecole:")) {
     const e = lire<Etat>(k);
-    if (e && !e.ici && !mission.includes(e.paquet.ecole.departementId ?? -1)) {
+    if (e && !e.ici && !mission.includes(e.paquet.ecole.departementId ?? 0)) {
       const { colonnes: _c, statuts: _s, ...brut } = e.paquet;
       void _c;
       void _s;
@@ -767,7 +818,7 @@ function appliquerMission(mission: number[]) {
 async function prendreEcoles(ids: number[], mission: number[], apresLot?: (paquets: PaquetBase[]) => void) {
   for (let i = 0; i < ids.length; i += 100) {
     const { paquets } = await api.post<{ paquets: PaquetBase[] }>("/recensement/terrain/base/ecoles", { ids: ids.slice(i, i + 100) });
-    for (const p of paquets) rangerPaquet(p, mission.includes(p.ecole.departementId ?? -1));
+    for (const p of paquets) rangerPaquet(p, mission.includes(p.ecole.departementId ?? 0));
     apresLot?.(paquets);
   }
 }
@@ -847,6 +898,11 @@ async function envoyerEtat(e: Etat): Promise<{ etat: Etat; faites: number; refus
   if (e.positions.ecole) await api.put(`/etablissements/${id}/localisation`, { ...e.positions.ecole, precision: e.positions.ecole.precisionGps });
   for (const [b, pos] of Object.entries(e.positions.batiments)) await api.put(`/etablissements/${id}/batiments/${b}/localisation`, { ...pos, precision: pos.precisionGps });
   if (e.positions.ecole || Object.keys(e.positions.batiments).length) etat = { ...etat, positions: { batiments: {} } };
+  if (e.adresse) {
+    await api.put(`/etablissements/${id}/adresse`, e.adresse);
+    etat = { ...etat, adresse: undefined };
+  }
+  if (e.edt) etat = { ...etat, edt: (await envoyerEdt(id, e.edt)).reste };
   etat = await envoyerBatiments(etat);
   if (photosEnAttente(etat)) {
     const r = await envoyerPhotos(etat);
@@ -1344,8 +1400,9 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
     api
       .get<EcoleListe[]>("/structures")
       .then((l) => {
-        // Les écoles et les inspections (pour tout télécharger d'une zone), gardées sur l'appareil
-        const e = l.filter((s) => s.actif && (s.type === "ETABLISSEMENT" || s.type === "INSPECTION"));
+        // Toutes les structures (écoles, inspections, DDEPPSA, services, directions : DG, 14/12/2026),
+        // gardées sur l'appareil ; la centrale n'a pas de département (0)
+        const e = l.filter((s) => s.actif && s.type !== "MINISTERE").map((s) => ({ ...s, departementId: s.departementId ?? 0 }));
         setEcoles(e);
         ecrire("ecoles", e.map(({ id, parentId, type, nom, cycle, localite, departementId, actif }) => ({ id, parentId, type, nom, cycle, localite, departementId, actif })));
       })
@@ -1354,8 +1411,10 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
   const [toutes, setToutes] = useState(false);
   // Recherche intelligente : on tape comme on entend (fautes, accents, ordre, début des mots)
   const index = useMemo(() => ecoles.map((e) => ({ item: e, prepare: preparer(`${e.nom} ${e.localite ?? ""}`, true) as Prepare })), [ecoles]);
-  const resultats = q.trim().length >= 2 ? chercher(q, index.filter((x) => !cycle || x.item.type === "INSPECTION" || x.item.cycle === cycle), 40, true) : [];
-  const trouvees = resultats.filter((x) => x.item.type === "ETABLISSEMENT").slice(0, 25).map((x) => x.item);
+  // « Services et directions » : tout ce qui n'est pas une école ; un cycle : ses écoles (et les inspections)
+  const garde = (e: EcoleListe) => (!cycle ? true : cycle === "ADMIN" ? e.type !== "ETABLISSEMENT" : e.type === "INSPECTION" || e.cycle === cycle);
+  const resultats = q.trim().length >= 2 ? chercher(q, index.filter((x) => garde(x.item)), 40, true) : [];
+  const trouvees = resultats.slice(0, 25).map((x) => x.item);
   // Recenseur : une école du pays hors de sa mission (base sur l'appareil) ; on dit où elle est
   const indexPays = useMemo(() => {
     if (!recenseur) return [];
@@ -1454,15 +1513,15 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
       />
       {erreur && <Alerte>{erreur}</Alerte>}
       {mission}
-      <Carte titre="1. Choisir l’école">
+      <Carte titre="1. Choisir l’école ou la structure">
         <div className="space-y-3">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-zinc-400" />
-            <Saisie autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tapez quelques lettres : « vindou », « moussa eta »…" className="h-12 w-full pl-11 text-[16px]" aria-label="Chercher une école" />
+            <Saisie autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tapez quelques lettres : « vindou », « moussa eta », « examens »…" className="h-12 w-full pl-11 text-[16px]" aria-label="Chercher une école ou une structure" />
           </div>
-          <Segments valeur={cycle} changer={setCycle} options={[{ valeur: "", libelle: "Tous les cycles" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle }))]} />
+          <Segments valeur={cycle} changer={setCycle} options={[{ valeur: "", libelle: "Tout" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle })), { valeur: "ADMIN", libelle: "Services et directions" }]} />
           {!ecoles.length && <p className="text-[13px] text-zinc-500">{enLigne ? "Chargement des écoles…" : "La liste des écoles n’a pas encore été chargée sur cet appareil : connectez-vous une première fois."}</p>}
-          {q.trim().length >= 2 && !trouvees.length && !inspections.length && !ailleurs.length && <Vide>Aucune école ne ressemble à « {q.trim()} ». Essayez un autre mot du nom ou le village. Si elle n’existe vraiment pas dans la liste, signalez-la ci-dessous.</Vide>}
+          {q.trim().length >= 2 && !trouvees.length && !inspections.length && !ailleurs.length && <Vide>Aucune école ni structure ne ressemble à « {q.trim()} ». Essayez un autre mot du nom ou le village. Si elle n’existe vraiment pas dans la liste, signalez-la ci-dessous.</Vide>}
           {!!ailleurs.length && (
             <div className="space-y-1.5 rounded-xl bg-or-50 p-3 text-[13px] ring-1 ring-or-200">
               <div className="font-medium text-or-800">Notée dans un autre département :</div>
@@ -1502,7 +1561,7 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
                   <div className="min-w-0 flex-1">
                     <div className="text-[15px] font-medium">{e.nom}</div>
                     <div className="text-[12px] text-zinc-500">
-                      {[e.cycle ? CYCLES[e.cycle] : null, e.localite].filter(Boolean).join(" · ")}
+                      {[e.type !== "ETABLISSEMENT" ? typeStructure(e.type).libelle : null, e.cycle ? CYCLES[e.cycle] : null, e.localite, e.departementId === 0 ? "Administration centrale" : null].filter(Boolean).join(" · ")}
                     </div>
                   </div>
                   {charge === e.id ? <RefreshCw className="size-5 animate-spin text-marque-600" /> : <Download className="size-5 text-zinc-400" />}
@@ -1523,9 +1582,9 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
         </Alerte>
       )}
       {ici && <ModaleIci ecole={ici} fermer={() => setIci(null)} oui={(dep) => prendreIci(ici.id, dep)} />}
-      <Carte titre="Écoles sur cet appareil">
+      <Carte titre="Écoles et structures sur cet appareil">
         {!locales.length ? (
-          <p className="text-[13px] text-zinc-500">Aucune pour l’instant. Avant de partir en zone sans réseau, téléchargez les écoles de votre itinéraire.</p>
+          <p className="text-[13px] text-zinc-500">Aucune pour l’instant. Avant de partir en zone sans réseau, téléchargez les écoles et structures de votre itinéraire.</p>
         ) : (
           <ul className="divide-y divide-zinc-100">
             {(toutes ? locales : locales.slice(0, 15)).map((e) => (
@@ -1800,6 +1859,8 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
   const libelleEtat = (c: string) => etats.find((x) => x.code === c)?.libelle ?? c;
   const salles = p.listeSalles ?? [];
   const classes = p.listeClasses ?? [];
+  // (une inspection, un service, une direction : des bureaux, pas de classes)
+  const estEcole = (p.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
   const nb = etat.nouveauxBatiments ?? [];
   const ns = etat.nouvellesSalles ?? [];
   const nc = etat.nouvellesClasses ?? [];
@@ -1819,7 +1880,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
   const ajouterSalles = () => {
     const n = Math.min(50, Math.max(1, Number(combien) || 1));
     const base = salles.length + ns.length;
-    const liste: NouvelleSalle[] = Array.from({ length: n }, (_, k) => ({ ...salle, cle: `s${Date.now()}${k}`, nom: n === 1 && salle.nom.trim() ? salle.nom.trim() : `Salle ${base + k + 1}` }));
+    const liste: NouvelleSalle[] = Array.from({ length: n }, (_, k) => ({ ...salle, type: salle.type || (estEcole ? "" : "Bureau"), cle: `s${Date.now()}${k}`, nom: n === 1 && salle.nom.trim() ? salle.nom.trim() : `${estEcole ? "Salle" : "Bureau"} ${base + k + 1}` }));
     setEtat((e) => ({ ...e, nouvellesSalles: [...(e.nouvellesSalles ?? []), ...liste] }));
     setSalle((x) => ({ ...x, nom: "" }));
     setCombien("");
@@ -1867,7 +1928,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
           </ul>
         )}
         {!p.batiments.length ? (
-          !nb.length && <p className="text-[13px] text-zinc-500">Aucun bâtiment enregistré pour cette école. Une annexe, même ailleurs, est un bâtiment de cette école : ajoutez-la ici, avec sa position.</p>
+          !nb.length && <p className="text-[13px] text-zinc-500">Aucun bâtiment enregistré. Une annexe, même ailleurs, en fait partie : ajoutez-la ici, avec sa position.</p>
         ) : (
           <ul className="divide-y divide-zinc-100">
             {p.batiments.map((b) => (
@@ -1883,12 +1944,12 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
         )}
       </Carte>
 
-      <Carte titre={`Salles (${salles.length + ns.length})`}>
+      <Carte titre={`${estEcole ? "Salles" : "Bureaux et salles"} (${salles.length + ns.length})`}>
         <div className="space-y-2">
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="block text-[12px] font-medium text-zinc-600">
               Nom
-              <Saisie className={champ} value={salle.nom} onChange={(e) => setSalle((x) => ({ ...x, nom: e.target.value }))} placeholder={`Salle ${salles.length + ns.length + 1}`} />
+              <Saisie className={champ} value={salle.nom} onChange={(e) => setSalle((x) => ({ ...x, nom: e.target.value }))} placeholder={`${estEcole ? "Salle" : "Bureau"} ${salles.length + ns.length + 1}`} />
             </label>
             <label className="block text-[12px] font-medium text-zinc-600">
               Dans le bâtiment
@@ -1896,7 +1957,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
             </label>
             <label className="block text-[12px] font-medium text-zinc-600">
               Type
-              <TypeAvecAutre className={champ} valeur={salle.type} changer={(v) => setSalle((x) => ({ ...x, type: v }))} types={(refs?.typesSalle ?? []).filter((t) => t !== "Salle de classe")} vide="Salle de classe" nom="Type de salle" />
+              <TypeAvecAutre className={champ} valeur={salle.type} changer={(v) => setSalle((x) => ({ ...x, type: v }))} types={(refs?.typesSalle ?? []).filter((t) => t !== "Salle de classe")} vide={estEcole ? "Salle de classe" : "Bureau"} nom="Type de salle" />
             </label>
             <div className="grid grid-cols-2 gap-2">
               <label className="block text-[12px] font-medium text-zinc-600">
@@ -1940,6 +2001,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
         )}
       </Carte>
 
+      {estEcole && (
       <Carte titre={`Classes ${refs?.annee ?? ""} (${classes.length + nc.length})${eleves ? ` · ${eleves} élèves dont ${filles} filles` : ""}`}>
         {!niveaux.length ? (
           <Alerte ton="jaune">{!refs?.niveaux || !Object.keys(refs.niveaux).length ? "La liste des niveaux n’est pas encore sur cet appareil : avec le réseau, revenez aux écoles et touchez « Synchroniser maintenant » (dans « Détails »), puis rouvrez l’école." : "Le cycle de cette école n’est pas connu dans la base : les classes ne peuvent pas être ajoutées ici. Dites-le dans « Ce que vous constatez sur l’école » (ex. « c’est un collège ») ; la DGRHAS corrigera."}</Alerte>
@@ -1995,7 +2057,57 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
           </ul>
         )}
       </Carte>
+      )}
     </>
+  );
+}
+
+/** Horaires de l'école, puis plages des enseignants (collège, lycée) : par clics, sans réseau. */
+function EmploiDuTempsEcole({ etat, setEtat, edt, partie }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; edt: EdtPaquet; partie: "horaires" | "plages" }) {
+  const changer = (n: EdtPaquet, attente: EdtEnAttente) => setEtat((e) => ({ ...e, edt: attente, paquet: { ...e.paquet, edt: n } }));
+  // Les agents de la base (une fiche créée ici n'a pas encore de numéro : après l'envoi)
+  const agents = etat.lignes.filter((l) => l.agentId !== null && !l.nouveau && l.presence !== "PARTI" && l.presence !== "INCONNU" && l.presence !== "DECEDE" && l.presence !== "DOUBLON").map((l) => ({ id: l.agentId as number, nom: l.valeurs.NOMS_PRENOMS || "?", rang: l.rang }));
+  return partie === "horaires" ? (
+    <HorairesEcole edt={edt} attente={etat.edt} changer={changer} />
+  ) : (
+    <PlagesEnseignants edt={edt} attente={etat.edt} classes={(etat.paquet.listeClasses ?? []).map((c) => ({ id: c.id, nom: c.nom }))} agents={agents} changer={changer} />
+  );
+}
+
+/** Le quartier et l'adresse de la structure (DG, 14/12/2026) : notés sur place, envoyés avec le reste. */
+function AdresseStructure({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void }) {
+  const e = etat.paquet.ecole;
+  const [quartier, setQuartier] = useState(etat.adresse?.quartier ?? e.quartier ?? "");
+  const [adresse, setAdresse] = useState(etat.adresse?.adresse ?? e.adresse ?? "");
+  const change = quartier.trim() !== (e.quartier ?? "") || adresse.trim() !== (e.adresse ?? "");
+  return (
+    <Carte titre="Quartier et adresse">
+      <div className="grid gap-2 sm:grid-cols-[1fr_2fr]">
+        <label className="block text-[12px] font-medium text-zinc-600">
+          Quartier ou village
+          <Saisie className="mt-1 h-11 w-full text-[15px]" value={quartier} onChange={(x) => setQuartier(x.target.value)} placeholder="ex. Moukondo" />
+        </label>
+        <label className="block text-[12px] font-medium text-zinc-600">
+          Adresse (rue, numéro, repère)
+          <Saisie className="mt-1 h-11 w-full text-[15px]" value={adresse} onChange={(x) => setAdresse(x.target.value)} placeholder="ex. 12 rue Mbochi, face au marché" />
+        </label>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <Bouton
+          disabled={!change}
+          onClick={() =>
+            setEtat((x) => ({
+              ...x,
+              adresse: { quartier: quartier.trim(), adresse: adresse.trim() },
+              paquet: { ...x.paquet, ecole: { ...x.paquet.ecole, quartier: quartier.trim() || null, adresse: adresse.trim() || null } },
+            }))
+          }
+        >
+          <CheckCircle2 /> Garder
+        </Bouton>
+        {etat.adresse && <span className="text-[12px] text-or-700">Gardée sur l’appareil : elle partira avec « Envoyer ».</span>}
+      </div>
+    </Carte>
   );
 }
 
@@ -2020,7 +2132,9 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       }),
     [id],
   );
-  const [onglet, setOnglet] = useState<"personnel" | "ecole">("personnel");
+  // Les étapes (DG, 14/12/2026) : ① la structure, ② le personnel, ③ l'emploi du temps (collège, lycée) ;
+  // une structure où l'équipe a déjà vu des agents s'ouvre sur le personnel
+  const [onglet, setOnglet] = useState<"ecole" | "personnel" | "edt">(() => (lire<Etat>(`ecole:${id}`)?.lignes.some(vu) ? "personnel" : "ecole"));
   const [vue, setVue] = useState<"grille" | "fiche">(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "fiche" : "grille"));
   const [manques, setManques] = useState(true);
   const [nonVusSeulement, setNonVusSeulement] = useState(false);
@@ -2073,8 +2187,13 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
 
   if (!etat) return <Alerte>Cette école n’est plus sur l’appareil.</Alerte>;
   const p = etat.paquet;
+  // Une école (classes, emploi du temps) ou une autre structure : inspection, DDEPPSA, service…
+  const estEcole = (p.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
+  const laStructure = estEcole ? "cette école" : "cette structure";
+  // ③ L'emploi du temps des enseignants : collèges et lycées (un enseignant par matière)
+  const etapeEdt = estEcole && !!p.edt?.parMatiere;
   const enAttente = aEnvoyer(etat);
-  const positionsEnAttente = (etat.positions.ecole ? 1 : 0) + Object.keys(etat.positions.batiments).length + infraEnAttente(etat) + (etat.constatEcole ? 1 : 0) + photosEnAttente(etat);
+  const positionsEnAttente = (etat.positions.ecole ? 1 : 0) + Object.keys(etat.positions.batiments).length + infraEnAttente(etat) + (etat.constatEcole ? 1 : 0) + photosEnAttente(etat) + (etat.adresse ? 1 : 0) + edtEnAttente(etat.edt);
   // Les agents de l'école (pas ceux qui viennent seulement « aussi ») : combien ont été vus
   const agentsEcole = etat.lignes.filter((l) => !l.aussi);
   const nVus = agentsEcole.filter(vu).length;
@@ -2120,6 +2239,17 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       if (etat.positions.ecole) await api.put(`/etablissements/${p.ecole.id}/localisation`, { ...etat.positions.ecole, precision: etat.positions.ecole.precisionGps });
       for (const [b, pos] of Object.entries(etat.positions.batiments)) await api.put(`/etablissements/${p.ecole.id}/batiments/${b}/localisation`, { ...pos, precision: pos.precisionGps });
       if (etat.positions.ecole || Object.keys(etat.positions.batiments).length) setEtat((e) => ({ ...e, positions: { batiments: {} } }));
+      if (etat.adresse) {
+        const envoyee = etat.adresse;
+        await api.put(`/etablissements/${p.ecole.id}/adresse`, envoyee);
+        setEtat((e) => ({ ...e, adresse: e.adresse === envoyee ? undefined : e.adresse }));
+      }
+      if (etat.edt) {
+        const envoye = etat.edt;
+        const r = await envoyerEdt(p.ecole.id, envoye);
+        setEtat((e) => ({ ...e, edt: e.edt === envoye ? r.reste : e.edt }));
+        erreurs = [...erreurs, ...r.erreurs];
+      }
       if (infraEnAttente(etat)) {
         const apres = await envoyerBatiments(etat);
         setEtat((e) => ({
@@ -2161,7 +2291,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   };
 
   const recharger = async () => {
-    if ((enAttente.length || photosEnAttente(etat)) && !confirm("Des lignes ou des photos ne sont pas envoyées : elles seront perdues si vous rechargez l’école. Continuer ?")) return;
+    if (enAttenteEcole(etat) && !confirm("Des saisies ne sont pas envoyées (lignes, photos, adresse, emploi du temps…) : elles seront perdues si vous rechargez. Continuer ?")) return;
     try {
       const n = await api.get<Paquet>(`/recensement/terrain/ecole/${id}`);
       setEtatBrut(() => {
@@ -2206,13 +2336,13 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
     <div className="space-y-3">
       <div className="sticky top-[var(--barre-haut,0px)] z-10 -mx-1 space-y-2 rounded-b-2xl bg-white/95 px-1 pt-1 pb-2 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center gap-2">
-          <Bouton variante="discret" onClick={retour} aria-label="Écoles" title="Revenir à la liste des écoles">
-            <ArrowLeft /> <span className="hidden sm:inline">Écoles</span>
+          <Bouton variante="discret" onClick={retour} aria-label="Retour à la liste" title="Revenir à la liste des écoles et structures">
+            <ArrowLeft /> <span className="hidden sm:inline">Liste</span>
           </Bouton>
           <div className="min-w-0 flex-1">
             <div className="line-clamp-2 text-[15px] leading-tight font-semibold sm:truncate sm:text-[17px]">{p.ecole.nom}</div>
             <div className="truncate text-[12px] text-zinc-500">
-              {[p.ecole.inspection, p.ecole.localite, `${p.ecole.posteResponsable} : ${p.ecole.responsable ?? "poste vacant"}`].filter(Boolean).join(" · ")}
+              {[estEcole ? null : typeStructure(p.ecole.type ?? "").libelle, p.ecole.inspection, p.ecole.localite, `${p.ecole.posteResponsable} : ${p.ecole.responsable ?? "poste vacant"}`].filter(Boolean).join(" · ")}
             </div>
           </div>
           {/* (sur téléphone : seulement quand il n'y a pas de réseau) */}
@@ -2228,8 +2358,9 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             valeur={onglet}
             changer={setOnglet}
             options={[
-              { valeur: "personnel", libelle: `Personnel (${etat.lignes.length})` },
-              { valeur: "ecole", libelle: <><span className="sm:hidden">L’école</span><span className="hidden sm:inline">L’école : bâtiments, salles, classes</span></> },
+              { valeur: "ecole", libelle: estEcole ? <><span className="sm:hidden">1. L’école</span><span className="hidden sm:inline">1. L’école : bâtiments, salles, classes, horaires</span></> : <><span className="sm:hidden">1. La structure</span><span className="hidden sm:inline">1. La structure : bâtiments, bureaux, adresse</span></> },
+              { valeur: "personnel", libelle: `2. Personnel (${etat.lignes.length})` },
+              ...(etapeEdt ? [{ valeur: "edt" as const, libelle: <><span className="sm:hidden">3. Heures</span><span className="hidden sm:inline">3. Emploi du temps des enseignants</span></> }] : []),
             ]}
           />
           {onglet === "personnel" && (
@@ -2275,7 +2406,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         <div className="flex flex-wrap items-center gap-2 rounded-2xl bg-marque-50 px-4 py-2.5 text-[13px] text-marque-800 ring-1 ring-marque-100">
           <CheckCircle2 className="size-4 shrink-0" />
           <span className="min-w-0 flex-1">
-            <strong>École terminée</strong>
+            <strong>{estEcole ? "École terminée" : "Structure terminée"}</strong>
             {etat.constatEcole?.terminee ? " : elle partira avec « Envoyer »." : p.ecole.constat?.termineeLe ? ` le ${new Date(p.ecole.constat.termineeLe).toLocaleDateString("fr-FR")}${p.ecole.constat.par ? ` par ${p.ecole.constat.par}` : ""}.` : "."} On peut encore la compléter.
           </span>
           <Bouton variante="discret" onClick={() => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, terminee: false } }))}>
@@ -2287,38 +2418,55 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         <>
           <AjoutAgent etat={etat} setEtat={setEtat} enLigne={enLigne} />
           {!etat.lignes.length ? (
-            <Vide>Aucun agent rattaché à cette école dans nos bases : ajoutez-les ci-dessus.</Vide>
+            <Vide>Aucun agent rattaché à {laStructure} dans nos bases : ajoutez-les ci-dessus.</Vide>
           ) : !listeVue.length ? (
-            <Vide>Tous les agents de cette école ont été vus.</Vide>
+            <Vide>Tous les agents de {laStructure} ont été vus.</Vide>
           ) : vue === "grille" ? (
             <Grille etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} />
           ) : (
             <UnePersonne etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} />
           )}
-          {!terminee && (
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {etapeEdt && (
+              <Bouton onClick={() => (setOnglet("edt"), window.scrollTo({ top: 0 }))}>
+                Suivant : l’emploi du temps <ArrowRight />
+              </Bouton>
+            )}
+            {!terminee && (
               <Bouton onClick={() => setFin(true)}>
-                <CheckCircle2 /> J’ai fini cette école
+                <CheckCircle2 /> J’ai fini {laStructure}
+              </Bouton>
+            )}
+          </div>
+        </>
+      ) : onglet === "edt" && etapeEdt && p.edt ? (
+        <div className="space-y-3">
+          <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="plages" />
+          {!terminee && (
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Bouton onClick={() => setFin(true)}>
+                <CheckCircle2 /> J’ai fini {laStructure}
               </Bouton>
             </div>
           )}
-        </>
+        </div>
       ) : (
         <div className="space-y-3">
           <BienNotee etat={etat} setEtat={setEtat} />
           <ConstatSurEcole etat={etat} setEtat={setEtat} />
-          <Carte titre="Localisation de l’école">
+          {/* Dans l'ordre du recensement : bâtiments, salles, classes, horaires, puis où la trouver */}
+          <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} />
+          {estEcole && p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
+          <AdresseStructure etat={etat} setEtat={setEtat} />
+          <Carte titre={estEcole ? "Localisation de l’école" : "Localisation de la structure"}>
             <BlocLocalisation position={p.ecole} enregistrer={enregistrerPosition(null)} />
             {etat.positions.ecole && <p className="mt-1 text-[12px] text-or-700">Prélevée sans connexion : elle partira avec « Envoyer ».</p>}
           </Carte>
-          <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} />
-          {!terminee && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Bouton onClick={() => setFin(true)}>
-                <CheckCircle2 /> J’ai fini cette école
-              </Bouton>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Bouton variante="principal" onClick={() => (setOnglet("personnel"), window.scrollTo({ top: 0 }))}>
+              Suivant : le personnel <ArrowRight />
+            </Bouton>
+          </div>
           <div className="flex flex-wrap gap-2 text-[12px] text-zinc-500">
             <span>Téléchargée le {new Date(p.telechargeLe).toLocaleString("fr-FR")}.</span>
             {enLigne && (
@@ -2433,6 +2581,8 @@ function ModaleIci({ ecole, fermer, oui }: { ecole: { nom: string; localite: str
  */
 function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void }) {
   const e = etat.paquet.ecole;
+  // (une inspection, un service, une direction : ni cycle ni inspection à vérifier)
+  const estEcole = (e.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
   const corr = etat.constatEcole?.correction;
   const [mode, setMode] = useState<"question" | "juste" | "corriger">(corr ? "corriger" : "question");
   const deps = tousDepartements();
@@ -2468,12 +2618,16 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
     });
   const lignes: [string, string][] = [
     ["Localité", e.localite || "non notée"],
-    ["Département", e.departementId ? nomDepartement(e.departementId) : "non noté"],
-    ["Inspection", e.inspection || "non notée"],
-    ["Cycle", e.cycle ? (CYCLES[e.cycle as keyof typeof CYCLES] ?? e.cycle) : "non noté"],
+    ["Département", e.departementId !== null && e.departementId !== undefined ? nomDepartement(e.departementId) : "non noté"],
+    ...(estEcole
+      ? ([
+          ["Inspection", e.inspection || "non notée"],
+          ["Cycle", e.cycle ? (CYCLES[e.cycle as keyof typeof CYCLES] ?? e.cycle) : "non noté"],
+        ] as [string, string][])
+      : ([["Rattachée à", e.inspection || "non noté"]] as [string, string][])),
   ];
   return (
-    <Carte titre={"Les informations sur l’école sont-elles exactes ?"}>
+    <Carte titre={estEcole ? "Les informations sur l’école sont-elles exactes ?" : "Les informations sur la structure sont-elles exactes ?"}>
       <div className="space-y-3 text-[14px]">
         <div>
           <p className="mb-1 text-[13px] text-zinc-500">Notre base dit :</p>
@@ -2505,13 +2659,15 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
           <div className="space-y-3">
             <p className="text-[13px] text-zinc-600">Changez seulement ce qui est faux. La DGRHAS vérifiera, puis corrigera la base.</p>
             <label className="block text-[13px] font-medium text-zinc-700">
-              Dans quelle localité est l’école ?
-              <TypeAvecAutre className="mt-1 h-11 w-full text-[15px]" valeur={corr?.localite ?? e.localite ?? ""} changer={(v) => maj("localite", v.trim())} types={localites} vide="— Choisir —" nom="Localité de l’école" />
+              {estEcole ? "Dans quelle localité est l’école ?" : "Dans quelle localité est la structure ?"}
+              <TypeAvecAutre className="mt-1 h-11 w-full text-[15px]" valeur={corr?.localite ?? e.localite ?? ""} changer={(v) => maj("localite", v.trim())} types={localites} vide="— Choisir —" nom="Localité" />
             </label>
             <label className="block text-[13px] font-medium text-zinc-700">
               Dans quel département ?
               <Liste className="mt-1 h-11 w-full text-[15px]" disabled={!!etat.ici} value={String(depVu ?? "")} onChange={(x) => maj("departementId", Number(x.target.value) || undefined)} options={[{ valeur: "", libelle: "— Choisir —" }, ...deps.map((d) => ({ valeur: String(d.id), libelle: d.nom }))]} />
             </label>
+            {estEcole && (
+            <>
             <label className="block text-[13px] font-medium text-zinc-700">
               De quelle inspection dépend-elle ?
               <Liste className="mt-1 h-11 w-full text-[15px]" value={String(corr?.inspectionId ?? "")} onChange={(x) => maj("inspectionId", Number(x.target.value) || undefined)} options={[{ valeur: "", libelle: inspections.length ? "— Je ne sais pas / pas de changement —" : "— Je ne sais pas —" }, ...inspections.map((i) => ({ valeur: String(i.id), libelle: i.nom }))]} />
@@ -2520,6 +2676,8 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
               Quel cycle ?
               <Liste className="mt-1 h-11 w-full text-[15px]" value={corr?.cycle ?? e.cycle ?? ""} onChange={(x) => maj("cycle", x.target.value)} options={[{ valeur: "", libelle: "— Je ne sais pas —" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle }))]} />
             </label>
+            </>
+            )}
             {corr ? (
               <p className="text-[13px] text-or-800">Correction gardée : elle partira avec « Envoyer ».</p>
             ) : (
@@ -2550,10 +2708,10 @@ function ConstatSurEcole({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat)
   const v = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation") => saisi?.[k] ?? serveur?.[k] ?? "";
   const changer = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation", x: string) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, [k]: x } }));
   return (
-    <Carte titre="Ce que vous constatez sur l’école" actions={saisi ? <Badge ton="jaune">à envoyer</Badge> : serveur ? <Badge ton="vert">envoyé</Badge> : undefined}>
+    <Carte titre={(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "Ce que vous constatez sur l’école" : "Ce que vous constatez sur la structure"} actions={saisi ? <Badge ton="jaune">à envoyer</Badge> : serveur ? <Badge ton="vert">envoyé</Badge> : undefined}>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
-          L’école aujourd’hui
+          {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
           <Liste className="mt-1 h-11 w-full text-[15px]" value={v("etat")} onChange={(e) => changer("etat", e.target.value)} options={[{ valeur: "", libelle: "— Choisir —" }, ...ETATS_ECOLE.map((x) => ({ valeur: x.code, libelle: x.libelle }))]} />
         </label>
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
@@ -2611,10 +2769,10 @@ function FinEcole({ etat, fermer, voirNonVus, terminer }: { etat: Etat; fermer: 
             <CheckCircle2 className="size-4" /> Tous les agents de la liste ont été vus.
           </p>
         )}
-        {!localisee && <p className="text-[13px] text-or-800">L’école n’est pas encore localisée : onglet « L’école », « Prélever la localisation », devant l’entrée.</p>}
+        {!localisee && <p className="text-[13px] text-or-800">Pas encore localisée : étape 1, « Prélever la localisation », devant l’entrée.</p>}
         {!!aCorriger && <p className="text-[13px] text-rouge-700">{aCorriger} ligne(s) en rouge sont à corriger.</p>}
         <label className="block text-[12px] font-medium text-zinc-600">
-          L’école aujourd’hui
+          {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
           <Liste className="mt-1 h-11 w-full text-[15px]" value={etatEcole} onChange={(e) => setEtatEcole(e.target.value)} options={ETATS_ECOLE.map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
         </label>
         <div className="flex flex-wrap justify-end gap-2 pt-1">
@@ -2632,6 +2790,7 @@ function FinEcole({ etat, fermer, voirNonVus, terminer }: { etat: Etat; fermer: 
 
 /** Le nom d'un département (copie des référentiels gardée par la coquille). */
 function nomDepartement(id: number): string {
+  if (id === 0) return "Administration centrale";
   try {
     const r = JSON.parse(localStorage.getItem("dgrhas.referentiels") ?? "{}") as { departements?: { id: number; nom: string }[] };
     return r.departements?.find((d) => d.id === id)?.nom ?? "autre département";
@@ -3239,7 +3398,7 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
             const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
             const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
             return (
-              <tr key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} className={cx("align-top", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
+              <tr key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
                 <td className="sticky left-0 z-[1] border-b border-zinc-100 bg-white px-1 py-1">
                   {nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={auClavier(r, 0)} />}
                   <div className="flex flex-wrap gap-1 px-1 pt-0.5">
@@ -3247,6 +3406,7 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
                     {l.aControler && <Badge ton="jaune" titre="Ajouté par une équipe : il est dans la base, en attente de la décision du DG (rejeté, il disparaîtra des tablettes)">ajouté, en contrôle</Badge>}
                     {l.rattacher && !l.aussi && <Badge ton="bleu">arrive ici</Badge>}
                     {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
+                    <BadgeRang ligne={l} />
                     <BadgeVu ligne={l} />
                     {memes.has(nomCle(l.valeurs.NOMS_PRENOMS)) && (
                       <Badge ton="rouge" titre={MARQUE_HOMONYME}>
@@ -3426,12 +3586,13 @@ function UnePersonne({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: L
       <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-zinc-600">
         <input type="checkbox" checked={seulementIncomplets} onChange={(e) => (setSeulementIncomplets(e.target.checked), setI(0))} /> Ne montrer que les fiches incomplètes
       </label>
-      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4">
+      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4">
         <div className="flex flex-wrap items-center gap-2">
           {l.nouveau && <Badge ton="bleu">nouveau</Badge>}
           {l.aControler && <Badge ton="jaune">ajouté, en attente de la DGRHAS</Badge>}
           {l.rattacher && !l.aussi && <Badge ton="bleu">vient d’une autre école</Badge>}
           {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
+          <BadgeRang ligne={l} />
           <BadgeVu ligne={l} />
         </div>
         {/* Ce qu'il faut savoir sur cette fiche, en une phrase */}

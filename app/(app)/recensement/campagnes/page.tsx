@@ -161,6 +161,9 @@ interface LigneBilan {
   departement?: string;
   ecoles: number;
   visitees: number;
+  /** Le temps passé par agent, mesuré par les tablettes (secondes au total, agents mesurés). */
+  tempsMesures?: number;
+  tempsTotal?: number;
   terminees: number;
   fermees: number;
   agents: number;
@@ -190,7 +193,7 @@ function Bilan({ campagne }: { campagne: Campagne }) {
     setErreur(null);
     setEnCours(dep?.departement ?? "tout");
     try {
-      await api.telecharger(`/recensement/campagnes/${campagne.id}/bilan.xlsx${dep?.departementId ? `?departement=${dep.departementId}` : ""}`, `Bilan ${campagne.nom}${dep?.departement ? ` - ${dep.departement}` : ""}.xlsx`);
+      await api.telecharger(`/recensement/campagnes/${campagne.id}/bilan.xlsx${dep && dep.departementId !== undefined ? `?departement=${dep.departementId}` : ""}`, `Bilan ${campagne.nom}${dep?.departement ? ` - ${dep.departement}` : ""}.xlsx`);
     } catch (e) {
       setErreur((e as Error).message);
     } finally {
@@ -214,8 +217,11 @@ function Bilan({ campagne }: { campagne: Campagne }) {
       <td className="tabular-nums">{nf.format(l.decedes)}</td>
       <td className="tabular-nums">{l.nonVus ? <strong className="text-or-700">{nf.format(l.nonVus)}</strong> : 0}</td>
       <td className="tabular-nums">{nf.format(l.nouveaux)}</td>
+      <td className="tabular-nums" title={l.tempsMesures ? `${nf.format(l.tempsMesures)} agent(s) mesuré(s)` : "Pas encore mesuré"}>
+        {l.tempsMesures ? `${(l.tempsTotal! / l.tempsMesures / 60).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} min` : "—"}
+      </td>
       <td>
-        <Bouton variante="discret" chargement={enCours === (l.departement ?? "tout")} onClick={() => void excel(total ? undefined : l)} title="Excel : synthèse, agents non vus, tous les constats (avec ceux faits loin de l’école, à vérifier)">
+        <Bouton variante="discret" chargement={enCours === (l.departement ?? "tout")} onClick={() => void excel(total ? undefined : l)} title="Excel : synthèse, agents non vus, tous les constats (avec ceux faits loin de la structure, à vérifier), temps passé par recenseur et par structure">
           <Download /> Excel
         </Bouton>
       </td>
@@ -231,14 +237,14 @@ function Bilan({ campagne }: { campagne: Campagne }) {
       ) : (
         <div className="space-y-3">
           <p className="text-[13px] text-zinc-600">
-            <strong>Vus</strong> : les agents pour qui une équipe a dit ce qu’elle constate (présent, absent, parti…). <strong>Non vus</strong> : aucune équipe ne les a vus : à vérifier en priorité (agent fictif, parti sans le dire, école pas encore
+            <strong>Vus</strong> : les agents pour qui une équipe a dit ce qu’elle constate (présent, absent, parti…). <strong>Non vus</strong> : aucune équipe ne les a vus : à vérifier en priorité (agent fictif, parti sans le dire, structure pas encore
             visitée). {r.donnees.total.ecolesSignalees ? `${r.donnees.total.ecolesSignalees} école(s) absentes de la liste ont été signalées par les équipes.` : ""}
           </p>
           <Tableau>
             <thead>
               <tr>
                 <th>Département</th>
-                <th>Écoles visitées</th>
+                <th title="Écoles, inspections, DDEPPSA, services et directions">Structures visitées</th>
                 <th>Terminées</th>
                 <th title="Fermées ou introuvables">Fermées</th>
                 <th>Agents vus</th>
@@ -248,6 +254,7 @@ function Bilan({ campagne }: { campagne: Campagne }) {
                 <th>Décédés</th>
                 <th>Non vus</th>
                 <th>Ajoutés</th>
+                <th title="Temps moyen passé sur un agent, mesuré par les tablettes">Temps / agent</th>
                 <th />
               </tr>
             </thead>

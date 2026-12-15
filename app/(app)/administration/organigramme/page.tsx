@@ -26,6 +26,9 @@ interface Structure {
   cycle: string | null;
   typeLocalite: string | null;
   localite: string | null;
+  /** Quartier (ou village) et adresse : notés sur place par le recensement, ou ici. */
+  quartier?: string | null;
+  adresse?: string | null;
   actif: boolean;
   /** 0 ministère, 1 cabinet, 2 directions générales, 3 directions centrales, 4 services et DDEPPSA, 5 inspections et bureaux, 6 écoles. */
   niveau: number | null;
@@ -508,6 +511,7 @@ function OrganigrammeComplet() {
                   {s.localite}
                 </span>
               )}
+              {(s.quartier || s.adresse) && <span>{[s.quartier, s.adresse].filter(Boolean).join(", ")}</span>}
               {!!sous.length && !ouvert && <span>{sous.length} en dessous</span>}
             </div>
           </div>
@@ -1013,6 +1017,8 @@ function EditionStructure({ s, liste, fermer, apres }: { s: Edition; liste: Stru
     cycle: s.cycle ?? "",
     typeLocalite: s.typeLocalite ?? "",
     localite: s.localite ?? "",
+    quartier: s.quartier ?? "",
+    adresse: s.adresse ?? "",
     actif: s.actif ?? true,
   });
   const [erreur, setErreur] = useState<string | null>(null);
@@ -1059,6 +1065,14 @@ function EditionStructure({ s, liste, fermer, apres }: { s: Edition; liste: Stru
             </Champ>
           </div>
         )}
+        <div className="grid gap-3 sm:grid-cols-[1fr_2fr]">
+          <Champ libelle="Quartier ou village">
+            <Saisie value={f.quartier} onChange={(e) => setF({ ...f, quartier: e.target.value })} placeholder="Ex. Moukondo" />
+          </Champ>
+          <Champ libelle="Adresse" aide="Rue, numéro, repère : pour la trouver sur place.">
+            <Saisie value={f.adresse} onChange={(e) => setF({ ...f, adresse: e.target.value })} placeholder="Ex. 12 rue Mbochi, face au marché" />
+          </Champ>
+        </div>
         {PARENTS[f.type] && (
           <Champ libelle="Structure supérieure" aide="Le dossier montera ensuite vers elle.">
             <Liste value={f.parentId} onChange={(e) => setF({ ...f, parentId: e.target.value })} vide="— Aucune —" options={parents.map((x) => ({ valeur: x.id, libelle: `${x.sigle} (${LIBELLES[x.type]})` }))} />
@@ -1083,6 +1097,8 @@ function EditionStructure({ s, liste, fermer, apres }: { s: Edition; liste: Stru
               cycle: f.cycle || null,
               typeLocalite: f.typeLocalite || null,
               localite: f.localite.trim() || null,
+              quartier: f.quartier.trim() || null,
+              adresse: f.adresse.trim() || null,
             };
             try {
               if (s.id) await api.put(`/structures/${s.id}`, corps);
