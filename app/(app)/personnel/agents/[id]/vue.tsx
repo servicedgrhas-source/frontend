@@ -38,7 +38,8 @@ interface Fiche {
   parcours: EtapeStatut[];
   agent: AgentRecense;
   volontaire: { id: string; statut: string; motifSortie: string | null; dateSortie: string | null; categorie: string | null; etablissement: string | null } | null;
-  structure: { id: number; nom: string; sigle: string } | null;
+  /** aLaDisposition : rattaché à sa DDEPPSA (ou à la DGRHAS) faute d'école connue (15/12/2026). */
+  structure: { id: number; nom: string; sigle: string; aLaDisposition?: boolean } | null;
   /** Type de personnel (DG, 04/12/2026), déduit de la fonction, du grade ou du registre ; source vide : à préciser. */
   typePersonnel?: { code: string; libelle: string; source: string | null };
   pieces: { id: string; type: string; nomOrigine: string; mime: string; taille: number; ligne: number | null; ajoutePar: string | null; creeLe: string }[];
@@ -528,6 +529,11 @@ function Formulaire({
               <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
                 Lieu de service écrit : « {String(d.LIEU_SERVICE)} », mais l’agent n’est rattaché à aucune structure : la page de l’école ne le compte pas. Choisissez son
                 établissement ci-dessus (ou voir Personnel › Lieu de service).
+              </p>
+            )}
+            {fiche?.structure?.aLaDisposition && structureId === String(fiche.structure.id) && (
+              <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
+                À la disposition de la {fiche.structure.sigle || fiche.structure.nom} : son école n’est pas connue. Dès qu’elle l’est, choisissez-la ci-dessus.
               </p>
             )}
             {a?.lieuEcrit && structureId === String(a.structureId ?? "") && (
