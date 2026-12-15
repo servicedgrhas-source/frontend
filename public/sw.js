@@ -6,6 +6,8 @@
  */
 const VERSION = "sigrhas-2";
 const PAGE_TERRAIN = "/recensement/terrain";
+/** Les outils lourds (le scanner de documents, OpenCV) : gardés à part, pris une fois avec la base. */
+const OUTILS = "sigrhas-outils-4"; // (changer le numéro reprend les outils : leurs en-têtes sont gardés avec eux)
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();
@@ -21,7 +23,7 @@ self.addEventListener("activate", (e) => {
   e.waitUntil(
     caches
       .keys()
-      .then((cles) => Promise.all(cles.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+      .then((cles) => Promise.all(cles.filter((k) => k !== VERSION && k !== OUTILS).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
   );
 });
@@ -46,6 +48,23 @@ self.addEventListener("fetch", (e) => {
   if (r.method !== "GET") return;
   const url = new URL(r.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
+
+  // Les outils (10 Mo) : la copie gardée d'abord, le réseau seulement s'ils manquent
+  if (url.pathname.startsWith("/outils/")) {
+    e.respondWith(
+      caches.open(OUTILS).then((c) =>
+        c.match(url.pathname).then(
+          (m) =>
+            m ||
+            fetch(url.pathname, { cache: "reload" }).then((rep) => {
+              if (rep.ok) c.put(url.pathname, rep.clone());
+              return rep;
+            }),
+        ),
+      ),
+    );
+    return;
+  }
 
   // Pages : réseau d'abord, copie gardée sans réseau
   if (r.mode === "navigate") {

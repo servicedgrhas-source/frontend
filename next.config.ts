@@ -68,6 +68,12 @@ const nextConfig: NextConfig = {
       { source: "/:chemin*", headers: ENTETES },
       // Le service du hors ligne n'est jamais gardé en cache par le navigateur (toujours la dernière version)
       { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] },
+      // Le scanner de documents (15/12/2026) : OpenCV fabrique son code en marchant (« eval », WebAssembly).
+      // Permis SEULEMENT dans son travailleur à part (/outils/), jamais dans les pages du site.
+      {
+        source: "/outils/:fichier*",
+        headers: [{ key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self' data:; object-src 'none'" }],
+      },
     ];
   },
   async rewrites() {

@@ -6,6 +6,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
 import { CoffreTerrain, ReglagesAppareil } from "@/components/recensement/coffre";
+import { Scanner } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi } from "@/lib/api";
@@ -16,6 +17,7 @@ import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noterServeur, surAvantEffacement } from "@/lib/coffre-terrain";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
+import { garderScanner } from "@/lib/scanner";
 
 /*
  * Recensement sur le terrain (DG, 21/11/2026). Les équipes partent école par école, avec une tablette
@@ -165,8 +167,11 @@ interface TypePiece {
 interface PhotoPiece {
   cle: string;
   type: string;
-  /** L'image réduite (JPEG), en texte. */
+  /** L'image réduite (JPEG), en texte (un document scanné : sa première page). */
   image: string;
+  /** Document scanné (plusieurs pages, 15/12/2026) : le PDF, en texte, et son nombre de pages. */
+  pdf?: string;
+  pages?: number;
   le: string;
   /** Refusée par le serveur : le motif. */
   erreur?: string;
@@ -711,7 +716,7 @@ async function envoyerPhotos(e: Etat, ids?: Map<string, number>) {
     fd.append("type", ph.type);
     fd.append("cle", ph.cle);
     fd.append("ecoleId", String(e.paquet.ecole.id));
-    fd.append("fichier", new File([enOctets(ph.image)], `piece-${ph.cle}.jpg`, { type: "image/jpeg" }));
+    fd.append("fichier", ph.pdf ? new File([enOctets(ph.pdf)], `piece-${ph.cle}.pdf`, { type: "application/pdf" }) : new File([enOctets(ph.image)], `piece-${ph.cle}.jpg`, { type: "image/jpeg" }));
     return api.post(`/recensement/terrain/agent/${id}/piece`, fd);
   });
   travail.forEach((t, k) => {
@@ -891,6 +896,9 @@ async function telechargerBase(suivre: (p: ProgresBase) => void, toutReprendre =
   }
   suivre({ fait: total, total, departement: "", rang: plan.departements.length, nombre: plan.departements.length, etape: "Liste nationale (recherche rapide d’un agent)…" });
   await garderAnnuaire(null);
+  // L'outil du scanner de documents (10 Mo), pris une fois : il marchera sans réseau
+  suivre({ fait: total, total, departement: "", rang: plan.departements.length, nombre: plan.departements.length, etape: "Outil pour scanner les documents…" });
+  await garderScanner();
   const ecoles = cles("ecole:").length + idsBase().length;
   ecrire("base:info", { ...info, faites: [...faites], ecoles, complete: true, synchro: plan.le });
 }
@@ -948,6 +956,8 @@ function synchroniserBase(): Promise<ResultatSynchro | null> {
     // Les positions relevées sans réseau partent d'abord (suivi depuis Brazzaville)
     await envoyerPositions().catch(() => undefined);
     await envoyerPropositions().catch(() => undefined);
+    // (base prise avant le scanner : l'outil est pris à la première synchronisation)
+    void garderScanner();
     // Une colonne ajoutée à la grille (« Autres diplômes », 25/11/2026) : les écoles déjà sur
     // l'appareil sont reprises, pour avoir la colonne ET ce que la base sait déjà (sinon une saisie
     // écraserait des diplômes déjà connus)
@@ -3777,6 +3787,8 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
   const entree = useRef<HTMLInputElement>(null);
   // Photo d'identité (facultative, 12/12/2026) : caméra de face, une seule par agent
   const entreeIdentite = useRef<HTMLInputElement>(null);
+  // Un papier : le scanner s'ouvre avec la première page (puis « Page suivante », « Terminer »)
+  const [scan, setScan] = useState<{ type: string; fichier: File } | null>(null);
   if (!pieces.length) return null;
   const photos = ligne.photos ?? [];
   const libelle = (c: string) => pieces.find((x) => x.code === c)?.libelle ?? c;
@@ -3842,9 +3854,23 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
       {!libres.length ? (
         <p className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800">Tous les papiers sont déjà pris.</p>
       ) : (
-        <Bouton variante="principal" className="h-12 w-full text-[15px]" chargement={encours} disabled={!choisi || photos.length >= 6} onClick={continuer}>
-          <Camera /> {choisi ? "Continuer : ouvrir l’appareil photo" : "Choisissez d’abord ci-dessus"}
-        </Bouton>
+        <>
+          <Bouton variante="principal" className="h-12 w-full text-[15px]" chargement={encours} disabled={!choisi || photos.length >= 6} onClick={continuer}>
+            <Camera /> {choisi ? "Continuer : ouvrir l’appareil photo" : "Choisissez d’abord ci-dessus"}
+          </Bouton>
+          {choisi && choisi !== "PHOTO" && <p className="text-center text-[12px] text-zinc-500">Plusieurs pages ? Après la première, touchez « Page suivante ».</p>}
+        </>
+      )}
+      {scan && (
+        <Scanner
+          titre={libelle(scan.type)}
+          premier={scan.fichier}
+          fermer={() => setScan(null)}
+          termine={(d) => {
+            majPhotos((l) => [...l, { cle: `ph${Date.now()}`, type: scan.type, image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }]);
+            setScan(null);
+          }}
+        />
       )}
       <input
         ref={entreeIdentite}
@@ -3870,7 +3896,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = "";
-          if (f) void prendre(f);
+          if (f && type) setScan({ type, fichier: f });
           setType("");
         }}
       />
@@ -3882,7 +3908,10 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
               {/* (photo gardée sur l'appareil, pas une image du site : la balise simple suffit) */}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img src={x.image} alt={libelle(x.type)} className="h-20 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
-              <div className="leading-tight text-zinc-600">{libelle(x.type)}</div>
+              <div className="leading-tight text-zinc-600">
+                {libelle(x.type)}
+                {x.pages ? ` · ${x.pages} page${x.pages > 1 ? "s" : ""}` : ""}
+              </div>
               {x.erreur ? <div className="text-rouge-700">{x.erreur}</div> : <div className="text-or-700">à envoyer</div>}
               <button type="button" className="cursor-pointer text-rouge-600 underline" onClick={() => majPhotos((l) => l.filter((y) => y.cle !== x.cle))}>
                 Retirer
