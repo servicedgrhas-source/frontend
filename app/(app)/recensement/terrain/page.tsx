@@ -44,6 +44,7 @@ interface Paquet {
     /** ETABLISSEMENT, INSPECTION, DDEPPSA, SERVICE, DIRECTION_CENTRALE… (toute structure se recense, DG 14/12/2026). */
     type?: string;
     nom: string;
+    sigle?: string | null;
     cycle: string | null;
     localite: string | null;
     departementId: number | null;
@@ -328,11 +329,21 @@ const MOTIFS: Partial<Record<Presence, string[]>> = {
 const avecPrecision = (p: Presence | "" | undefined) => !!p && p !== "PRESENT";
 /** L'agent a été vu (constat saisi ici, ou déjà envoyé pendant ce recensement). */
 const vu = (l: Ligne) => !!l.presence || !!l.constat;
+/** Lettres et chiffres seuls, sans accents ni casse : « Dgrhas » = « DGRHAS ». */
+const simple = (t: string) => t.normalize("NFD").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+/** La structure dont le sigle est exactement ce qu'on a tapé vient en tête (sinon ses services, plus nombreux, la cachent). */
+const sigleDAbord = <T extends { item: { sigle?: string | null } }>(q: string, l: T[]) => {
+  const cle = simple(q);
+  return [...l.filter((x) => x.item.sigle && simple(x.item.sigle) === cle), ...l.filter((x) => !(x.item.sigle && simple(x.item.sigle) === cle))];
+};
+
 interface EcoleListe {
   id: number;
   parentId?: number | null;
   type: string;
   nom: string;
+  /** DGRHAS, DDEPPSA, IEPA… : on cherche aussi par le sigle. */
+  sigle?: string | null;
   cycle: string | null;
   localite: string | null;
   departementId: number | null;
@@ -1404,16 +1415,17 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
         // gardées sur l'appareil ; la centrale n'a pas de département (0)
         const e = l.filter((s) => s.actif && s.type !== "MINISTERE").map((s) => ({ ...s, departementId: s.departementId ?? 0 }));
         setEcoles(e);
-        ecrire("ecoles", e.map(({ id, parentId, type, nom, cycle, localite, departementId, actif }) => ({ id, parentId, type, nom, cycle, localite, departementId, actif })));
+        ecrire("ecoles", e.map(({ id, parentId, type, nom, sigle, cycle, localite, departementId, actif }) => ({ id, parentId, type, nom, sigle, cycle, localite, departementId, actif })));
       })
       .catch(() => undefined);
   }, [enLigne, recenseur]);
   const [toutes, setToutes] = useState(false);
   // Recherche intelligente : on tape comme on entend (fautes, accents, ordre, début des mots)
-  const index = useMemo(() => ecoles.map((e) => ({ item: e, prepare: preparer(`${e.nom} ${e.localite ?? ""}`, true) as Prepare })), [ecoles]);
+  const index = useMemo(() => ecoles.map((e) => ({ item: e, prepare: preparer(`${e.nom} ${e.sigle ?? ""} ${e.localite ?? ""}`, true) as Prepare })), [ecoles]);
   // « Services et directions » : tout ce qui n'est pas une école ; un cycle : ses écoles (et les inspections)
   const garde = (e: EcoleListe) => (!cycle ? true : cycle === "ADMIN" ? e.type !== "ETABLISSEMENT" : e.type === "INSPECTION" || e.cycle === cycle);
-  const resultats = q.trim().length >= 2 ? chercher(q, index.filter((x) => garde(x.item)), 40, true) : [];
+  // Le sigle tapé tel quel (« DGRHAS », « DEP ») passe avant ses services (SD-DGRHAS…)
+  const resultats = q.trim().length >= 2 ? sigleDAbord(q, chercher(q, index.filter((x) => garde(x.item)), 40, true)) : [];
   const trouvees = resultats.slice(0, 25).map((x) => x.item);
   // Recenseur : une école du pays hors de sa mission (base sur l'appareil) ; on dit où elle est
   const indexPays = useMemo(() => {
@@ -1421,7 +1433,7 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
     return idsBase()
       .map((k) => lire<PaquetBase>(k)?.ecole)
       .filter((e): e is NonNullable<typeof e> => !!e)
-      .map((e) => ({ item: e, prepare: preparer(`${e.nom} ${e.localite ?? ""}`, true) as Prepare }));
+      .map((e) => ({ item: e, prepare: preparer(`${e.nom} ${e.sigle ?? ""} ${e.localite ?? ""}`, true) as Prepare }));
   }, [recenseur]);
   const ailleurs = recenseur && q.trim().length >= 3 && trouvees.length < 3 ? chercher(q, indexPays, 5, true).map((x) => x.item) : [];
   // L'équipe est devant une école que la base met dans un autre département
