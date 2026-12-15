@@ -2385,10 +2385,18 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         if (r.refus.size) erreurs = [...erreurs, ...[...r.refus.values()].map((m) => `Photo : ${m}`)];
         if (r.coupure) throw r.coupure;
       }
+      // Ce qui est parti, dit simplement (les photos à part : ce ne sont pas des informations sur l'école)
+      const nPhotos = photosEnAttente(etat);
+      const nEcole = positionsEnAttente - nPhotos;
+      const recu = [
+        faites ? `${faites} agent${faites > 1 ? "s" : ""}` : "",
+        nPhotos ? `${nPhotos} photo${nPhotos > 1 ? "s" : ""} ou document${nPhotos > 1 ? "s" : ""}` : "",
+        nEcole ? `${nEcole} information${nEcole > 1 ? "s" : ""} sur ${estEcole ? "l’école" : "la structure"}` : "",
+      ].filter(Boolean);
       setMessage(
         erreurs.length
           ? { ton: "jaune", texte: `${faites} ligne(s) envoyée(s). ${erreurs.length} à corriger (en rouge) : ${erreurs.slice(0, 3).join(" ; ")}${erreurs.length > 3 ? "…" : ""}` }
-          : { ton: "vert", texte: `Envoyé : ${faites} agent(s)${positionsEnAttente ? ` et ${positionsEnAttente} information(s) sur l’école (position, bâtiments, salles, classes, état)` : ""}. C’est pris en compte tout de suite ; la DGRHAS contrôle ensuite et peut annuler.` },
+          : { ton: "vert", texte: `Envoyé : ${recu.join(", ") || "rien de nouveau"}. C’est pris en compte tout de suite ; la DGRHAS contrôle ensuite et peut annuler.` },
       );
     } catch (e) {
       setMessage({ ton: "rouge", texte: `${(e as Error).message} — rien n’est perdu : tout reste sur l’appareil, réessayez plus tard.` });
@@ -4064,7 +4072,12 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
   const brouillon = lignes.find((l) => l.brouillon)?.cle ?? null;
   const dernierBrouillon = useRef<string | null>(null);
   useEffect(() => {
-    if (brouillon && brouillon !== dernierBrouillon.current) setOuverte(brouillon);
+    if (brouillon && brouillon !== dernierBrouillon.current) {
+      // Le nouvel agent n'est pas « à voir » : la liste repasse à « Tous » pour qu'on le retrouve en tête
+      setFiltre("tous");
+      setQ("");
+      setOuverte(brouillon);
+    }
     dernierBrouillon.current = brouillon;
   }, [brouillon]);
   useEffect(() => {
@@ -4072,10 +4085,19 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
     const t = setTimeout(() => setFait(null), 2500);
     return () => clearTimeout(t);
   }, [fait]);
-  const n = ouverte ? liste.findIndex((l) => l.cle === ouverte) : -1;
+  // La liste telle qu'elle était à l'ouverture de la fiche : un agent marqué « Présent » sort du
+  // filtre « À voir », mais ◀ ▶ doivent continuer dans le même ordre
+  const [figee, setFigee] = useState<string[] | null>(null);
+  const ouvrir = (cle: string) => {
+    setFigee(liste.map((x) => x.cle));
+    setOuverte(cle);
+  };
+  const ordre = figee ?? liste.map((x) => x.cle);
+  const n = ouverte ? ordre.indexOf(ouverte) : -1;
   const l = ouverte ? (etat.lignes.find((x) => x.cle === ouverte) ?? null) : null;
   const fermer = (texte?: string) => {
     setOuverte(null);
+    setFigee(null);
     if (texte) setFait(texte);
   };
   const enregistrer = () => {
@@ -4125,7 +4147,7 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
             const c = x.presence || x.constat?.presence || "";
             return (
               <li key={x.cle}>
-                <button type="button" onClick={() => setOuverte(x.cle)} className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-zinc-50 active:bg-zinc-100">
+                <button type="button" onClick={() => ouvrir(x.cle)} className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-zinc-50 active:bg-zinc-100">
                   <span
                     className={cx(
                       "flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
@@ -4155,10 +4177,10 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
       {l && (
         <EcranFiche
           titre={l.brouillon ? "Nouvel agent" : l.valeurs.NOMS_PRENOMS || "Agent"}
-          position={n >= 0 ? `${n + 1} / ${liste.length}` : ""}
+          position={n >= 0 ? `${n + 1} / ${ordre.length}` : ""}
           fermer={() => fermer()}
-          precedent={n > 0 ? () => setOuverte(liste[n - 1].cle) : undefined}
-          suivant={n >= 0 && n < liste.length - 1 && !l.brouillon ? () => setOuverte(liste[n + 1].cle) : undefined}
+          precedent={n > 0 ? () => setOuverte(ordre[n - 1]) : undefined}
+          suivant={n >= 0 && n < ordre.length - 1 && !l.brouillon ? () => setOuverte(ordre[n + 1]) : undefined}
           enregistrer={enregistrer}
         >
           <CorpsFiche l={l} etat={etat} setEtat={setEtat} manques={manques} enLigne={enLigne} />
