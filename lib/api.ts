@@ -260,7 +260,7 @@ async function envoyer<T>(
   }
   prendreNouveauJeton(rep);
   const texte = await rep.text();
-  let corps: { message?: string | string[]; code?: string; titre?: string } | null = null;
+  let corps: { message?: string | string[]; code?: string; titre?: string; sansEnvoi?: boolean } | null = null;
   try {
     corps = texte ? JSON.parse(texte) : null;
   } catch {
@@ -277,10 +277,11 @@ async function envoyer<T>(
     if (corps?.code === "E423") suspendreAcces(corps);
     // Mission arrêtée par la DGRHAS (appareil perdu, recenseur retiré) : l'appareil efface tout
     // (une requête partie avant la fin de l'effacement porte l'ancienne demande : déjà faite)
-    if (rep.status === 410 && corps?.code === "EFFACER_APPAREIL" && partieLe >= effaceLe) await effacerAppareil(jeton);
+    if (rep.status === 410 && corps?.code === "EFFACER_APPAREIL" && partieLe >= effaceLe) await effacerAppareil(jeton, !!corps.sansEnvoi);
     const m = corps?.message;
     const message = Array.isArray(m) ? m.join(" ; ") : (m ?? `Erreur ${rep.status}`);
-    if (rep.status === 401 && !chemin.startsWith("/auth/connexion")) sessionExpiree(message);
+    // (appareil effacé, compte fermé : l'écran « Données effacées » le dit, pas de « Reconnectez-vous »)
+    if (rep.status === 401 && !chemin.startsWith("/auth/connexion") && !compteFermeIci) sessionExpiree(message);
     throw new ErreurApi(message, rep.status);
   }
   return corps as T;
@@ -292,29 +293,42 @@ export const APPAREIL_EFFACE = "dgrhas:appareil-efface";
 export const APPAREIL_A_EFFACER = "dgrhas:appareil-a-effacer";
 
 let effacementEnCours = false;
+/** Le compte de ce recenseur vient d'être fermé après l'effacement (bloqué, désactivé). */
+let compteFermeIci = false;
 /** Fin du dernier effacement (les réponses aux requêtes parties avant ne le refont pas). */
 let effaceLe = 0;
-async function effacerAppareil(jeton: string | null) {
+async function effacerAppareil(jeton: string | null, sansEnvoi = false) {
   // (l'envoi qui précède l'effacement passe aussi par ici : pas d'effacement dans l'effacement)
   if (effacementEnCours) return;
   effacementEnCours = true;
   try {
     // Coffre fermé (code pas encore tapé) : rien n'est lisible, donc rien à envoyer. La demande est
-    // gardée : le vrai recenseur tape son code, ce qui attend part, puis tout s'efface
-    if (!estOuvert() && (await lireMeta())) {
+    // gardée : le vrai recenseur tape son code, ce qui attend part, puis tout s'efface. Recenseur
+    // bloqué (appareil perdu, volé) : rien ne peut partir, on efface tout de suite, sans le code
+    if (!sansEnvoi && !estOuvert() && (await lireMeta())) {
       await marquerEffacement();
       if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(APPAREIL_A_EFFACER));
       return;
     }
-    // Ce qui attend part d'abord (le serveur laisse encore passer l'envoi)
-    await envoyerAvantEffacement();
+    // Ce qui attend part d'abord (le serveur laisse encore passer l'envoi), sauf recenseur bloqué
+    if (!sansEnvoi) await envoyerAvantEffacement();
     // Les données s'effacent ; le compte continue (la base se retélécharge à l'ouverture suivante)
     await effacerDonnees();
-    // L'appareil le dit au serveur : la demande est levée, elle ne revient pas
+    // L'appareil le dit au serveur : la demande est levée, elle ne revient pas. Recenseur bloqué ou
+    // désactivé : son compte est fermé, l'écran le dit et la session quitte l'appareil
+    let fermer = sansEnvoi;
     if (jeton)
-      await fetch(`${API_URL}/recensement/terrain/mission/efface`, { method: "POST", headers: { Authorization: `Bearer ${jeton}`, "X-App-State": etatApplication() } }).catch(() => undefined);
+      await fetch(`${API_URL}/recensement/terrain/mission/efface`, { method: "POST", headers: { Authorization: `Bearer ${jeton}`, "X-App-State": etatApplication() } })
+        .then(async (r) => {
+          if ((r.ok ? ((await r.json()) as { compteFerme?: boolean }) : null)?.compteFerme) fermer = true;
+        })
+        .catch(() => undefined);
     effaceLe = Date.now();
-    if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(APPAREIL_EFFACE));
+    compteFermeIci = fermer;
+    if (typeof window !== "undefined")
+      window.dispatchEvent(
+        new CustomEvent(APPAREIL_EFFACE, fermer ? { detail: { message: "À la demande de la DGRHAS, les données de cet appareil ont été effacées et ce compte est fermé.", fermer: true } } : undefined),
+      );
   } finally {
     effacementEnCours = false;
   }

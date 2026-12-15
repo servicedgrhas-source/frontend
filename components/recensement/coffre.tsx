@@ -350,7 +350,7 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
       </p>
       {etat.aEffacer && (
         <Alerte>
-          La DGRHAS a arrêté la mission de ce compte. Ouvrez avec votre code : ce qui attend sera envoyé, puis tout ce qui est gardé ici sera effacé.
+          La DGRHAS a demandé d’effacer les données de cet appareil. Ouvrez avec votre code : ce qui attend sera envoyé, puis tout ce qui est gardé ici sera effacé.
         </Alerte>
       )}
       {!etat.aEffacer && etat.finie && (

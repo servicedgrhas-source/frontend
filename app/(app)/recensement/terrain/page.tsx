@@ -332,9 +332,11 @@ const vu = (l: Ligne) => !!l.presence || !!l.constat;
 /** Lettres et chiffres seuls, sans accents ni casse : « Dgrhas » = « DGRHAS ». */
 const simple = (t: string) => t.normalize("NFD").replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
 /** La structure dont le sigle est exactement ce qu'on a tapé vient en tête (sinon ses services, plus nombreux, la cachent). */
-const sigleDAbord = <T extends { item: { sigle?: string | null } }>(q: string, l: T[]) => {
+const sigleDAbord = <T extends { item: { sigle?: string | null; nom: string } }>(q: string, l: T[]) => {
   const cle = simple(q);
-  return [...l.filter((x) => x.item.sigle && simple(x.item.sigle) === cle), ...l.filter((x) => !(x.item.sigle && simple(x.item.sigle) === cle))];
+  const rang = (x: T) => (x.item.sigle && simple(x.item.sigle) === cle ? 0 : simple(x.item.nom).startsWith(cle) ? 1 : 2);
+  // (puis les noms qui commencent par ce qu'on tape : « Direction général » → les directions générales)
+  return l.map((x, i) => ({ x, i })).sort((a, b) => rang(a.x) - rang(b.x) || a.i - b.i).map((y) => y.x);
 };
 
 interface EcoleListe {
@@ -484,22 +486,20 @@ const modificationsDe = (e: Etat) =>
   });
 
 /**
- * Avant que l'appareil efface tout (mission arrêtée par la DGRHAS) : on envoie ce qui attend,
- * école par école, et les positions GPS. Ce qui ne part pas (pas de réseau, ligne refusée) est perdu.
+ * Avant que l'appareil efface tout (effacement demandé, recenseur désactivé) : tout ce qui attend
+ * part, comme à la synchronisation (envoyerEtat : constat d'abord, agents, positions, adresse, emploi
+ * du temps, bâtiments, photos), plus les positions du suivi et les écoles signalées. Ce qui ne part
+ * pas (pas de réseau, ligne refusée) est perdu. (15/12/2026 : avant, ni photos, ni positions du suivi,
+ * ni écoles signalées ; et le constat partait après les agents.)
  */
 async function envoyerToutAvantEffacement() {
+  await envoyerPositions().catch(() => undefined);
+  await envoyerPropositions().catch(() => undefined);
   for (const k of cles("ecole:")) {
     const e = lire<Etat>(k);
-    if (!e) continue;
-    const modifications = modificationsDe(e);
+    if (!e || !enAttenteEcole(e)) continue;
     try {
-      if (modifications.length) await api.post("/recensement/terrain/envoyer", { modifications });
-      if (e.positions.ecole) await api.put(`/etablissements/${e.paquet.ecole.id}/localisation`, { ...e.positions.ecole, precision: e.positions.ecole.precisionGps });
-      if (e.adresse) await api.put(`/etablissements/${e.paquet.ecole.id}/adresse`, e.adresse);
-      if (e.edt) await envoyerEdt(e.paquet.ecole.id, e.edt);
-      for (const [b, pos] of Object.entries(e.positions.batiments)) await api.put(`/etablissements/${e.paquet.ecole.id}/batiments/${b}/localisation`, { ...pos, precision: pos.precisionGps });
-      await envoyerBatiments(e);
-      await envoyerConstatEcole(e);
+      await envoyerEtat(e);
     } catch {
       /* pas de réseau ou refus : on efface quand même */
     }
@@ -1392,17 +1392,39 @@ function Reseau({ enLigne }: { enLigne: boolean }) {
 
 /* ------------------------------ 1. Choisir l'école ------------------------------ */
 
+/**
+ * Ce qu'un recenseur peut chercher dans sa mission : la liste reçue avec ses départements ET toute
+ * structure de la mission déjà sur l'appareil. (15/12/2026 : la liste n'était écrite qu'au premier
+ * téléchargement ; les directions et services arrivés ensuite par la synchronisation n'y étaient pas.)
+ */
+const listeDeLaMission = (): EcoleListe[] => {
+  const parId = new Map<number, EcoleListe>();
+  for (const e of lire<EcoleListe[]>("ecoles") ?? []) parId.set(e.id, e);
+  for (const k of cles("ecole:")) {
+    const x = lire<Etat>(k)?.paquet.ecole;
+    if (!x || parId.has(x.id)) continue;
+    parId.set(x.id, { id: x.id, type: x.type ?? "ETABLISSEMENT", nom: x.nom, sigle: x.sigle ?? null, cycle: x.cycle, localite: x.localite, departementId: x.departementId ?? 0, actif: true });
+  }
+  return [...parId.values()];
+};
+
 function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean; ouvrir: (id: number) => void; recenseur: boolean; mission: React.ReactNode }) {
-  const [ecoles, setEcoles] = useState<EcoleListe[]>(() => lire<EcoleListe[]>("ecoles") ?? []);
+  const [ecoles, setEcoles] = useState<EcoleListe[]>(() => (recenseur ? listeDeLaMission() : (lire<EcoleListe[]>("ecoles") ?? [])));
+  // (relue après chaque synchronisation : les structures nouvellement reçues entrent dans la recherche)
+  const [tour, setTour] = useState(0);
   const [q, setQ] = useState("");
   const [cycle, setCycle] = useState("");
   const [locales, setLocales] = useState(ecolesTelechargees);
   // Après une synchronisation (écoles mises à jour, lignes envoyées) : la liste se relit
   useEffect(() => {
-    const f = () => setLocales(ecolesTelechargees());
+    const f = () => {
+      setLocales(ecolesTelechargees());
+      if (recenseur) setEcoles(listeDeLaMission());
+      setTour((t) => t + 1);
+    };
     window.addEventListener(SYNCHRO_FAITE, f);
     return () => window.removeEventListener(SYNCHRO_FAITE, f);
-  }, []);
+  }, [recenseur]);
   const [charge, setCharge] = useState<number | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   useEffect(() => {
@@ -1434,8 +1456,18 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
       .map((k) => lire<PaquetBase>(k)?.ecole)
       .filter((e): e is NonNullable<typeof e> => !!e)
       .map((e) => ({ item: e, prepare: preparer(`${e.nom} ${e.sigle ?? ""} ${e.localite ?? ""}`, true) as Prepare }));
-  }, [recenseur]);
-  const ailleurs = recenseur && q.trim().length >= 3 && trouvees.length < 3 ? chercher(q, indexPays, 5, true).map((x) => x.item) : [];
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- relue à chaque synchronisation (tour)
+  }, [recenseur, tour]);
+  // Hors de la mission : montré quand la mission a peu de réponses, ou quand ailleurs répond mieux
+  // (« Direction générale » à Brazzaville : la DGRHAS est à l'administration centrale)
+  const meilleure = resultats[0]?.note ?? 0;
+  const ailleurs =
+    recenseur && q.trim().length >= 3
+      ? sigleDAbord(q, chercher(q, indexPays, 200, true))
+          .filter((x) => trouvees.length < 3 || x.note > meilleure || (!!x.item.sigle && simple(x.item.sigle) === simple(q)) || simple(x.item.nom).startsWith(simple(q)))
+          .slice(0, 8)
+          .map((x) => x.item)
+      : [];
   // L'équipe est devant une école que la base met dans un autre département
   const [ici, setIci] = useState<{ id: number; nom: string; localite: string | null; departementId: number | null } | null>(null);
   const prendreIci = (id: number, dep: number) => {
@@ -1536,15 +1568,22 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
           {q.trim().length >= 2 && !trouvees.length && !inspections.length && !ailleurs.length && <Vide>Aucune école ni structure ne ressemble à « {q.trim()} ». Essayez un autre mot du nom ou le village. Si elle n’existe vraiment pas dans la liste, signalez-la ci-dessous.</Vide>}
           {!!ailleurs.length && (
             <div className="space-y-1.5 rounded-xl bg-or-50 p-3 text-[13px] ring-1 ring-or-200">
-              <div className="font-medium text-or-800">Notée dans un autre département :</div>
+              <div className="font-medium text-or-800">Hors de votre mission :</div>
+              {ailleurs.some((e) => (e.departementId ?? 0) === 0) && (
+                <div className="text-[12px] text-or-800">Administration centrale : pour la recenser, la DGRHAS ajoute « Administration centrale » à votre mission (Agents recenseurs › crayon).</div>
+              )}
               {ailleurs.map((e) => (
                 <div key={e.id} className="flex flex-col gap-1.5 text-zinc-700 sm:flex-row sm:items-center">
                   <span className="min-w-0 flex-1">
-                    <strong>{e.nom}</strong> · {[e.localite, e.departementId ? nomDepartement(e.departementId) : null].filter(Boolean).join(" · ")}
+                    <strong>{e.nom}</strong> · {[e.localite, nomDepartement(e.departementId ?? 0)].filter(Boolean).join(" · ")}
                   </span>
-                  <Bouton onClick={() => setIci(e)}>
-                    <MapPinned /> Je suis devant cette école
-                  </Bouton>
+                  {/* (l'administration centrale n'a pas de département : « devant elle » la mettrait dans celui
+                      du recenseur ; c'est sa mission qu'on élargit) */}
+                  {(e.departementId ?? 0) === 0 ? null : (
+                    <Bouton onClick={() => setIci(e)}>
+                      <MapPinned /> {(e.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "Je suis devant cette école" : "Je suis devant cette structure"}
+                    </Bouton>
+                  )}
                 </div>
               ))}
             </div>
@@ -2719,8 +2758,9 @@ function ConstatSurEcole({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat)
   const saisi = etat.constatEcole;
   const v = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation") => saisi?.[k] ?? serveur?.[k] ?? "";
   const changer = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation", x: string) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, [k]: x } }));
+  const ecole = (etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
   return (
-    <Carte titre={(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "Ce que vous constatez sur l’école" : "Ce que vous constatez sur la structure"} actions={saisi ? <Badge ton="jaune">à envoyer</Badge> : serveur ? <Badge ton="vert">envoyé</Badge> : undefined}>
+    <Carte titre={ecole ? "Ce que vous constatez sur l’école" : "Ce que vous constatez sur la structure"} actions={saisi ? <Badge ton="jaune">à envoyer</Badge> : serveur ? <Badge ton="vert">envoyé</Badge> : undefined}>
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
@@ -2728,7 +2768,7 @@ function ConstatSurEcole({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat)
         </label>
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           Nom écrit sur place (seulement s’il est différent de « {etat.paquet.ecole.nom} »)
-          <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("nomSurPlace")} onChange={(e) => changer("nomSurPlace", e.target.value)} placeholder="Ex. : EPP Moukondo II" />
+          <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("nomSurPlace")} onChange={(e) => changer("nomSurPlace", e.target.value)} placeholder={ecole ? "Ex. : EPP Moukondo II" : "Ex. : Service du personnel"} />
         </label>
         <label className="block text-[12px] font-medium text-zinc-600">
           {etat.paquet.ecole.posteResponsable} trouvé sur place
@@ -2740,7 +2780,7 @@ function ConstatSurEcole({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat)
         </label>
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           Observation
-          <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("observation")} onChange={(e) => changer("observation", e.target.value)} placeholder="Ex. : les cours ont lieu dans l’église ; deux salles effondrées…" />
+          <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("observation")} onChange={(e) => changer("observation", e.target.value)} placeholder={ecole ? "Ex. : les cours ont lieu dans l’église ; deux salles effondrées…" : "Ex. : bureaux déménagés ; toiture à refaire…"} />
         </label>
       </div>
       <p className="mt-2 text-[12px] text-zinc-500">Tout part avec « Envoyer ». La DGRHAS vérifie, puis corrige la fiche de l’école.</p>
