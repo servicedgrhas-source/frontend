@@ -36,6 +36,8 @@ interface Colonne {
   /** Les cases d'un tableau (enfants, autres diplômes) ; une case « liste » a ses choix. */
   colonnes: { code: string; libelle: string; type?: string; options?: { code: string; libelle: string }[] }[];
   obligatoirePour: string[];
+  /** Demandée seulement si cette rubrique a l'une de ces valeurs (le conjoint : marié). */
+  si?: { champ: string; valeurs: string[] } | null;
   aide: string;
 }
 interface Paquet {
@@ -1028,7 +1030,11 @@ function homonymes(lignes: Ligne[]) {
   return new Set([...n].filter(([, x]) => x > 1).map(([k]) => k));
 }
 const MARQUE_HOMONYME = "Ce nom est écrit plusieurs fois dans cette école : vérifiez la date de naissance et le matricule. Si c’est la même personne, choisissez « Même personne qu’une autre ligne » pour l’une des deux.";
-const obligatoire = (c: Colonne, statut: string) => !c.obligatoirePour.length || c.obligatoirePour.includes(statut);
+/** La condition de la rubrique est remplie (pas de condition : toujours). */
+const siRempli = (c: Colonne, l: { valeurs: Record<string, string> }) => !c.si || (!!l.valeurs[c.si.champ] && (!c.si.valeurs.length || c.si.valeurs.includes(l.valeurs[c.si.champ])));
+const obligatoire = (c: Colonne, l: { statut: string; valeurs: Record<string, string> }) => (!c.obligatoirePour.length || c.obligatoirePour.includes(l.statut)) && siRempli(c, l);
+/** Rubrique sans objet pour cet agent (le conjoint d'un célibataire) : ni demandée ni montrée. */
+const horsSujet = (c: Colonne, l: { valeurs: Record<string, string> }) => !siRempli(c, l) && !l.valeurs[c.code];
 
 export default function Page() {
   const { profil } = useSession();
@@ -3333,7 +3339,7 @@ function ChoixRattachement({ ici, aussi }: { ici: () => void; aussi: () => void 
 function Case({ c, ligne, maj, manques, grande, idCase, auClavier }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; manques: boolean; grande?: boolean; idCase?: string; auClavier?: (e: React.KeyboardEvent<HTMLElement>) => void }) {
   const v = ligne.valeurs[c.code] ?? "";
   const change = v !== (ligne.origine[c.code] ?? "");
-  const manque = manques && !v && obligatoire(c, ligne.statut);
+  const manque = manques && !v && obligatoire(c, ligne);
   const cls = cx(
     "w-full rounded-md border bg-transparent outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200",
     grande ? "h-11 px-3 text-[15px]" : "h-8 px-1.5 text-[13px]",
@@ -3754,11 +3760,11 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
   }));
 const ecrireStatut = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, v: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, statut: v } : l)) }));
 const retirer = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) => setEtat((e) => ({ ...e, lignes: e.lignes.filter((l) => l.cle !== cle) }));
-const manquantes = (p: Paquet, l: Ligne) => p.colonnes.filter((c) => obligatoire(c, l.statut) && !l.valeurs[c.code]).length;
+const manquantes = (p: Paquet, l: Ligne) => p.colonnes.filter((c) => obligatoire(c, l) && !l.valeurs[c.code]).length;
 /** Ce qui manque, en mots (« téléphone, diplôme »). */
 const ceQuiManque = (p: Paquet, l: Ligne) =>
   p.colonnes
-    .filter((c) => obligatoire(c, l.statut) && !l.valeurs[c.code])
+    .filter((c) => obligatoire(c, l) && !l.valeurs[c.code])
     .map((c) => c.libelle.toLowerCase())
     .join(", ");
 
@@ -3778,7 +3784,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
     const cible = table.current?.querySelector<HTMLElement>(`[data-case="${r + (e.shiftKey ? -1 : 1)}-${k}"]`);
     cible?.focus();
   };
-  const vides = (code: string) => etat.lignes.filter((l) => !l.valeurs[code] && obligatoire(p.colonnes.find((c) => c.code === code)!, l.statut)).length;
+  const vides = (code: string) => etat.lignes.filter((l) => !l.valeurs[code] && obligatoire(p.colonnes.find((c) => c.code === code)!, l)).length;
   const memes = homonymes(etat.lignes);
   return (
     <div className="overflow-auto rounded-2xl border border-zinc-200 bg-white" style={{ maxHeight: "70vh" }}>
@@ -3847,7 +3853,11 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
                 </td>
                 {cols.map((c, k) => (
                   <td key={c.code} className="border-b border-zinc-100 px-1 py-1">
-                    <Case c={c} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} idCase={`${r}-${k + 3}`} auClavier={auClavier(r, k + 3)} />
+                    {horsSujet(c, l) ? (
+                      <span className="block px-1.5 py-1.5 text-[13px] text-zinc-300" title="Seulement pour un agent marié">—</span>
+                    ) : (
+                      <Case c={c} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} idCase={`${r}-${k + 3}`} auClavier={auClavier(r, k + 3)} />
+                    )}
                   </td>
                 ))}
                 <td className="border-b border-zinc-100 px-2 py-1.5 text-[12px] whitespace-nowrap">
@@ -4325,10 +4335,10 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne }: { l: Ligne; etat: Et
           Statut
           <Liste className={cx("mt-1 h-11 w-full text-[15px]", !l.statut && "ring-2 ring-rouge-500")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} options={[...(l.statut ? [] : [{ valeur: "", libelle: "— Choisir le statut —" }]), ...p.statuts.map((s) => ({ valeur: s.code, libelle: s.libelle }))]} />
         </label>
-        {p.colonnes.map((c) => (
-          <label key={c.code} className={cx("block text-[12px] font-medium", manques && !l.valeurs[c.code] && obligatoire(c, l.statut) ? "text-rouge-700" : "text-zinc-600")}>
+        {p.colonnes.filter((c) => !horsSujet(c, l)).map((c) => (
+          <label key={c.code} className={cx("block text-[12px] font-medium", manques && !l.valeurs[c.code] && obligatoire(c, l) ? "text-rouge-700" : "text-zinc-600")}>
             {c.libelle}
-            {manques && !l.valeurs[c.code] && obligatoire(c, l.statut) && " · à remplir"}
+            {manques && !l.valeurs[c.code] && obligatoire(c, l) && " · à remplir"}
             <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} />
             {l.brouillon && c.code === "NOMS_PRENOMS" && (
               <span className="mt-2 block font-normal">

@@ -210,6 +210,7 @@ function construire(d: DossierCarriere) {
         <div className="mb-3">
           {titre("3. Situation matrimoniale")}
           {ligne("Situation matrimoniale", f.situationMatrimoniale ?? "—")}
+          {f.conjoint && ligne("Conjoint (époux ou épouse)", f.conjoint)}
           {ligne("Nombre d’enfants", f.nombreEnfants ?? (f.enfants.length ? String(f.enfants.length) : "—"))}
         </div>
       ),

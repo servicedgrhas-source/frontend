@@ -8,6 +8,7 @@ import {
   type AgentRecense,
   type ChampFiche,
   ChoixStructure,
+  conditionRemplie,
   type ConfigRecensement,
   type EtapeStatut,
   estVide,
@@ -564,7 +565,8 @@ function Formulaire({
       </div>
 
       {c.sections.map((sec) => {
-        const liste = champs.filter((ch) => ch.section === sec.code && !sansObjet(ch.code));
+        // Une rubrique sous condition n'apparaît que si elle sert (le conjoint : marié), ou si elle est déjà remplie
+        const liste = champs.filter((ch) => ch.section === sec.code && !sansObjet(ch.code) && (conditionRemplie(ch.si, d) || !estVide(d[ch.code])));
         if (!liste.length) return null;
         return (
           <Carte key={sec.code} titre={sec.libelle}>

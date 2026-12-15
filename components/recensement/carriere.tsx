@@ -59,6 +59,7 @@ export interface DossierCarriere {
   };
   famille: {
     situationMatrimoniale: string | null;
+    conjoint?: string | null;
     nombreEnfants: string | null;
     enfants: { nom: string | null; naissance: string | null; pere: string | null; mere: string | null }[];
   };
