@@ -8,7 +8,7 @@
 import { Camera, Check, Loader2, Plus, RotateCw, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Bouton, Modale } from "@/components/ui";
+import { Bouton } from "@/components/ui";
 import { coinsParDefaut, enCanevas, pdfDesPages, redresserPage, scannerPret, tourner, trouverFeuille, type Point } from "@/lib/scanner";
 
 export interface DocumentScanne {
@@ -207,16 +207,22 @@ export function Scanner({ titre, premier, fermer, termine }: { titre: string; pr
         }}
       />
 
+      {/* (dessinée dans l'écran du scanner : une fenêtre ordinaire passerait derrière lui) */}
       {abandon && (
-        <Modale titre="Abandonner ce document ?" ouverte fermer={() => setAbandon(false)}>
-          <p className="text-[14px]">Les pages déjà prises seront perdues.</p>
-          <div className="mt-4 flex justify-end gap-2">
-            <Bouton onClick={() => setAbandon(false)}>Non, continuer</Bouton>
-            <Bouton variante="danger" onClick={fermer}>
-              Oui, abandonner
-            </Bouton>
+        <div className="absolute inset-0 z-10 flex items-center justify-center bg-nuit/50 p-4" role="dialog" aria-modal="true" aria-label="Abandonner ce document ?">
+          <div className="w-full max-w-sm space-y-3 rounded-3xl bg-white p-5 shadow-2xl">
+            <h3 className="text-lg font-semibold text-encre">Abandonner ce document ?</h3>
+            <p className="text-[15px] text-zinc-700">{pages.length ? `Les ${pages.length} page(s) déjà prises seront perdues.` : "La photo prise sera perdue."}</p>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={() => setAbandon(false)} className="h-12 cursor-pointer rounded-xl border-2 border-zinc-300 text-[15px] font-semibold text-zinc-700">
+                Non, continuer
+              </button>
+              <button type="button" onClick={fermer} className="h-12 cursor-pointer rounded-xl bg-rouge-600 text-[15px] font-semibold text-white">
+                Oui, abandonner
+              </button>
+            </div>
           </div>
-        </Modale>
+        </div>
       )}
     </div>,
     document.body,

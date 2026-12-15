@@ -1,7 +1,8 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BellRing, Camera, CheckCircle2, ChevronDown, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BellRing, Building2, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
+import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
@@ -1947,7 +1948,7 @@ function AjoutBatiment({ refs, ajouter }: { refs?: RefsEcole; ajouter: (b: { cle
  * ses salles (dans quel bâtiment, type, capacité, état), et ses classes de l'année (niveau,
  * effectifs, salle). Tout se saisit sur place, même sans réseau, et part avec « Envoyer ».
  */
-function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; enregistrerPosition: (batiment: number | null) => (pos: { latitude: number | null; longitude: number | null; precision?: number | null }) => Promise<void> }) {
+function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; partie?: "batiments" | "salles" | "classes"; enregistrerPosition: (batiment: number | null) => (pos: { latitude: number | null; longitude: number | null; precision?: number | null }) => Promise<void> }) {
   const p = etat.paquet;
   const refs = lire<{ referentiels?: RefsEcole }>("base:colonnes")?.referentiels ?? p.referentiels;
   const etats = refs?.etats ?? [{ code: "BON", libelle: "Bon état" }];
@@ -2007,6 +2008,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
 
   return (
     <>
+      {(!partie || partie === "batiments") && (
       <Carte titre={`Bâtiments (${p.batiments.length + nb.length})`}>
         <AjoutBatiment refs={refs} ajouter={(b) => setEtat((e) => ({ ...e, nouveauxBatiments: [...(e.nouveauxBatiments ?? []), b] }))} />
         {!!nb.length && (
@@ -2038,7 +2040,8 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
           </ul>
         )}
       </Carte>
-
+      )}
+      {(!partie || partie === "salles") && (
       <Carte titre={`${estEcole ? "Salles" : "Bureaux et salles"} (${salles.length + ns.length})`}>
         <div className="space-y-2">
           <div className="grid gap-2 sm:grid-cols-2">
@@ -2095,8 +2098,8 @@ function Infrastructure({ etat, setEtat, enregistrerPosition }: { etat: Etat; se
           </ul>
         )}
       </Carte>
-
-      {estEcole && (
+      )}
+      {estEcole && (!partie || partie === "classes") && (
       <Carte titre={`Classes ${refs?.annee ?? ""} (${classes.length + nc.length})${eleves ? ` · ${eleves} élèves dont ${filles} filles` : ""}`}>
         {!niveaux.length ? (
           <Alerte ton="jaune">{!refs?.niveaux || !Object.keys(refs.niveaux).length ? "La liste des niveaux n’est pas encore sur cet appareil : avec le réseau, revenez aux écoles et touchez « Synchroniser maintenant » (dans « Détails »), puis rouvrez l’école." : "Le cycle de cette école n’est pas connu dans la base : les classes ne peuvent pas être ajoutées ici. Dites-le dans « Ce que vous constatez sur l’école » (ex. « c’est un collège ») ; la DGRHAS corrigera."}</Alerte>
@@ -2229,7 +2232,12 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   );
   // Les étapes (DG, 14/12/2026) : ① la structure, ② le personnel, ③ l'emploi du temps (collège, lycée) ;
   // une structure où l'équipe a déjà vu des agents s'ouvre sur le personnel
-  const [onglet, setOnglet] = useState<"ecole" | "personnel" | "edt">(() => (lire<Etat>(`ecole:${id}`)?.lignes.some(vu) ? "personnel" : "ecole"));
+  // (sur téléphone : la liste des gens d'abord, DG 15/12/2026)
+  const telephone = typeof window !== "undefined" && window.innerWidth < 640;
+  const [onglet, setOnglet] = useState<"ecole" | "personnel" | "edt">(() => (telephone || lire<Etat>(`ecole:${id}`)?.lignes.some(vu) ? "personnel" : "ecole"));
+  const [actions, setActions] = useState(false);
+  // Téléphone : la partie de la structure ouverte en plein écran (null : le menu)
+  const [section, setSection] = useState<"etat" | "batiments" | "salles" | "classes" | "horaires" | "adresse" | "position" | null>(null);
   const [vue, setVue] = useState<"grille" | "fiche">(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "fiche" : "grille"));
   const [manques, setManques] = useState(true);
   const [nonVusSeulement, setNonVusSeulement] = useState(false);
@@ -2448,8 +2456,8 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             <ArrowLeft /> <span className="hidden sm:inline">Liste</span>
           </Bouton>
           <div className="min-w-0 flex-1">
-            <div className="line-clamp-2 text-[15px] leading-tight font-semibold sm:truncate sm:text-[17px]">{p.ecole.nom}</div>
-            <div className="truncate text-[12px] text-zinc-500">
+            <div className="truncate text-[15px] leading-tight font-semibold sm:text-[17px]">{p.ecole.nom}</div>
+            <div className="hidden truncate text-[12px] text-zinc-500 sm:block">
               {[estEcole ? null : typeStructure(p.ecole.type ?? "").libelle, p.ecole.inspection, p.ecole.localite, `${p.ecole.posteResponsable} : ${p.ecole.responsable ?? "poste vacant"}`].filter(Boolean).join(" · ")}
             </div>
           </div>
@@ -2458,10 +2466,24 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             <Reseau enLigne={enLigne} />
           </span>
           <Bouton variante="principal" chargement={envoi} disabled={!enLigne || (!enAttente.length && !positionsEnAttente)} onClick={envoyer} title={enLigne ? "Envoyer ce qui a été complété" : "Envoi possible au retour de la connexion"}>
-            <Send /> Envoyer{enAttente.length + positionsEnAttente ? ` (${enAttente.length + positionsEnAttente})` : ""}
+            <Send /> <span className="hidden sm:inline">Envoyer</span>
+            {enAttente.length + positionsEnAttente ? ` ${enAttente.length + positionsEnAttente}` : ""}
           </Bouton>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Sur téléphone : une ligne seulement ; le reste est dans « Actions » */}
+        <div className="flex items-center gap-2 px-1 text-[13px] sm:hidden">
+          {onglet === "personnel" ? (
+            <span className={cx("rounded-full px-2.5 py-1 font-medium", nVus === agentsEcole.length ? "bg-marque-50 text-marque-700" : "bg-or-50 text-or-800")}>
+              Vus : {nVus} / {agentsEcole.length}
+            </span>
+          ) : (
+            <button type="button" onClick={() => setOnglet("personnel")} className="flex cursor-pointer items-center gap-1 rounded-full bg-marque-50 px-3 py-1 font-medium text-marque-700">
+              <ArrowLeft className="size-4" /> Liste du personnel
+            </button>
+          )}
+          <span className="min-w-0 flex-1 truncate text-zinc-500">{onglet === "ecole" ? (estEcole ? "L’école" : "La structure") : onglet === "edt" ? "Emploi du temps" : ""}</span>
+        </div>
+        <div className="hidden flex-wrap items-center gap-2 sm:flex">
           <Segments
             valeur={onglet}
             changer={setOnglet}
@@ -2491,7 +2513,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                   changer={setVue}
                   options={[
                     { valeur: "grille", libelle: "Grille" },
-                    { valeur: "fiche", libelle: "Une personne à la fois" },
+                    { valeur: "fiche", libelle: "Liste" },
                   ]}
                 />
               </span>
@@ -2526,7 +2548,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         <>
           {/* Les deux gestes du recenseur, en gros, au-dessus de la liste (15/12/2026) */}
           {!aRetirer && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="hidden grid-cols-2 gap-2 sm:grid">
               <button type="button" onClick={ajouter} className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl bg-marque-600 text-[15px] font-semibold text-white hover:bg-marque-700">
                 <UserPlus className="size-5" /> Ajouter un agent
               </button>
@@ -2552,7 +2574,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             <UnePersonne etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} enLigne={enLigne} />
           )}
           {!aRetirer && <Retires lignes={retires} setEtat={setEtat} />}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+          <div className="hidden flex-wrap items-center justify-end gap-2 pt-1 sm:flex">
             {etapeEdt && (
               <Bouton onClick={() => (setOnglet("edt"), window.scrollTo({ top: 0 }))}>
                 Suivant : l’emploi du temps <ArrowRight />
@@ -2574,6 +2596,72 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                 <CheckCircle2 /> J’ai fini {laStructure}
               </Bouton>
             </div>
+          )}
+        </div>
+      ) : telephone ? (
+        // Téléphone : un menu, chaque partie s'ouvre sur son propre écran (DG, 15/12/2026)
+        <div className="space-y-3">
+          <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
+            {[
+              { code: "etat" as const, icone: <ClipboardCheck />, libelle: estEcole ? "État de l’école" : "État de la structure", detail: "fonctionne, fermée, a déménagé…" },
+              { code: "batiments" as const, icone: <Building2 />, libelle: "Bâtiments", detail: `${p.batiments.length + (etat.nouveauxBatiments?.length ?? 0)} bâtiment(s)` },
+              { code: "salles" as const, icone: <DoorOpen />, libelle: estEcole ? "Salles" : "Bureaux et salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
+              ...(estEcole ? [{ code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` }] : []),
+              ...(estEcole && p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: "Horaires de l’école", detail: "heures de début et de fin" }] : []),
+              { code: "adresse" as const, icone: <MapPin />, libelle: "Quartier et adresse", detail: "pour la retrouver" },
+              { code: "position" as const, icone: <MapPinned />, libelle: "Position sur la carte", detail: p.ecole.latitude !== null && p.ecole.latitude !== undefined ? "déjà prise" : etat.positions.ecole ? "prise, à envoyer" : "pas encore prise" },
+            ].map((x) => (
+              <li key={x.code}>
+                <button type="button" onClick={() => setSection(x.code)} className="flex w-full cursor-pointer items-center gap-3 px-3 py-3.5 text-left active:bg-zinc-100 [&>svg]:size-6 [&>svg]:shrink-0 [&>svg]:text-marque-700">
+                  {x.icone}
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[16px] font-medium text-encre">{x.libelle}</span>
+                    <span className="block truncate text-[13px] text-zinc-500">{x.detail}</span>
+                  </span>
+                  <ArrowRight className="size-4 text-zinc-300" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2 px-1 text-[12px] text-zinc-500">
+            <span>Téléchargée le {new Date(p.telechargeLe).toLocaleString("fr-FR")}.</span>
+            {enLigne && (
+              <button type="button" className="cursor-pointer text-marque-700 hover:underline" onClick={() => void recharger()}>
+                Recharger depuis la base
+              </button>
+            )}
+          </div>
+          {section && (
+            <EcranFiche
+              titre={
+                { etat: estEcole ? "État de l’école" : "État de la structure", batiments: "Bâtiments", salles: estEcole ? "Salles" : "Bureaux et salles", classes: "Classes et élèves", horaires: "Horaires de l’école", adresse: "Quartier et adresse", position: "Position sur la carte" }[section]
+              }
+              position={laStructure}
+              retour="Retour"
+              fermer={() => setSection(null)}
+              enregistrer={() => {
+                setSection(null);
+                setMessage({ ton: "vert", texte: "Enregistré sur l’appareil." });
+              }}
+            >
+              <div className="space-y-3 p-3">
+                {section === "etat" && (
+                  <>
+                    <BienNotee etat={etat} setEtat={setEtat} />
+                    <ConstatSurEcole etat={etat} setEtat={setEtat} />
+                  </>
+                )}
+                {(section === "batiments" || section === "salles" || section === "classes") && <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} partie={section} />}
+                {section === "horaires" && p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
+                {section === "adresse" && <AdresseStructure etat={etat} setEtat={setEtat} />}
+                {section === "position" && (
+                  <Carte titre={estEcole ? "Localisation de l’école" : "Localisation de la structure"}>
+                    <BlocLocalisation position={p.ecole} enregistrer={enregistrerPosition(null)} />
+                    {etat.positions.ecole && <p className="mt-1 text-[12px] text-or-700">Prélevée sans connexion : elle partira avec « Envoyer ».</p>}
+                  </Carte>
+                )}
+              </div>
+            </EcranFiche>
           )}
         </div>
       ) : (
@@ -2602,6 +2690,38 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             )}
           </div>
         </div>
+      )}
+      {/* Téléphone : un seul bouton « Actions », les gestes dans une fenêtre du bas (DG, 15/12/2026) */}
+      {!aRetirer && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center pb-[max(1rem,env(safe-area-inset-bottom))] sm:hidden">
+          <button type="button" onClick={() => setActions(true)} className="pointer-events-auto flex h-14 cursor-pointer items-center gap-2 rounded-full bg-nuit px-7 text-[16px] font-semibold text-white shadow-xl active:scale-95">
+            <Plus className="size-5" /> Actions
+            {enAttente.length + positionsEnAttente ? <span className="rounded-full bg-or-400 px-2 text-[13px] text-zinc-900">{enAttente.length + positionsEnAttente}</span> : null}
+          </button>
+        </div>
+      )}
+      {/* (de la place sous la liste pour le bouton) */}
+      <div className="h-20 sm:hidden" />
+      {actions && (
+        <FenetreActions
+          fermer={() => setActions(false)}
+          gestes={[
+            { icone: <UserPlus />, libelle: "Ajouter un agent", aide: "quelqu’un travaille ici mais n’est pas dans la liste", faire: () => (setOnglet("personnel"), ajouter()) },
+            { icone: <UserMinus />, libelle: "Retirer des agents", aide: "ils ne travaillent plus ici, ou personne ne les connaît", ton: "rouge", desactive: !etat.lignes.some(peutSeRetirer), faire: () => (setOnglet("personnel"), setARetirer(new Set())) },
+            {
+              icone: <Send />,
+              libelle: `Envoyer${enAttente.length + positionsEnAttente ? ` (${enAttente.length + positionsEnAttente})` : ""}`,
+              aide: enLigne ? (enAttente.length + positionsEnAttente ? "envoyer ce qui a été saisi" : "rien à envoyer pour l’instant") : "pas de réseau : ce sera envoyé plus tard",
+              ton: "vert",
+              desactive: !enLigne || (!enAttente.length && !positionsEnAttente),
+              faire: () => void envoyer(),
+            },
+            { icone: <Building2 />, libelle: estEcole ? "L’école : bâtiments, salles, classes" : "La structure : bâtiments, bureaux, adresse", aide: "et sa position sur la carte", faire: () => (setOnglet("ecole"), window.scrollTo({ top: 0 })) },
+            ...(etapeEdt ? [{ icone: <CalendarDays />, libelle: "Emploi du temps des enseignants", faire: () => (setOnglet("edt"), window.scrollTo({ top: 0 })) }] : []),
+            ...(onglet !== "personnel" ? [{ icone: <UserRound />, libelle: "Liste du personnel", faire: () => (setOnglet("personnel"), window.scrollTo({ top: 0 })) }] : []),
+            ...(!terminee ? [{ icone: <CheckCircle2 />, libelle: `J’ai fini ${laStructure}`, aide: "quand tout le monde a été vu", faire: () => setFin(true) }] : []),
+          ]}
+        />
       )}
       {fin && (
         <FinEcole
@@ -3925,35 +4045,221 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
   );
 }
 
+/**
+ * La liste du personnel, façon application de recensement (DG, 15/12/2026 : « sur téléphone, c'est
+ * la bouillabaisse ») : d'abord la liste des gens, un état clair sur chaque ligne ; on touche une
+ * personne, sa fiche s'ouvre en plein écran avec, en bas, « Précédent · Enregistrer · Suivant ».
+ */
 function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
   const p = etat.paquet;
-  const [i, setI] = useState(0);
-  const [seulementIncomplets, setSeulementIncomplets] = useState(false);
-  const liste = seulementIncomplets ? lignes.filter((l) => manquantes(p, l) > 0) : lignes;
-  // Une ligne qu'on ajoute (en tête de liste) passe devant, jusqu'à « Enregistrer » ou la croix
-  const brouillon = liste.findIndex((x) => x.brouillon);
-  const n = brouillon >= 0 ? brouillon : Math.min(i, Math.max(0, liste.length - 1));
-  const l = liste[n];
-  if (!l) return <Vide>Tous les agents sont complets.</Vide>;
+  const [filtre, setFiltre] = useState<"avoir" | "incomplets" | "tous">("tous");
+  const [q, setQ] = useState("");
+  const [ouverte, setOuverte] = useState<string | null>(null);
+  const [fait, setFait] = useState<string | null>(null);
+  const nAvoir = lignes.filter((l) => !vu(l) && !l.nouveau).length;
+  const nIncomplets = lignes.filter((l) => manquantes(p, l) > 0).length;
+  const filtrees = filtre === "avoir" ? lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : filtre === "incomplets" ? lignes.filter((l) => l.brouillon || manquantes(p, l) > 0) : lignes;
+  const liste = q.trim().length >= 2 ? chercher(q, filtrees.map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 200).map((x) => x.item) : filtrees;
+  // Une ligne qu'on ajoute s'ouvre tout de suite en plein écran
+  const brouillon = lignes.find((l) => l.brouillon)?.cle ?? null;
+  const dernierBrouillon = useRef<string | null>(null);
+  useEffect(() => {
+    if (brouillon && brouillon !== dernierBrouillon.current) setOuverte(brouillon);
+    dernierBrouillon.current = brouillon;
+  }, [brouillon]);
+  useEffect(() => {
+    if (!fait) return;
+    const t = setTimeout(() => setFait(null), 2500);
+    return () => clearTimeout(t);
+  }, [fait]);
+  const n = ouverte ? liste.findIndex((l) => l.cle === ouverte) : -1;
+  const l = ouverte ? (etat.lignes.find((x) => x.cle === ouverte) ?? null) : null;
+  const fermer = (texte?: string) => {
+    setOuverte(null);
+    if (texte) setFait(texte);
+  };
+  const enregistrer = () => {
+    if (!l) return;
+    if (l.brouillon) {
+      if (!l.valeurs.NOMS_PRENOMS?.trim() || !l.statut) return enregistrerLigne(setEtat, l.cle);
+      enregistrerLigne(setEtat, l.cle);
+    }
+    fermer(`${l.valeurs.NOMS_PRENOMS || "Fiche"} : enregistré sur l’appareil.`);
+  };
+  const filtres: { code: typeof filtre; libelle: string }[] = [
+    { code: "tous", libelle: `Tous (${lignes.length})` },
+    { code: "avoir", libelle: `À voir (${nAvoir})` },
+    { code: "incomplets", libelle: `Incomplets (${nIncomplets})` },
+  ];
+  return (
+    <div className="space-y-2">
+      <div className="flex gap-1.5 overflow-x-auto [scrollbar-width:none]">
+        {filtres.map((f) => (
+          <button
+            key={f.code}
+            type="button"
+            onClick={() => setFiltre(f.code)}
+            className={cx("shrink-0 cursor-pointer rounded-full px-3.5 py-2 text-[14px] font-medium ring-1", filtre === f.code ? "bg-nuit text-white ring-nuit" : "bg-white text-zinc-700 ring-zinc-200")}
+          >
+            {f.libelle}
+          </button>
+        ))}
+      </div>
+      {lignes.length > 8 && (
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
+          <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un nom" className="h-12 w-full pl-10 text-[16px]" aria-label="Chercher un nom dans la liste" />
+        </div>
+      )}
+      {fait && (
+        <div role="status" className="flex items-center gap-2 rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800 ring-1 ring-marque-200">
+          <CheckCircle2 className="size-4 shrink-0" /> {fait}
+        </div>
+      )}
+      {!liste.length ? (
+        <Vide>{q.trim() ? "Aucun nom ne correspond." : filtre === "avoir" ? "Tout le monde a été vu." : "Toutes les fiches sont complètes."}</Vide>
+      ) : (
+        <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
+          {liste.map((x) => {
+            const m = manquantes(p, x);
+            const c = x.presence || x.constat?.presence || "";
+            return (
+              <li key={x.cle}>
+                <button type="button" onClick={() => setOuverte(x.cle)} className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-zinc-50 active:bg-zinc-100">
+                  <span
+                    className={cx(
+                      "flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
+                      x.brouillon ? "bg-marque-100 text-marque-800" : c === "PRESENT" || c === "AUSSI_ICI" ? "bg-marque-600 text-white" : c ? "bg-or-100 text-or-800" : "bg-zinc-100 text-zinc-500",
+                    )}
+                  >
+                    {x.brouillon ? <UserPlus className="size-4" /> : c === "PRESENT" || c === "AUSSI_ICI" ? <CheckCircle2 className="size-5" /> : (x.valeurs.NOMS_PRENOMS || "?").trim().charAt(0).toUpperCase()}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[15px] font-medium text-encre">{x.brouillon ? x.valeurs.NOMS_PRENOMS || "Nouvel agent (à enregistrer)" : x.valeurs.NOMS_PRENOMS || "?"}</span>
+                    <span className="block truncate text-[13px] text-zinc-500">
+                      {c ? libellePresence(c) : x.nouveau ? "Nouveau" : "À voir"}
+                      {m > 0 && <span className="text-or-700"> · manque {m}</span>}
+                      {x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION}` : ""}
+                    </span>
+                  </span>
+                  <ArrowRight className="size-4 shrink-0 text-zinc-300" />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <p className="flex items-center gap-1.5 text-[12px] text-zinc-500">
+        <Smartphone className="size-3.5" /> Tout est gardé sur l’appareil à chaque frappe, même sans réseau.
+      </p>
+      {l && (
+        <EcranFiche
+          titre={l.brouillon ? "Nouvel agent" : l.valeurs.NOMS_PRENOMS || "Agent"}
+          position={n >= 0 ? `${n + 1} / ${liste.length}` : ""}
+          fermer={() => fermer()}
+          precedent={n > 0 ? () => setOuverte(liste[n - 1].cle) : undefined}
+          suivant={n >= 0 && n < liste.length - 1 && !l.brouillon ? () => setOuverte(liste[n + 1].cle) : undefined}
+          enregistrer={enregistrer}
+        >
+          <CorpsFiche l={l} etat={etat} setEtat={setEtat} manques={manques} enLigne={enLigne} />
+        </EcranFiche>
+      )}
+    </div>
+  );
+}
+
+/** La fenêtre du bas des actions (téléphone) : de gros boutons, un geste par ligne. */
+function FenetreActions({ fermer, gestes }: { fermer: () => void; gestes: { icone: React.ReactNode; libelle: string; aide?: string; ton?: "rouge" | "vert"; desactive?: boolean; faire: () => void }[] }) {
+  return createPortal(
+    <div className="fixed inset-0 z-40 flex items-end bg-nuit/40" onClick={fermer} role="dialog" aria-modal="true" aria-label="Actions">
+      <div className="w-full space-y-1 rounded-t-3xl bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="mx-auto mb-2 h-1.5 w-12 rounded-full bg-zinc-200" />
+        {gestes.map((g) => (
+          <button
+            key={g.libelle}
+            type="button"
+            disabled={g.desactive}
+            onClick={() => {
+              fermer();
+              g.faire();
+            }}
+            className={cx(
+              "flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3 py-3 text-left active:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40 [&>svg]:size-6 [&>svg]:shrink-0",
+              g.ton === "rouge" ? "text-rouge-700" : g.ton === "vert" ? "text-marque-700" : "text-encre",
+            )}
+          >
+            {g.icone}
+            <span className="min-w-0 flex-1">
+              <span className="block text-[16px] font-semibold">{g.libelle}</span>
+              {g.aide && <span className="block text-[13px] text-zinc-500">{g.aide}</span>}
+            </span>
+          </button>
+        ))}
+        <button type="button" onClick={fermer} className="mt-1 h-12 w-full cursor-pointer rounded-2xl bg-zinc-100 text-[15px] font-semibold text-zinc-700">
+          Fermer
+        </button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** La fiche d'un agent en plein écran : barre du haut (retour), la fiche, barre du bas sous le pouce. */
+function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, children, retour = "Liste" }: { titre: string; position: string; retour?: string; fermer: () => void; precedent?: () => void; suivant?: () => void; enregistrer: () => void; children: React.ReactNode }) {
+  const corps = useRef<HTMLDivElement>(null);
+  // (la page derrière ne défile plus ; chaque nouvelle fiche commence en haut)
+  useEffect(() => {
+    const avant = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = avant;
+    };
+  }, []);
+  useEffect(() => {
+    corps.current?.scrollTo({ top: 0 });
+  }, [titre, position]);
+  return createPortal(
+    <div className="fixed inset-0 z-40 flex flex-col bg-zinc-50" role="dialog" aria-modal="true" aria-label={titre}>
+      <div className="flex items-center gap-2 bg-nuit px-2 py-2 text-white">
+        <button type="button" onClick={fermer} aria-label="Revenir en arrière" className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-2 text-[14px] hover:bg-white/10">
+          <ArrowLeft className="size-5" /> {retour}
+        </button>
+        <div className="min-w-0 flex-1 text-center">
+          <div className="truncate text-[15px] font-semibold">{titre}</div>
+          {position && <div className="text-[12px] text-zinc-300">{position}</div>}
+        </div>
+        <span className="w-16" />
+      </div>
+      <div ref={corps} className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto max-w-xl">{children}</div>
+      </div>
+      <div className={cx("grid gap-2 border-t border-zinc-200 bg-white p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]", precedent || suivant ? "grid-cols-[3.5rem_1fr_3.5rem]" : "grid-cols-1")}>
+        {(precedent || suivant) && (
+        <button type="button" disabled={!precedent} onClick={precedent} aria-label="Agent précédent" className="flex h-12 cursor-pointer items-center justify-center rounded-xl border-2 border-zinc-200 text-zinc-700 disabled:cursor-not-allowed disabled:opacity-30">
+          <ArrowLeft className="size-5" />
+        </button>
+        )}
+        <button type="button" onClick={enregistrer} className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl bg-marque-600 text-[16px] font-semibold text-white active:bg-marque-700">
+          <CheckCircle2 className="size-5" /> Enregistrer
+        </button>
+        {(precedent || suivant) && (
+        <button type="button" disabled={!suivant} onClick={suivant} aria-label="Agent suivant" className="flex h-12 cursor-pointer items-center justify-center rounded-xl border-2 border-zinc-200 text-zinc-700 disabled:cursor-not-allowed disabled:opacity-30">
+          <ArrowRight className="size-5" />
+        </button>
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/** Le contenu de la fiche d'un agent (présence, statut, colonnes, photos des papiers). */
+function CorpsFiche({ l, etat, setEtat, manques, enLigne }: { l: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
+  const p = etat.paquet;
   const m = manquantes(p, l);
   const memes = homonymes(etat.lignes);
   return (
-    <div className="mx-auto max-w-xl space-y-3">
-      <div className="flex items-center gap-2 text-[13px]">
-        <Bouton disabled={n === 0} onClick={() => setI(n - 1)} aria-label="Agent précédent">
-          <ArrowLeft />
-        </Bouton>
-        <span className="flex-1 text-center text-zinc-600">
-          Agent {n + 1} sur {liste.length}
-        </span>
-        <Bouton variante="principal" disabled={n >= liste.length - 1} onClick={() => setI(n + 1)}>
-          Suivant <ArrowRight />
-        </Bouton>
-      </div>
-      <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-zinc-600">
-        <input type="checkbox" checked={seulementIncomplets} onChange={(e) => (setSeulementIncomplets(e.target.checked), setI(0))} /> Ne montrer que les fiches incomplètes
-      </label>
-      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("space-y-3 rounded-2xl border p-4", l.brouillon ? "border-marque-300 bg-marque-50/40" : "border-zinc-200 bg-white")}>
+      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("space-y-3 p-4", l.brouillon ? "bg-marque-50/40" : "bg-white")}>
         {l.brouillon && (
           <div className="flex items-center gap-2">
             <span className="flex-1 text-[15px] font-semibold text-marque-800">Nouvel agent</span>
@@ -4009,11 +4315,6 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
             )}
           </label>
         ))}
-        {l.brouillon && (
-          <Bouton variante="principal" className="h-12 w-full text-[15px]" onClick={() => enregistrerLigne(setEtat, l.cle)}>
-            <CheckCircle2 /> Enregistrer
-          </Bouton>
-        )}
         <PhotosPieces ligne={l} setEtat={setEtat} pieces={p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? []} />
         <div className="flex flex-wrap gap-4">
           {modifiee(l) && (
@@ -4028,18 +4329,5 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
           )}
         </div>
       </div>
-      <div className="flex justify-end">
-        {n >= liste.length - 1 ? (
-          <span className="text-[13px] text-zinc-500">C’était le dernier agent de la liste.</span>
-        ) : (
-          <Bouton variante="principal" onClick={() => setI(n + 1)}>
-            Suivant <ArrowRight />
-          </Bouton>
-        )}
-      </div>
-      <p className="flex items-center gap-1.5 text-[12px] text-zinc-500">
-        <Smartphone className="size-3.5" /> Tout est gardé sur l’appareil à chaque frappe, même sans réseau.
-      </p>
-    </div>
   );
 }
