@@ -1,6 +1,6 @@
 "use client";
 
-import { Ban, KeyRound, LockOpen, MapPinned, Pencil, Phone, Printer, RotateCcw, Trash2, UserPlus } from "lucide-react";
+import { Ban, KeyRound, LockOpen, MapPinned, Pencil, Phone, Power, Printer, RotateCcw, Trash2, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { BandeauRecensementOuvert } from "@/components/recensement/recensement-ouvert";
@@ -38,6 +38,9 @@ interface Recenseur {
   effaceLe: string | null;
   bloqueLe: string | null;
   bloquePar: string | null;
+  /** Désactivé (retiré du recensement) : sa tablette envoie puis s'efface, puis le compte se ferme. */
+  desactiveLe: string | null;
+  desactivePar: string | null;
   derniereConnexion: string | null;
   envois: number;
   lignesEnvoyees: number;
@@ -73,11 +76,16 @@ export default function PageRecenseurs() {
   const [erreur, setErreur] = useState<string | null>(null);
   const [enCours, setEnCours] = useState<string | null>(null);
   const [filtre, setFiltre] = useState<number | "TOUS">("TOUS");
+  const [voirDesactives, setVoirDesactives] = useState(false);
   const [confirmation, demander] = useConfirmation();
   const decider = peut.controler(profil.role);
 
-  const liste = useMemo(() => (r.donnees?.recenseurs ?? []).filter((x) => filtre === "TOUS" || x.departements.includes(filtre)), [r.donnees, filtre]);
-  const plusieurs = (r.donnees?.recenseurs ?? []).filter((x) => x.plusieursDepartements);
+  const liste = useMemo(
+    () => (r.donnees?.recenseurs ?? []).filter((x) => !!x.desactiveLe === voirDesactives && (filtre === "TOUS" || x.departements.includes(filtre))),
+    [r.donnees, filtre, voirDesactives],
+  );
+  const desactives = (r.donnees?.recenseurs ?? []).filter((x) => x.desactiveLe).length;
+  const plusieurs = (r.donnees?.recenseurs ?? []).filter((x) => x.plusieursDepartements && !x.desactiveLe);
 
   if (!peut.traiter(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé à la DGRHAS.</Alerte>;
 
@@ -130,6 +138,25 @@ export default function PageRecenseurs() {
       setMessage(`${x.code} : débloqué, il peut se reconnecter avec son mot de passe.${effacementEnAttente(x) ? " L’effacement demandé se fera à sa prochaine connexion." : ""}`);
     });
 
+  const desactiver = (x: Recenseur) =>
+    agir(x.id, async () => {
+      if (
+        !(await demander(
+          `Désactiver ${x.code} (${x.nom}) ? Il est retiré du recensement. À sa prochaine connexion, sa tablette envoie ce qui attend, efface toutes ses données, puis son compte se ferme. Ce qu’il a déjà envoyé reste au contrôle. « Réactiver » le remet en mission.`,
+          "Oui, désactiver",
+        ))
+      )
+        return;
+      await api.post(`/recensement/recenseurs/${x.id}/desactiver`, {});
+      setMessage(`${x.code} : désactivé. Sa tablette enverra puis s’effacera à sa prochaine connexion ; il est rangé dans « Désactivés ».`);
+    });
+
+  const reactiver = (x: Recenseur) =>
+    agir(x.id, async () => {
+      await api.post(`/recensement/recenseurs/${x.id}/reactiver`, {});
+      setMessage(`${x.code} : réactivé, il peut se reconnecter avec son mot de passe.`);
+    });
+
   const reprendre = (x: Recenseur) =>
     agir(x.id, async () => {
       await api.post(`/recensement/recenseurs/${x.id}/reprendre`, {});
@@ -167,9 +194,15 @@ export default function PageRecenseurs() {
         </Alerte>
       )}
       <Carte
-        titre={`Recenseurs${r.donnees ? ` (${liste.length})` : ""}`}
+        titre={`${voirDesactives ? "Recenseurs désactivés" : "Recenseurs"}${r.donnees ? ` (${liste.length})` : ""}`}
         actions={
           r.donnees && (
+            <div className="flex flex-wrap items-center gap-2">
+            {(desactives > 0 || voirDesactives) && (
+              <Bouton variante="discret" onClick={() => setVoirDesactives((v) => !v)}>
+                {voirDesactives ? "Voir les recenseurs en mission" : `Désactivés (${desactives})`}
+              </Bouton>
+            )}
             <select className="rounded-xl bg-zinc-50 px-3 py-1.5 text-[13px] ring-1 ring-zinc-200" value={filtre} onChange={(e) => setFiltre(e.target.value === "TOUS" ? "TOUS" : Number(e.target.value))} aria-label="Département">
               <option value="TOUS">Tous les départements</option>
               {r.donnees.departements.map((d) => (
@@ -178,6 +211,7 @@ export default function PageRecenseurs() {
                 </option>
               ))}
             </select>
+            </div>
           )
         }
       >
@@ -186,7 +220,7 @@ export default function PageRecenseurs() {
         ) : !r.donnees ? (
           <Chargement />
         ) : !liste.length ? (
-          <Vide>Aucun recenseur{filtre !== "TOUS" ? " pour ce département" : ""}. {decider ? "« Créer des recenseurs » : un nom par ligne, puis leurs départements et leurs dates." : ""}</Vide>
+          <Vide>Aucun recenseur{voirDesactives ? " désactivé" : ""}{filtre !== "TOUS" ? " pour ce département" : ""}. {decider ? "« Créer des recenseurs » : un nom par ligne, puis leurs départements et leurs dates." : ""}</Vide>
         ) : (
           <Tableau>
             <thead>
@@ -230,7 +264,9 @@ export default function PageRecenseurs() {
                   <td className="whitespace-nowrap tabular-nums">{x.envois ? `${x.envois} envoi(s), ${x.lignesEnvoyees} ligne(s)` : "—"}</td>
                   <td>
                     <div className="flex flex-wrap gap-1">
-                      {x.bloqueLe ? (
+                      {x.desactiveLe ? (
+                        <Badge ton="gris" titre={`Désactivé par ${x.desactivePar ?? "?"}`}>Désactivé le {quand(x.desactiveLe)}</Badge>
+                      ) : x.bloqueLe ? (
                         <Badge ton="rouge" titre={`Bloqué par ${x.bloquePar ?? "?"}`}>Bloqué le {quand(x.bloqueLe)}</Badge>
                       ) : !x.actif ? (
                         <Badge ton="gris">Compte fermé</Badge>
@@ -240,7 +276,9 @@ export default function PageRecenseurs() {
                         <Badge ton="vert">En mission</Badge>
                       )}
                       {effacementEnAttente(x) ? (
-                        <Badge ton="rouge" titre="L’appareil s’effacera à sa prochaine connexion">Effacement en attente</Badge>
+                        <Badge ton="rouge" titre={x.desactiveLe ? "À sa prochaine connexion, la tablette envoie ce qui attend, s’efface, puis le compte se ferme" : "L’appareil s’effacera à sa prochaine connexion"}>
+                          {x.desactiveLe ? "Tablette pas encore effacée" : "Effacement en attente"}
+                        </Badge>
                       ) : x.effaceLe ? (
                         <Badge ton="gris">Appareil effacé le {quand(x.effaceLe)}</Badge>
                       ) : null}
@@ -248,14 +286,18 @@ export default function PageRecenseurs() {
                   </td>
                   {decider && (
                     <td>
-                      <div className="flex flex-wrap justify-end gap-1">
+                      <div className="flex flex-wrap justify-end gap-1 [&_button]:whitespace-nowrap">
                         <Bouton variante="discret" disabled={!!enCours} onClick={() => setEdition(x)} title="Nom, départements, dates, téléphone">
                           <Pencil />
                         </Bouton>
                         <Bouton variante="discret" disabled={!!enCours} onClick={() => void nouveauMotDePasse(x)} title="Nouveau mot de passe (oublié, ou remis à quelqu’un d’autre)">
                           <KeyRound />
                         </Bouton>
-                        {x.bloqueLe ? (
+                        {x.desactiveLe ? (
+                          <Bouton variante="discret" disabled={!!enCours} onClick={() => void reactiver(x)} title="Remettre en mission : le compte se rouvre, sa tablette retélécharge la base">
+                            <RotateCcw /> Réactiver
+                          </Bouton>
+                        ) : x.bloqueLe ? (
                           <Bouton variante="discret" disabled={!!enCours} onClick={() => void debloquer(x)} title="Le compte se rouvre : il se reconnecte avec son mot de passe">
                             <LockOpen /> Débloquer
                           </Bouton>
@@ -268,7 +310,12 @@ export default function PageRecenseurs() {
                             <Ban /> Bloquer
                           </Bouton>
                         )}
-                        {!effacementEnAttente(x) && (
+                        {!x.desactiveLe && (
+                          <Bouton variante="discret" disabled={!!enCours} onClick={() => void desactiver(x)} title="Retirer du recensement : sa tablette envoie puis s’efface, puis le compte se ferme">
+                            <Power /> Désactiver
+                          </Bouton>
+                        )}
+                        {!x.desactiveLe && !effacementEnAttente(x) && (
                           <Bouton variante="danger" disabled={!!enCours} onClick={() => void effacer(x)} title="Vider les données gardées sur son appareil (une seule fois, à sa prochaine connexion) ; la base se retélécharge">
                             <Trash2 /> Effacer les données
                           </Bouton>
