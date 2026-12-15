@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BellRing, Camera, CheckCircle2, ChevronDown, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserPlus, UserRound, Wifi } from "lucide-react";
+import { ArrowLeft, ArrowRight, BellRing, Camera, CheckCircle2, ChevronDown, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
 import { CoffreTerrain, ReglagesAppareil } from "@/components/recensement/coffre";
@@ -73,7 +73,7 @@ interface Paquet {
   statuts: { code: string; libelle: string }[];
   /** aControler : ajouté par une équipe, effectif tout de suite, en attente de la décision du DG. */
   /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
-  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number }[];
+  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[] }[];
 }
 interface SalleT {
   id: number;
@@ -180,6 +180,8 @@ interface Ligne {
   duree?: number;
   /** Photos des pièces prises sur place, en attente d'envoi. */
   photos?: PhotoPiece[];
+  /** Les papiers déjà photographiés et envoyés (on ne les reprend pas). */
+  piecesPrises?: string[];
   statut: string;
   statutOrigine: string;
   valeurs: Record<string, string>;
@@ -205,6 +207,10 @@ interface Ligne {
   /** « Ce n'est pas lui » : le créer malgré la ressemblance. */
   forcer?: boolean;
   erreur?: string;
+  /** Nouvelle ligne en cours de saisie : ne part pas tant qu'on n'a pas touché « Enregistrer » (15/12/2026). */
+  brouillon?: boolean;
+  /** Retiré avec « Retirer des agents » : caché de la liste, part à l'envoi (ne travaille plus ici, inconnu ici). */
+  retire?: boolean;
 }
 interface Etat {
   paquet: Paquet;
@@ -309,7 +315,7 @@ function ficheLocale(id: number): Paquet["agents"][number] | null {
 const PRESENCES: { code: Presence; libelle: string; ton: string }[] = [
   { code: "PRESENT", libelle: "Présent", ton: "text-marque-700" },
   { code: "ABSENT", libelle: "Absent ce jour", ton: "text-or-700" },
-  { code: "PARTI", libelle: "Parti de l’école", ton: "text-rouge-700" },
+  { code: "PARTI", libelle: "Ne travaille plus ici", ton: "text-rouge-700" },
   { code: "INCONNU", libelle: "Inconnu ici", ton: "text-rouge-700" },
   { code: "DECEDE", libelle: "Décédé", ton: "text-rouge-700" },
   { code: "DOUBLON", libelle: "Même personne qu’une autre ligne", ton: "text-rouge-700" },
@@ -405,7 +411,7 @@ function enTexte(c: Colonne, v: unknown): string {
 
 function nouvelleLigne(p: Paquet, a: Paquet["agents"][number], rattacher = false): Ligne {
   const valeurs = Object.fromEntries(p.colonnes.map((c) => [c.code, enTexte(c, c.code === "NOMS_PRENOMS" ? (a.donnees.NOMS_PRENOMS ?? a.nomComplet) : a.donnees[c.code])]));
-  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null) };
+  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [] };
 }
 /** Les responsables d'abord (DG, 14/12/2026) : le chef de la structure, les directeurs, chefs de service et de bureau. */
 const RANGS = ["Responsable de la structure", "Direction", "Chef de service", "Chef de bureau"];
@@ -463,7 +469,7 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: { valeurs: Record<string, s
   };
 }
 const changees = (l: Ligne) => Object.keys(l.valeurs).filter((k) => (l.valeurs[k] ?? "") !== (l.origine[k] ?? ""));
-const aEnvoyer = (e: Etat) => e.lignes.filter((l) => l.nouveau || l.rattacher || !!l.presence || l.statut !== l.statutOrigine || changees(l).length);
+const aEnvoyer = (e: Etat) => e.lignes.filter((l) => !l.brouillon && (l.nouveau || l.rattacher || !!l.presence || l.statut !== l.statutOrigine || changees(l).length));
 /** Ce que le serveur reçoit pour les lignes d'une école (« Envoyer », et l'envoi avant effacement). */
 const modificationsDe = (e: Etat) =>
   aEnvoyer(e).map((l) => {
@@ -719,7 +725,15 @@ async function envoyerPhotos(e: Etat, ids?: Map<string, number>) {
 /** Les photos parties quittent l'appareil ; les refusées restent, avec le motif. */
 const apresPhotos = (e: Etat, r: { faites: Set<string>; refus: Map<string, string> }): Etat => ({
   ...e,
-  lignes: e.lignes.map((l) => (l.photos?.length ? { ...l, photos: l.photos.filter((x) => !r.faites.has(x.cle)).map((x) => (r.refus.has(x.cle) ? { ...x, erreur: r.refus.get(x.cle) } : x)) } : l)),
+  lignes: e.lignes.map((l) =>
+    l.photos?.length
+      ? {
+          ...l,
+          photos: l.photos.filter((x) => !r.faites.has(x.cle)).map((x) => (r.refus.has(x.cle) ? { ...x, erreur: r.refus.get(x.cle) } : x)),
+          piecesPrises: [...new Set([...(l.piecesPrises ?? []), ...l.photos.filter((x) => r.faites.has(x.cle)).map((x) => x.type)])],
+        }
+      : l,
+  ),
 });
 
 /** Ajouts sur l'école (bâtiments, salles, classes) en attente d'envoi. */
@@ -2214,6 +2228,8 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const [envoyerApres, setEnvoyerApres] = useState(false);
   const [envoi, setEnvoi] = useState(false);
   const [message, setMessage] = useState<{ ton: "vert" | "rouge" | "jaune"; texte: string } | null>(null);
+  // « Retirer des agents » : null = pas en cours ; sinon les lignes cochées
+  const [aRetirer, setARetirer] = useState<Set<string> | null>(null);
   // « Envoyé » s'efface seul (le bandeau reste court) ; un refus ou une erreur reste jusqu'au prochain envoi
   useEffect(() => {
     if (message?.ton !== "vert") return;
@@ -2269,7 +2285,16 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const agentsEcole = etat.lignes.filter((l) => !l.aussi);
   const nVus = agentsEcole.filter(vu).length;
   const terminee = ecoleTerminee(etat);
-  const listeVue = nonVusSeulement ? etat.lignes.filter((l) => !vu(l) && !l.nouveau) : etat.lignes;
+  // (la ligne d'un agent qu'on ajoute reste en haut ; les agents retirés sont à part, en bas de l'écran)
+  const listeVue = (nonVusSeulement ? etat.lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : etat.lignes).filter((l) => !l.retire);
+  const retires = etat.lignes.filter((l) => l.retire);
+  // « Ajouter un agent » : une ligne vide en haut de la liste, le nom tout de suite sous les doigts
+  const ajouter = () => {
+    setARetirer(null);
+    setNonVusSeulement(false);
+    if (!etat.lignes.some((l) => l.brouillon)) setEtat((e) => ({ ...e, lignes: [ligneVide(e.paquet), ...e.lignes] }));
+    setTimeout(() => document.querySelector<HTMLElement>("[data-brouillon] input, [data-brouillon] textarea")?.focus(), 80);
+  };
 
   const envoyer = async () => {
     setEnvoi(true);
@@ -2303,7 +2328,9 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             if (!r || !s) return l;
             if (!r.ok) return { ...l, erreur: r.erreur, semblables: r.semblables };
             return apresEnvoi(l, r, s);
-          }),
+          })
+            // (retiré et parti au serveur : il n'est plus dans cette structure)
+            .filter((l) => !(l.retire && parCle.get(l.cle)?.ok)),
         }));
       }
       // Les positions prélevées sans connexion
@@ -2343,7 +2370,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       setMessage(
         erreurs.length
           ? { ton: "jaune", texte: `${faites} ligne(s) envoyée(s). ${erreurs.length} à corriger (en rouge) : ${erreurs.slice(0, 3).join(" ; ")}${erreurs.length > 3 ? "…" : ""}` }
-          : { ton: "vert", texte: `Envoyé : ${faites} agent(s)${positionsEnAttente ? ` et ${positionsEnAttente} information(s) sur l’école (position, bâtiments, salles, classes, état)` : ""}. Les modifications partent au contrôle, comme au recensement ; les agents nouveaux, au contrôle puis au DG.` },
+          : { ton: "vert", texte: `Envoyé : ${faites} agent(s)${positionsEnAttente ? ` et ${positionsEnAttente} information(s) sur l’école (position, bâtiments, salles, classes, état)` : ""}. C’est pris en compte tout de suite ; la DGRHAS contrôle ensuite et peut annuler.` },
       );
     } catch (e) {
       setMessage({ ton: "rouge", texte: `${(e as Error).message} — rien n’est perdu : tout reste sur l’appareil, réessayez plus tard.` });
@@ -2487,16 +2514,34 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       )}
       {onglet === "personnel" ? (
         <>
-          <AjoutAgent etat={etat} setEtat={setEtat} enLigne={enLigne} />
-          {!etat.lignes.length ? (
+          {/* Les deux gestes du recenseur, en gros, au-dessus de la liste (15/12/2026) */}
+          {!aRetirer && (
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={ajouter} className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl bg-marque-600 text-[15px] font-semibold text-white hover:bg-marque-700">
+                <UserPlus className="size-5" /> Ajouter un agent
+              </button>
+              <button
+                type="button"
+                onClick={() => setARetirer(new Set())}
+                disabled={!etat.lignes.some(peutSeRetirer)}
+                className="flex h-12 cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-rouge-300 bg-white text-[15px] font-semibold text-rouge-700 hover:bg-rouge-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <UserMinus className="size-5" /> Retirer des agents
+              </button>
+            </div>
+          )}
+          {aRetirer ? (
+            <ChoixRetrait lignes={etat.lignes.filter(peutSeRetirer)} choisis={aRetirer} setChoisis={setARetirer} setEtat={setEtat} laStructure={laStructure} />
+          ) : !etat.lignes.length ? (
             <Vide>Aucun agent rattaché à {laStructure} dans nos bases : ajoutez-les ci-dessus.</Vide>
           ) : !listeVue.length ? (
             <Vide>Tous les agents de {laStructure} ont été vus.</Vide>
           ) : vue === "grille" ? (
-            <Grille etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} />
+            <Grille etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} enLigne={enLigne} />
           ) : (
-            <UnePersonne etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} />
+            <UnePersonne etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} enLigne={enLigne} />
           )}
+          {!aRetirer && <Retires lignes={retires} setEtat={setEtat} />}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             {etapeEdt && (
               <Bouton onClick={() => (setOnglet("edt"), window.scrollTo({ top: 0 }))}>
@@ -2871,115 +2916,259 @@ function nomDepartement(id: number): string {
   }
 }
 
-function AjoutAgent({ etat, setEtat, enLigne }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; enLigne: boolean }) {
-  const [q, setQ] = useState("");
-  const [resultats, setResultats] = useState<{ id: number; nomComplet: string; statut: string; structureNom: string | null; matricule: string | null }[]>([]);
+/** Une ligne vide pour un agent qu'on ajoute (statut à choisir : jamais « fonctionnaire » sans que personne l'ait dit). */
+const ligneVide = (p: Paquet): Ligne => ({ cle: `n${Date.now()}`, agentId: null, statut: "", statutOrigine: "", valeurs: Object.fromEntries(p.colonnes.map((c) => [c.code, ""])), origine: {}, nouveau: true, brouillon: true });
+
+/** « Enregistrer » au bout de la ligne : elle partira avec « Envoyer » (il faut au moins le nom et le statut). */
+const enregistrerLigne = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) =>
+  setEtat((e) => ({
+    ...e,
+    lignes: e.lignes.map((l) =>
+      l.cle !== cle ? l : !l.valeurs.NOMS_PRENOMS?.trim() || !l.statut ? { ...l, erreur: "Écrivez le nom et choisissez le statut, puis « Enregistrer »." } : { ...l, brouillon: false, erreur: undefined },
+    ),
+  }));
+
+type AgentDeLaBase = { id: number; nomComplet: string; statut: string; structureNom: string | null; matricule: string | null };
+
+const memeNom = (a: string, b: string) => {
+  const n = (x: string) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+  return n(a) === n(b);
+};
+
+/** Pendant qu'on tape le nom d'un agent à ajouter : déjà dans la liste d'ici, dans la liste nationale de l'appareil, ou dans la base (avec le réseau). */
+function useDejaConnus(q: string, etat: Etat, enLigne: boolean) {
+  const [resultats, setResultats] = useState<AgentDeLaBase[]>([]);
   const [cherche, setCherche] = useState(false);
   const p = etat.paquet;
-  // L'annuaire (sur l'appareil, tout le pays) : un agent enregistré dans une autre école se retrouve sans réseau
-  const dansAnnuaire = useMemo(
-    () => (q.trim().length >= 2 ? rechercherAnnuaire(q, p.ecole.departementId, 8).filter((l) => !etat.lignes.some((x) => x.agentId === l[0])) : []),
-    [q, p.ecole.departementId, etat.lignes],
-  );
-  // Dans cette école d'abord (même sans réseau), avec la même recherche intelligente
+  const assez = q.trim().length >= 3;
+  const dansAnnuaire = useMemo(() => (assez ? rechercherAnnuaire(q, p.ecole.departementId, 4).filter((l) => !etat.lignes.some((x) => x.agentId === l[0])) : []), [assez, q, p.ecole.departementId, etat.lignes]);
   const ici = useMemo(
-    () => (q.trim().length >= 2 ? chercher(q, etat.lignes.map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 5).map((x) => x.item) : []),
-    [q, etat.lignes],
+    () => (assez ? chercher(q, etat.lignes.filter((l) => !l.brouillon).map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 3).map((x) => x.item) : []),
+    [assez, q, etat.lignes],
   );
   useEffect(() => {
-    if (!enLigne || q.trim().length < 3) return;
+    if (!enLigne || !assez) return;
     const t = setTimeout(() => {
       setCherche(true);
       api
-        .get<{ lignes: typeof resultats }>(`/recensement/terrain/agents?q=${encodeURIComponent(q.trim())}`)
+        .get<{ lignes: AgentDeLaBase[] }>(`/recensement/terrain/agents?q=${encodeURIComponent(q.trim())}`)
         .then((r) => setResultats(r.lignes.filter((x) => !etat.lignes.some((l) => l.agentId === x.id))))
         .catch(() => setResultats([]))
         .finally(() => setCherche(false));
-    }, 350);
+    }, 400);
     return () => clearTimeout(t);
-  }, [q, enLigne, etat.lignes]);
+  }, [q, assez, enLigne, etat.lignes]);
+  // (4 au plus en tout, les plus proches : au-delà on ne lit plus)
+  const deLaBase = enLigne && assez ? resultats.filter((r) => !dansAnnuaire.some((l) => l[0] === r.id) && !dansAnnuaire.some((l) => memeNom(l[1], r.nomComplet))) : [];
+  return { ici, dansAnnuaire, resultats: deLaBase.slice(0, Math.max(0, 4 - dansAnnuaire.length)), cherche: assez && cherche };
+}
 
-  // « Il travaille ici » : sa fiche complète avec le réseau ; sans réseau, ce que dit l'annuaire
-  const rattacher = async (id: number, hors?: LigneAnnuaire, aussi = false) => {
-    // « Vient aussi ici » : il garde son école ; on note qu'il travaille aussi dans celle-ci
-    const marquer = (l: Ligne): Ligne => (aussi ? { ...l, aussi: true, presence: "AUSSI_ICI", presenceLe: new Date().toISOString() } : l);
-    // Son école est sur l'appareil (même département) : sa fiche complète, sans réseau
-    const locale = ficheLocale(id);
-    if (locale) {
-      setEtat((e) => ({ ...e, lignes: [marquer(nouvelleLigne(e.paquet, locale, true)), ...e.lignes] }));
-      setQ("");
-      return;
-    }
-    try {
-      if (!navigator.onLine && hors) throw new Error("hors ligne");
-      const f = await api.get<{ agent: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown> } }>(`/recensement/terrain/agent/${id}`);
-      setEtat((e) => ({ ...e, lignes: [marquer(nouvelleLigne(e.paquet, f.agent, true)), ...e.lignes] }));
-    } catch {
-      if (!hors) return;
-      // (tout ce que la liste nationale connaît : naissance, genre, grade, matricule)
-      const agent = {
-        id: hors[0],
-        nomComplet: hors[1],
-        statut: hors[5],
-        matricule: hors[3],
-        donnees: { NOMS_PRENOMS: hors[1], ...(hors[4] ? { DATE_NAISSANCE: hors[4] } : {}), ...(hors[6] ? { GENRE: hors[6] } : {}), ...(hors[7] ? { GRADE: hors[7] } : {}), ...(hors[3] ? { MATRICULE_SOLDE: hors[3] } : {}) },
-      };
-      setEtat((e) => ({ ...e, lignes: [marquer(nouvelleLigne(e.paquet, agent, true)), ...e.lignes] }));
-    }
-    setQ("");
-  };
-  const nouveau = () => {
-    const valeurs = Object.fromEntries(p.colonnes.map((c) => [c.code, c.code === "NOMS_PRENOMS" ? q.trim().toUpperCase() : ""]));
-    // (le statut se choisit : jamais « fonctionnaire » par défaut sans que personne l'ait dit)
-    setEtat((e) => ({ ...e, lignes: [{ cle: `n${Date.now()}`, agentId: null, statut: "", statutOrigine: "", valeurs, origine: {}, nouveau: true }, ...e.lignes] }));
-    setQ("");
-  };
+/**
+ * « C'est lui » : l'agent est déjà dans la base (souvent dans une autre école) ; sa fiche remplace la
+ * ligne qu'on était en train de remplir. « Il travaille ici » (il arrive) ou « aussi ici » (deux écoles).
+ */
+async function rattacherAgent(setEtat: (f: (e: Etat) => Etat) => void, remplacer: string, id: number, hors?: LigneAnnuaire, aussi = false) {
+  const marquer = (l: Ligne): Ligne => (aussi ? { ...l, aussi: true, presence: "AUSSI_ICI", presenceLe: new Date().toISOString() } : l);
+  const mettre = (agent: Parameters<typeof nouvelleLigne>[1]) => setEtat((e) => ({ ...e, lignes: [marquer(nouvelleLigne(e.paquet, agent, true)), ...e.lignes.filter((l) => l.cle !== remplacer)] }));
+  // Son école est sur l'appareil : sa fiche complète, sans réseau
+  const locale = ficheLocale(id);
+  if (locale) return mettre(locale);
+  try {
+    if (!navigator.onLine && hors) throw new Error("hors ligne");
+    const f = await api.get<{ agent: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown> } }>(`/recensement/terrain/agent/${id}`);
+    mettre(f.agent);
+  } catch {
+    if (!hors) return;
+    // (tout ce que la liste nationale connaît : naissance, genre, grade, matricule)
+    mettre({
+      id: hors[0],
+      nomComplet: hors[1],
+      statut: hors[5],
+      matricule: hors[3],
+      donnees: { NOMS_PRENOMS: hors[1], ...(hors[4] ? { DATE_NAISSANCE: hors[4] } : {}), ...(hors[6] ? { GENRE: hors[6] } : {}), ...(hors[7] ? { GRADE: hors[7] } : {}), ...(hors[3] ? { MATRICULE_SOLDE: hors[3] } : {}) },
+    });
+  }
+}
 
+/** Sous le nom d'un agent qu'on ajoute : ceux qui lui ressemblent déjà (on ne crée pas deux fois la même personne). */
+function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; enLigne: boolean }) {
+  const q = (ligne.valeurs.NOMS_PRENOMS ?? "").trim() || (ligne.valeurs.MATRICULE_SOLDE ?? "").trim();
+  const { ici, dansAnnuaire, resultats, cherche } = useDejaConnus(q, etat, enLigne);
+  const p = etat.paquet;
+  if (!ici.length && !dansAnnuaire.length && !resultats.length && !cherche) return null;
   return (
-    <div className="rounded-2xl border border-zinc-200 bg-white p-3">
-      <div className="relative">
-        <UserPlus className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-zinc-400" />
-        <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Agent présent : tapez son nom ou son matricule" className="h-11 w-full pl-11 text-[15px]" aria-label="Chercher un agent" />
+    <div className="space-y-1.5 rounded-xl bg-or-50 p-2.5 text-[13px] ring-1 ring-or-300">
+      <div className="font-semibold text-or-900">Existe peut-être déjà. Si c’est lui, touchez « Il travaille ici » (ne le créez pas deux fois) :</div>
+      {ici.map((l) => (
+        <div key={l.cle} className="flex items-center gap-2 rounded-lg bg-marque-50 px-3 py-1.5">
+          <CheckCircle2 className="size-4 text-marque-600" /> <strong>{l.valeurs.NOMS_PRENOMS}</strong> est déjà dans la liste d’ici : retirez cette nouvelle ligne et complétez la sienne.
+        </div>
+      ))}
+      {dansAnnuaire.map((l) => (
+        <div key={`an${l[0]}`} data-resultat={l[0]} className="flex flex-col gap-2 rounded-lg bg-white px-3 py-2 sm:flex-row sm:items-center">
+          <span className="min-w-0 flex-1">
+            <strong>{l[1]}</strong>{" "}
+            <span className="text-zinc-500">
+              · {l[2] ?? "sans école"}
+              {l[8] && l[8] !== p.ecole.departementId ? ` (${nomDepartement(l[8])})` : ""}
+              {l[4] ? ` · né(e) le ${l[4].split("-").reverse().join("/")}` : ""}
+              {l[3] ? ` · ${l[3]}` : ""}
+            </span>
+          </span>
+          <ChoixRattachement ici={() => void rattacherAgent(setEtat, ligne.cle, l[0], l)} aussi={() => void rattacherAgent(setEtat, ligne.cle, l[0], l, true)} />
+        </div>
+      ))}
+      {resultats.map((r) => (
+        <div key={r.id} data-resultat={r.id} className="flex flex-col gap-2 rounded-lg bg-white px-3 py-2 sm:flex-row sm:items-center">
+          <span className="min-w-0 flex-1">
+            <strong>{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
+          </span>
+          <ChoixRattachement ici={() => void rattacherAgent(setEtat, ligne.cle, r.id)} aussi={() => void rattacherAgent(setEtat, ligne.cle, r.id, undefined, true)} />
+        </div>
+      ))}
+      {cherche && <p className="text-zinc-500">Recherche dans la base…</p>}
+      <p className="text-[12px] text-or-800">Ce n’est aucun d’eux ? Continuez la ligne, puis « Enregistrer ».</p>
+    </div>
+  );
+}
+
+/** La croix rouge d'une ligne qu'on ajoute : on demande d'abord (ce qui a été saisi serait perdu). */
+function RetirerLigne({ ligne, setEtat, grand }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; grand?: boolean }) {
+  const [ouvert, setOuvert] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        title="Retirer cette ligne"
+        aria-label="Retirer cette ligne"
+        onClick={() => setOuvert(true)}
+        className={cx("inline-flex shrink-0 cursor-pointer items-center justify-center gap-1 rounded-lg font-medium text-rouge-600 hover:bg-rouge-50", grand ? "h-10 px-3 text-[14px] ring-1 ring-rouge-200" : "size-8")}
+      >
+        <X className="size-5" />
+        {grand && "Retirer cette ligne"}
+      </button>
+      {ouvert && (
+        <Modale titre="Retirer cette ligne ?" ouverte fermer={() => setOuvert(false)}>
+          <p className="text-[14px]">
+            Voulez-vous vraiment retirer cette ligne{ligne.valeurs.NOMS_PRENOMS ? ` (« ${ligne.valeurs.NOMS_PRENOMS} »)` : ""} ? Ce qui a été saisi sera perdu.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Bouton onClick={() => setOuvert(false)}>Non, garder</Bouton>
+            <Bouton variante="danger" onClick={() => retirer(setEtat, ligne.cle)}>
+              Oui, retirer
+            </Bouton>
+          </div>
+        </Modale>
+      )}
+    </>
+  );
+}
+
+/** Peut être retiré d'ici : un agent de la liste (pas une ligne qu'on ajoute, ni quelqu'un qui vient seulement « aussi »). */
+const peutSeRetirer = (l: Ligne) => l.agentId !== null && !l.nouveau && !l.brouillon && !l.rattacher && !l.aussi && !l.retire;
+
+const MOTIFS_RETRAIT: { code: "PARTI" | "INCONNU"; libelle: string; aide: string }[] = [
+  { code: "PARTI", libelle: "Ne travaille plus ici", aide: "muté, retraité, parti…" },
+  { code: "INCONNU", libelle: "Personne ne le connaît ici", aide: "jamais venu, inconnu" },
+];
+
+/** « Retirer des agents » : on coche (la ligne ou la case), puis le bouton rouge « Retirer ». */
+function ChoixRetrait({ lignes, choisis, setChoisis, setEtat, laStructure }: { lignes: Ligne[]; choisis: Set<string>; setChoisis: (s: Set<string> | null) => void; setEtat: (f: (e: Etat) => Etat) => void; laStructure: string }) {
+  const [motif, setMotif] = useState<"PARTI" | "INCONNU" | null>(null);
+  const [confirmer, setConfirmer] = useState(false);
+  const [q, setQ] = useState("");
+  const basculer = (cle: string) => {
+    const n = new Set(choisis);
+    if (n.has(cle)) n.delete(cle);
+    else n.add(cle);
+    setChoisis(n);
+  };
+  const vues = q.trim().length >= 2 ? chercher(q, lignes.map((l) => ({ item: l, prepare: preparer(l.valeurs.NOMS_PRENOMS ?? "") })), 50).map((x) => x.item) : lignes;
+  const retirerChoisis = () => {
+    if (!motif) return;
+    const texte = MOTIFS_RETRAIT.find((m) => m.code === motif)!.libelle;
+    setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (choisis.has(l.cle) ? { ...l, retire: true, presence: motif, presenceLe: new Date().toISOString(), observation: l.observation || texte } : l)) }));
+    setConfirmer(false);
+    setChoisis(null);
+  };
+  return (
+    <div className="space-y-2">
+      <div className="rounded-xl bg-rouge-50 px-3 py-2 text-[14px] text-rouge-900 ring-1 ring-rouge-200">
+        Touchez les agents qui ne sont <strong>pas</strong> ici, puis le bouton rouge « Retirer ».
       </div>
-      {q.trim().length >= 2 && (
-        <div className="mt-2 space-y-1 text-[13px]">
-          {ici.slice(0, 5).map((l) => (
-            <div key={l.cle} className="flex items-center gap-2 rounded-lg bg-marque-50 px-3 py-1.5">
-              <CheckCircle2 className="size-4 text-marque-600" /> <strong>{l.valeurs.NOMS_PRENOMS}</strong> est déjà dans la liste de cette école : complétez sa ligne.
-            </div>
-          ))}
-          {/* L'annuaire du département (même sans réseau) */}
-          {dansAnnuaire.map((l) => (
-            <div key={`an${l[0]}`} data-resultat={l[0]} className="flex flex-col gap-2 rounded-xl bg-zinc-50 px-3 py-2 sm:flex-row sm:items-center">
-              <span className="min-w-0 flex-1">
-                <strong>{l[1]}</strong>{" "}
-                <span className="text-zinc-500">
-                  · {l[2] ?? "sans école"}
-                  {l[8] && l[8] !== p.ecole.departementId ? ` (${nomDepartement(l[8])})` : ""}
-                  {l[4] ? ` · né(e) le ${l[4].split("-").reverse().join("/")}` : ""}
-                  {l[6] ? ` · ${l[6] === "F" ? "femme" : l[6] === "M" ? "homme" : l[6]}` : ""}
-                  {l[7] ? ` · ${l[7]}` : ""}
-                  {l[3] ? ` · ${l[3]}` : ""}
+      {lignes.length > 12 && <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un nom dans la liste" className="h-11 w-full text-[15px]" aria-label="Chercher un nom" />}
+      <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
+        {vues.map((l) => {
+          const oui = choisis.has(l.cle);
+          return (
+            <li key={l.cle}>
+              <label className={cx("flex cursor-pointer items-center gap-3 px-3 py-3", oui ? "bg-rouge-50" : "hover:bg-zinc-50")}>
+                <input type="checkbox" checked={oui} onChange={() => basculer(l.cle)} className="size-5 shrink-0 accent-rouge-600" />
+                <span className="min-w-0 flex-1">
+                  <span className={cx("block text-[15px] font-medium", oui && "text-rouge-800 line-through decoration-rouge-400")}>{l.valeurs.NOMS_PRENOMS || "?"}</span>
+                  <span className="block text-[12px] text-zinc-500">{[l.valeurs.FONCTION, l.valeurs.MATRICULE_SOLDE].filter(Boolean).join(" · ")}</span>
                 </span>
-              </span>
-              <ChoixRattachement ici={() => void rattacher(l[0], l)} aussi={() => void rattacher(l[0], l, true)} />
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+      {/* (en bas de l'écran, toujours sous le pouce) */}
+      <div className="sticky bottom-2 z-10 flex items-center justify-end gap-2 rounded-2xl bg-white/95 p-2 shadow-lg ring-1 ring-zinc-200 backdrop-blur">
+        <Bouton onClick={() => setChoisis(null)}>Annuler</Bouton>
+        <button type="button" disabled={!choisis.size} onClick={() => setConfirmer(true)} className="inline-flex h-11 cursor-pointer items-center gap-2 rounded-xl bg-rouge-600 px-5 text-[15px] font-semibold text-white hover:bg-rouge-700 disabled:cursor-not-allowed disabled:bg-zinc-300">
+          <UserMinus className="size-5" /> Retirer{choisis.size ? ` (${choisis.size})` : ""}
+        </button>
+      </div>
+      {confirmer && (
+        <Modale titre={`Retirer ${choisis.size} agent(s) de ${laStructure} ?`} ouverte fermer={() => setConfirmer(false)}>
+          <div className="space-y-3 text-[14px]">
+            <p>Pourquoi ?</p>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {MOTIFS_RETRAIT.map((m) => (
+                <button
+                  key={m.code}
+                  type="button"
+                  onClick={() => setMotif(m.code)}
+                  className={cx("cursor-pointer rounded-xl border-2 px-3 py-3 text-left", motif === m.code ? "border-rouge-600 bg-rouge-50" : "border-zinc-200 hover:bg-zinc-50")}
+                >
+                  <span className="block text-[15px] font-semibold">{m.libelle}</span>
+                  <span className="block text-[12px] text-zinc-500">{m.aide}</span>
+                </button>
+              ))}
             </div>
-          ))}
-          {(enLigne && q.trim().length >= 3 ? resultats.filter((r) => !dansAnnuaire.some((l) => l[0] === r.id)) : []).map((r) => (
-            <div key={r.id} data-resultat={r.id} className="flex flex-col gap-2 rounded-xl bg-zinc-50 px-3 py-2 sm:flex-row sm:items-center">
-              <span className="min-w-0 flex-1">
-                <strong>{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
-              </span>
-              <ChoixRattachement ici={() => void rattacher(r.id)} aussi={() => void rattacher(r.id, undefined, true)} />
+            <p className="text-[12px] text-zinc-500">À l’envoi, ils passent « à la disposition » de la DDEPPSA de leur département (de la DGRHAS pour l’administration centrale). La DGRHAS peut annuler.</p>
+            <div className="flex justify-end gap-2">
+              <Bouton onClick={() => setConfirmer(false)}>Non</Bouton>
+              <Bouton variante="danger" disabled={!motif} onClick={retirerChoisis}>
+                Oui, retirer
+              </Bouton>
             </div>
-          ))}
-          {cherche && <p className="text-zinc-500">Recherche dans la base…</p>}
-          {!enLigne && <p className="text-zinc-500">Sans connexion : la recherche se fait dans cette école et dans la liste nationale gardée sur l’appareil.</p>}
-          <button type="button" onClick={nouveau} className="cursor-pointer text-[13px] font-medium text-marque-700 hover:underline">
-            + Introuvable ci-dessus : l’ajouter comme nouvel agent{q.trim() ? ` (« ${q.trim().toUpperCase()} »)` : ""}
+          </div>
+        </Modale>
+      )}
+    </div>
+  );
+}
+
+/** Les agents retirés, en attente d'envoi : on peut encore les remettre. */
+function Retires({ lignes, setEtat }: { lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void }) {
+  if (!lignes.length) return null;
+  const remettre = (cle: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, retire: false, presence: "", observation: "", presenceLe: undefined } : l)) }));
+  return (
+    <div className="space-y-1.5 rounded-2xl bg-rouge-50 p-3 text-[13px] ring-1 ring-rouge-200">
+      <div className="font-semibold text-rouge-800">Retirés ({lignes.length}) : ils partent avec « Envoyer ».</div>
+      {lignes.map((l) => (
+        <div key={l.cle} className="flex items-center gap-2">
+          <UserMinus className="size-4 shrink-0 text-rouge-600" />
+          <span className="min-w-0 flex-1">
+            <strong>{l.valeurs.NOMS_PRENOMS || "?"}</strong> · {libellePresence(l.presence || "").toLowerCase()}
+          </span>
+          <button type="button" onClick={() => remettre(l.cle)} className="cursor-pointer font-medium text-marque-700 hover:underline">
+            Remettre
           </button>
         </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -3010,7 +3199,8 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier }: { c: Colonn
   const cls = cx(
     "w-full rounded-md border bg-transparent outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200",
     grande ? "h-11 px-3 text-[15px]" : "h-8 px-1.5 text-[13px]",
-    change ? "border-or-300 bg-or-50" : manque ? "border-rouge-200 bg-rouge-50/60" : grande ? "border-zinc-200" : "border-transparent",
+    // (15/12/2026 : le rouge pâle ne se voyait pas sur la tablette)
+    change ? "border-or-300 bg-or-50" : manque ? "border-2 border-rouge-500 bg-rouge-50 placeholder:text-rouge-600" : grande ? "border-zinc-200" : "border-transparent",
   );
   const commun = { id: idCase, "data-case": idCase, onKeyDown: auClavier, "aria-label": c.libelle, title: c.aide || c.libelle };
   // Les enfants : un nom et une date par enfant, un bouton pour en ajouter ; rien à taper d'autre
@@ -3034,6 +3224,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier }: { c: Colonn
       className={cls}
       value={v}
       type={c.type === "DATE" ? "date" : "text"}
+      placeholder={manque ? "À remplir" : undefined}
       inputMode={c.type === "NOMBRE" ? "numeric" : c.type === "TELEPHONE" ? "tel" : undefined}
       onChange={(e) => maj(c.code === "NOMS_PRENOMS" ? e.target.value.toUpperCase() : e.target.value)}
     />
@@ -3134,6 +3325,14 @@ function Precision({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: 
           <option key={m} value={m} />
         ))}
       </datalist>
+      {/* (15/12/2026 : retiré tout de suite, sans attendre la DGRHAS, qui peut annuler) */}
+      {(ligne.presence === "PARTI" || ligne.presence === "INCONNU") && (
+        <p className={cx("text-rouge-700", grande ? "text-[13px]" : "text-[11px]")}>
+          {grande
+            ? "À l’envoi, il est retiré d’ici : il passe « à la disposition » de la DDEPPSA de son département (de la DGRHAS pour l’administration centrale). La DGRHAS peut annuler."
+            : "Retiré d’ici à l’envoi."}
+        </p>
+      )}
     </div>
   );
 }
@@ -3427,7 +3626,7 @@ const ceQuiManque = (p: Paquet, l: Ligne) =>
 
 /* ------------------------------ Vue grille (comme Excel) ------------------------------ */
 
-function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean }) {
+function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
   const p = etat.paquet;
   const table = useRef<HTMLTableElement>(null);
   // Photos des pièces d'une ligne (dans une fenêtre, la grille reste en place)
@@ -3470,9 +3669,14 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
             const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
             const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
             return (
-              <tr key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
-                <td className="sticky left-0 z-[1] border-b border-zinc-100 bg-white px-1 py-1">
-                  {nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={auClavier(r, 0)} />}
+              <Fragment key={l.cle}>
+              <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.brouillon && "bg-marque-50/60", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
+                <td className={cx("sticky left-0 z-[1] border-b border-zinc-100 px-1 py-1", l.brouillon ? "bg-marque-50" : "bg-white")}>
+                  {/* Une ligne qu'on ajoute : la croix rouge devant, « Enregistrer » au bout (15/12/2026) */}
+                  <div className="flex items-start gap-1">
+                    {l.brouillon && <RetirerLigne ligne={l} setEtat={setEtat} />}
+                    <div className="min-w-0 flex-1">{nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={auClavier(r, 0)} />}</div>
+                  </div>
                   <div className="flex flex-wrap gap-1 px-1 pt-0.5">
                     {l.nouveau && <Badge ton="bleu">nouveau</Badge>}
                     {l.aControler && <Badge ton="jaune" titre="Ajouté par une équipe : il est dans la base, en attente de la décision du DG (rejeté, il disparaîtra des tablettes)">ajouté, en contrôle</Badge>}
@@ -3490,7 +3694,7 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
                   </div>
                 </td>
                 <td className="border-b border-zinc-100 px-1 py-1">
-                  <select data-case={`${r}-1`} onKeyDown={auClavier(r, 1)} className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", !l.statut ? "border-rouge-300 bg-rouge-50" : l.statut !== l.statutOrigine ? "border-or-300 bg-or-50" : "border-transparent")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} aria-label="Statut">
+                  <select data-case={`${r}-1`} onKeyDown={auClavier(r, 1)} className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", !l.statut ? "border-2 border-rouge-500 bg-rouge-50" : l.statut !== l.statutOrigine ? "border-or-300 bg-or-50" : "border-transparent")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} aria-label="Statut">
                     {!l.statut && <option value="">— Choisir —</option>}
                     {p.statuts.map((s) => (
                       <option key={s.code} value={s.code}>
@@ -3509,6 +3713,12 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
                   </td>
                 ))}
                 <td className="border-b border-zinc-100 px-2 py-1.5 text-[12px] whitespace-nowrap">
+                  {l.brouillon ? (
+                    <Bouton variante="principal" onClick={() => enregistrerLigne(setEtat, l.cle)}>
+                      <CheckCircle2 /> Enregistrer
+                    </Bouton>
+                  ) : (
+                    <>
                   {m ? <span className="text-rouge-700">manque {m}</span> : <span className="text-marque-700">complet</span>}
                   {modifiee(l) && (
                     <button type="button" title="Annuler ce que vous avez saisi sur cette ligne (elle revient comme dans la base)" className="ml-2 cursor-pointer text-[12px] text-zinc-500 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
@@ -3521,20 +3731,36 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
                     </button>
                   )}
                   {pieces.length > 0 && (
-                    <button type="button" title="Photographier une pièce (diplôme, acte…)" aria-label="Photographier une pièce" className="ml-2 cursor-pointer text-zinc-500 hover:text-marque-700" onClick={() => setPhotosDe(l.cle)}>
-                      <Camera className="inline size-4" />
+                    <button type="button" title="Photo d’un papier de l’agent (diplôme, acte…), facultatif" aria-label="Photo d’un papier de l’agent" className="ml-2 inline-flex cursor-pointer items-center gap-1 text-zinc-500 hover:text-marque-700" onClick={() => setPhotosDe(l.cle)}>
+                      <Camera className="inline size-4" /> Photo
                       {l.photos?.length ? <span className="ml-0.5 text-[11px] font-medium text-or-700">{l.photos.length}</span> : null}
                     </button>
                   )}
+                    </>
+                  )}
                 </td>
               </tr>
+              {/* En tapant le nom : est-il déjà dans la base ? */}
+              {l.brouillon && (
+                <tr>
+                  <td colSpan={cols.length + 4} className="border-b border-zinc-100 bg-marque-50/60 px-2 pb-2">
+                    <div className="sticky left-2 max-w-3xl">
+                      <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
+                    </div>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
             );
           })}
         </tbody>
       </table>
       {lignePhotos && (
-        <Modale titre={`Pièces : ${lignePhotos.valeurs.NOMS_PRENOMS || "agent"}`} ouverte fermer={() => setPhotosDe(null)}>
+        <Modale titre={`Photo : ${lignePhotos.valeurs.NOMS_PRENOMS || "l’agent"}`} ouverte fermer={() => setPhotosDe(null)}>
           <PhotosPieces ligne={lignePhotos} setEtat={setEtat} pieces={pieces} />
+          <div className="mt-3 flex justify-end">
+            <Bouton onClick={() => setPhotosDe(null)}>Fermer</Bouton>
+          </div>
         </Modale>
       )}
     </div>
@@ -3545,14 +3771,13 @@ function Grille({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[
 
 /** Photographier une pièce (diplôme, acte…) : gardée chiffrée sur l'appareil, envoyée avec la fiche. */
 function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[] }) {
-  const [type, setType] = useState(pieces[0]?.code ?? "");
+  const [type, setType] = useState("");
   const [encours, setEncours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const entree = useRef<HTMLInputElement>(null);
   // Photo d'identité (facultative, 12/12/2026) : caméra de face, une seule par agent
   const entreeIdentite = useRef<HTMLInputElement>(null);
   if (!pieces.length) return null;
-  const identite = pieces.some((x) => x.code === "PHOTO");
   const photos = ligne.photos ?? [];
   const libelle = (c: string) => pieces.find((x) => x.code === c)?.libelle ?? c;
   const majPhotos = (f: (l: PhotoPiece[]) => PhotoPiece[]) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, photos: f(l.photos ?? []) } : l)) }));
@@ -3561,7 +3786,8 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
     setErreur(null);
     try {
       const image = await reduireImage(f);
-      const code = quelle ?? (type || pieces[0].code);
+      const code = quelle ?? type;
+      if (!code) return;
       // Une nouvelle photo d'identité remplace celle qui attendait d'être envoyée
       majPhotos((l) => [...l.filter((x) => code !== "PHOTO" || x.type !== "PHOTO"), { cle: `ph${Date.now()}`, type: code, image, le: new Date().toISOString() }]);
     } catch {
@@ -3570,18 +3796,54 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
       setEncours(false);
     }
   };
+  // (15/12/2026 : « que voulez-vous prendre en photo ? », ce qui est déjà pris est marqué, puis « Continuer » ouvre l'appareil)
+  const dejaEnvoyee = (c: string) => (ligne.piecesPrises ?? []).includes(c);
+  const enAttente = (c: string) => photos.some((x) => x.type === c);
+  const choix = [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO")];
+  const libres = choix.filter((x) => !dejaEnvoyee(x.code) && !enAttente(x.code));
+  const choisi = libres.some((x) => x.code === type) ? type : "";
+  const continuer = () => (choisi === "PHOTO" ? entreeIdentite : entree).current?.click();
   return (
-    <div className="space-y-2 rounded-xl bg-zinc-50 p-3">
-      <div className="text-[12px] font-medium text-zinc-600">Photo d’une pièce</div>
-      <div className="flex flex-col gap-2 sm:flex-row">
-        <Liste className="h-11 w-full text-[14px] sm:flex-1" value={type} onChange={(e) => setType(e.target.value)} aria-label="Quelle pièce ?" options={pieces.map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
-        <Bouton chargement={encours} disabled={photos.length >= 6} onClick={() => entree.current?.click()}>
-          <Camera /> Photographier
-        </Bouton>
-      </div>
-      {identite && (
-        <Bouton variante="secondaire" className="w-full sm:w-auto" chargement={encours} disabled={photos.length >= 6} onClick={() => entreeIdentite.current?.click()}>
-          <UserRound /> Photo d’identité (facultative)
+    <div className="space-y-3">
+      <p className="text-[15px] font-semibold text-encre">Que voulez-vous prendre en photo ?</p>
+      <ul className="space-y-1.5">
+        {choix.map((x) => {
+          const fait = dejaEnvoyee(x.code) || enAttente(x.code);
+          const oui = choisi === x.code;
+          return (
+            <li key={x.code}>
+              <button
+                type="button"
+                disabled={fait}
+                onClick={() => setType(x.code)}
+                className={cx(
+                  "flex w-full cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left text-[14px] disabled:cursor-default",
+                  fait ? "border-zinc-100 bg-zinc-50 text-zinc-500" : oui ? "border-marque-600 bg-marque-50 font-semibold text-marque-900" : "border-zinc-200 bg-white hover:bg-zinc-50",
+                )}
+              >
+                {x.code === "PHOTO" ? <UserRound className="size-5 shrink-0" /> : <Camera className="size-5 shrink-0" />}
+                <span className="min-w-0 flex-1">{x.code === "PHOTO" ? "Photo d’identité (son visage)" : x.libelle}</span>
+                {dejaEnvoyee(x.code) ? (
+                  <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
+                    <CheckCircle2 className="size-4" /> Déjà prise
+                  </span>
+                ) : enAttente(x.code) ? (
+                  <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-or-700">
+                    <CheckCircle2 className="size-4" /> Prise, à envoyer
+                  </span>
+                ) : (
+                  <span className={cx("size-5 shrink-0 rounded-full border-2", oui ? "border-[6px] border-marque-600" : "border-zinc-300")} />
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {!libres.length ? (
+        <p className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800">Tous les papiers sont déjà pris.</p>
+      ) : (
+        <Bouton variante="principal" className="h-12 w-full text-[15px]" chargement={encours} disabled={!choisi || photos.length >= 6} onClick={continuer}>
+          <Camera /> {choisi ? "Continuer : ouvrir l’appareil photo" : "Choisissez d’abord ci-dessus"}
         </Bouton>
       )}
       <input
@@ -3595,6 +3857,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
           const f = e.target.files?.[0];
           e.target.value = "";
           if (f) void prendre(f, "PHOTO");
+          setType("");
         }}
       />
       <input
@@ -3608,6 +3871,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
           const f = e.target.files?.[0];
           e.target.value = "";
           if (f) void prendre(f);
+          setType("");
         }}
       />
       {erreur && <p className="text-[13px] text-rouge-700">{erreur}</p>}
@@ -3632,12 +3896,14 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
   );
 }
 
-function UnePersonne({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean }) {
+function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
   const p = etat.paquet;
   const [i, setI] = useState(0);
   const [seulementIncomplets, setSeulementIncomplets] = useState(false);
   const liste = seulementIncomplets ? lignes.filter((l) => manquantes(p, l) > 0) : lignes;
-  const n = Math.min(i, Math.max(0, liste.length - 1));
+  // Une ligne qu'on ajoute (en tête de liste) passe devant, jusqu'à « Enregistrer » ou la croix
+  const brouillon = liste.findIndex((x) => x.brouillon);
+  const n = brouillon >= 0 ? brouillon : Math.min(i, Math.max(0, liste.length - 1));
   const l = liste[n];
   if (!l) return <Vide>Tous les agents sont complets.</Vide>;
   const m = manquantes(p, l);
@@ -3658,9 +3924,15 @@ function UnePersonne({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: L
       <label className="flex cursor-pointer items-center gap-1.5 text-[12px] text-zinc-600">
         <input type="checkbox" checked={seulementIncomplets} onChange={(e) => (setSeulementIncomplets(e.target.checked), setI(0))} /> Ne montrer que les fiches incomplètes
       </label>
-      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className="space-y-3 rounded-2xl border border-zinc-200 bg-white p-4">
+      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("space-y-3 rounded-2xl border p-4", l.brouillon ? "border-marque-300 bg-marque-50/40" : "border-zinc-200 bg-white")}>
+        {l.brouillon && (
+          <div className="flex items-center gap-2">
+            <span className="flex-1 text-[15px] font-semibold text-marque-800">Nouvel agent</span>
+            <RetirerLigne ligne={l} setEtat={setEtat} grand />
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
-          {l.nouveau && <Badge ton="bleu">nouveau</Badge>}
+          {l.nouveau && !l.brouillon && <Badge ton="bleu">nouveau</Badge>}
           {l.aControler && <Badge ton="jaune">ajouté, en attente de la DGRHAS</Badge>}
           {l.rattacher && !l.aussi && <Badge ton="bleu">vient d’une autre école</Badge>}
           {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
@@ -3676,7 +3948,7 @@ function UnePersonne({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: L
         {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
         {!l.nouveau && (
           <div className="space-y-1">
-            <div className="text-[12px] font-medium text-zinc-600">Aujourd’hui dans l’école</div>
+            <div className="text-[12px] font-medium text-zinc-600">Aujourd’hui ici</div>
             <div className="grid grid-cols-2 gap-2">
               {(l.aussi ? [AUSSI_ICI, ...PRESENCES.filter((x) => x.code === "ABSENT")] : PRESENCES).map((x) => (
                 <button
@@ -3694,14 +3966,25 @@ function UnePersonne({ etat, lignes, setEtat, manques }: { etat: Etat; lignes: L
         )}
         <label className="block text-[12px] font-medium text-zinc-600">
           Statut
-          <Liste className={cx("mt-1 h-11 w-full text-[15px]", !l.statut && "ring-2 ring-rouge-300")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} options={[...(l.statut ? [] : [{ valeur: "", libelle: "— Choisir le statut —" }]), ...p.statuts.map((s) => ({ valeur: s.code, libelle: s.libelle }))]} />
+          <Liste className={cx("mt-1 h-11 w-full text-[15px]", !l.statut && "ring-2 ring-rouge-500")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} options={[...(l.statut ? [] : [{ valeur: "", libelle: "— Choisir le statut —" }]), ...p.statuts.map((s) => ({ valeur: s.code, libelle: s.libelle }))]} />
         </label>
         {p.colonnes.map((c) => (
-          <label key={c.code} className="block text-[12px] font-medium text-zinc-600">
+          <label key={c.code} className={cx("block text-[12px] font-medium", manques && !l.valeurs[c.code] && obligatoire(c, l.statut) ? "text-rouge-700" : "text-zinc-600")}>
             {c.libelle}
+            {manques && !l.valeurs[c.code] && obligatoire(c, l.statut) && " · à remplir"}
             <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} />
+            {l.brouillon && c.code === "NOMS_PRENOMS" && (
+              <span className="mt-2 block font-normal">
+                <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
+              </span>
+            )}
           </label>
         ))}
+        {l.brouillon && (
+          <Bouton variante="principal" className="h-12 w-full text-[15px]" onClick={() => enregistrerLigne(setEtat, l.cle)}>
+            <CheckCircle2 /> Enregistrer
+          </Bouton>
+        )}
         <PhotosPieces ligne={l} setEtat={setEtat} pieces={p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? []} />
         <div className="flex flex-wrap gap-4">
           {modifiee(l) && (

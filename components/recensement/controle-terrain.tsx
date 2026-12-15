@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Check, CheckCircle2, MapPinned, School, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, MapPinned, School, Undo2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { peutControlerAjout } from "@/components/recensement/commun";
@@ -204,7 +204,7 @@ export function EcolesAuControle() {
 
 const LIBELLES_PRESENCE: Record<string, string> = {
   ABSENT: "Absent ce jour",
-  PARTI: "Parti",
+  PARTI: "Ne travaille plus ici",
   INCONNU: "Inconnu ici",
   DECEDE: "Décédé",
   DOUBLON: "En double",
@@ -215,7 +215,7 @@ const LIBELLES_PRESENCE: Record<string, string> = {
 export function AgentsSignales() {
   const { profil } = useSession();
   const controleur = peutControlerAjout(profil.role) || profil.role === "DG";
-  const [liste, setListe] = useState<{ id: number; agentId: number; nomComplet: string; ecole: string; etat: string; observation: string | null; par: string | null; le: string }[] | null>(null);
+  const [liste, setListe] = useState<{ id: number; agentId: number; nomComplet: string; ecole: string; etat: string; observation: string | null; par: string | null; le: string; retireVers: string | null }[] | null>(null);
   const [relire, setRelire] = useState(0);
   const [erreur, setErreur] = useState<string | null>(null);
   useEffect(() => {
@@ -227,7 +227,10 @@ export function AgentsSignales() {
   if (!liste?.length) return null;
   return (
     <Carte titre={`Agents signalés par les équipes : contrôle (${liste.length})`}>
-      <p className="mb-3 text-[13px] text-zinc-500">Rien n’est effacé. Vérifiez, corrigez la fiche si besoin (mutation, sortie, école), puis « Traité ».</p>
+      <p className="mb-3 text-[13px] text-zinc-500">
+        Rien n’est effacé. « Ne travaille plus ici » et « inconnu ici » ont déjà retiré l’agent de sa structure (à la disposition de la DDEPPSA ou de la DGRHAS) : « Annuler le retrait » le remet. Vérifiez,
+        corrigez la fiche si besoin (mutation, sortie, école), puis « Traité ».
+      </p>
       {erreur && <Alerte>{erreur}</Alerte>}
       <ul className="divide-y divide-zinc-100">
         {liste.map((g) => (
@@ -240,7 +243,21 @@ export function AgentsSignales() {
             <span className="min-w-0 flex-1 text-zinc-500">
               {g.ecole} · {g.par ?? ""}, le {quand(g.le)}
               {g.observation ? ` · « ${g.observation} »` : ""}
+              {g.retireVers && <span className="text-rouge-700"> · retiré : à la disposition de la {g.retireVers}</span>}
             </span>
+            {controleur && g.retireVers && (
+              <Bouton
+                variante="discret"
+                onClick={() =>
+                  void api
+                    .post(`/recensement/terrain/signalements/${g.id}/annuler-retrait`, {})
+                    .then(() => setRelire((n) => n + 1))
+                    .catch((e) => setErreur((e as Error).message))
+                }
+              >
+                <Undo2 /> Annuler le retrait
+              </Bouton>
+            )}
             {controleur && (
               <Bouton
                 variante="discret"
