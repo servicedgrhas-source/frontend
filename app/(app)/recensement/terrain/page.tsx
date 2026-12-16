@@ -156,6 +156,8 @@ interface CorrectionEcole {
   localite?: string;
   departementId?: number;
   inspectionId?: number;
+  /** L'inspection n'est pas dans la liste du département : son nom (le DG la crée, 15/12/2026). */
+  inspectionNouvelle?: string;
   cycle?: string;
   latitude?: number;
   longitude?: number;
@@ -2868,12 +2870,18 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
       if (pareil) delete c[k];
       else (c as Record<string, unknown>)[k] = v;
       // Le département change : l'inspection choisie n'en est plus forcément
-      if (k === "departementId") delete c.inspectionId;
+      if (k === "departementId") {
+        delete c.inspectionId;
+        delete c.inspectionNouvelle;
+      }
+      // Une inspection de la liste, ou une qui n'y est pas : l'une ou l'autre
+      if (k === "inspectionId") delete c.inspectionNouvelle;
+      if (k === "inspectionNouvelle") delete c.inspectionId;
       // (une école « ici » garde le département de la mission)
       if (s.ici) c.departementId = c.departementId ?? s.ici;
       const g = dernierePosition();
       if (g?.latitude !== undefined && g.longitude !== undefined) Object.assign(c, { latitude: g.latitude, longitude: g.longitude, precision: g.precision });
-      const reste = c.localite !== undefined || c.departementId !== undefined || c.inspectionId !== undefined || c.cycle !== undefined;
+      const reste = c.localite !== undefined || c.departementId !== undefined || c.inspectionId !== undefined || c.inspectionNouvelle !== undefined || c.cycle !== undefined;
       return { ...s, constatEcole: { ...s.constatEcole, correction: reste ? c : undefined } };
     });
   const lignes: [string, string][] = [
@@ -2928,10 +2936,16 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
             </label>
             {estEcole && (
             <>
-            <label className="block text-[13px] font-medium text-zinc-700">
-              De quelle inspection dépend-elle ?
-              <Liste className="mt-1 h-11 w-full text-[15px]" value={String(corr?.inspectionId ?? "")} onChange={(x) => maj("inspectionId", Number(x.target.value) || undefined)} options={[{ valeur: "", libelle: inspections.length ? "— Je ne sais pas / pas de changement —" : "— Je ne sais pas —" }, ...inspections.map((i) => ({ valeur: String(i.id), libelle: i.nom }))]} />
-            </label>
+            <ChoixInspection
+              inspections={inspections}
+              departement={depVu !== null && depVu !== undefined ? nomDepartement(depVu) : null}
+              cycleEcole={corr?.cycle ?? e.cycle ?? null}
+              actuelle={e.inspection ?? null}
+              choisie={corr?.inspectionId ?? null}
+              nouvelle={corr?.inspectionNouvelle ?? null}
+              choisir={(id) => maj("inspectionId", id ?? undefined)}
+              creer={(nom) => maj("inspectionNouvelle", nom || undefined)}
+            />
             <label className="block text-[13px] font-medium text-zinc-700">
               Quel cycle ?
               <Liste className="mt-1 h-11 w-full text-[15px]" value={corr?.cycle ?? e.cycle ?? ""} onChange={(x) => maj("cycle", x.target.value)} options={[{ valeur: "", libelle: "— Je ne sais pas —" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle }))]} />
@@ -2959,6 +2973,174 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
         )}
       </div>
     </Carte>
+  );
+}
+
+/** Le nom d'une inspection pour la comparer, comme le serveur : le préfixe compte (l'ICEG et l'IEPA d'une ville sont deux). */
+const PREFIXES_EGAUX: Record<string, string> = { IEP: "IEPA", ICGE: "ICEG", IDP: "IP" };
+const cleInspection = (t: string) =>
+  t
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/^\s*INSPECTION\s+(DE\s+LA|DE|DU|DES|D['’])?\s*/, "")
+    .replace(/^\s*(IEPA|IEP|ICEG|ICGE|ILZ|IP|IDP)(?=[\s.-])/, (m) => PREFIXES_EGAUX[m.trim()] ?? m.trim())
+    .replace(/[^A-Z0-9]+/g, "");
+/** Inspection qui gère une école de ce cycle : IEPA pour le primaire et l'alphabétisation, ICEG, ILZ, IP. */
+const PREFIXE_INSPECTION: Record<string, string> = { PRIMAIRE: "IEPA", ALPHABETISATION: "IEPA", COLLEGE: "ICEG", LYCEE: "ILZ", PRESCOLAIRE: "IP" };
+const CYCLE_INSPECTION: Record<string, string> = { ALPHABETISATION: "PRIMAIRE" };
+
+/**
+ * L'inspection de l'école, choisie en tapant son nom (15/12/2026) : seulement celles du département
+ * de l'école, celles de son cycle d'abord. Pas dans la liste : l'équipe écrit son nom, le DG la crée.
+ */
+function ChoixInspection({ inspections, departement, cycleEcole, actuelle, choisie, nouvelle, choisir, creer }: { inspections: EcoleListe[]; departement: string | null; cycleEcole: string | null; actuelle: string | null; choisie: number | null; nouvelle: string | null; choisir: (id: number | null) => void; creer: (nom: string) => void }) {
+  const [ouvert, setOuvert] = useState(false);
+  const [q, setQ] = useState("");
+  const prefixe = cycleEcole ? PREFIXE_INSPECTION[cycleEcole] : undefined;
+  const cycleAttendu = cycleEcole ? (CYCLE_INSPECTION[cycleEcole] ?? cycleEcole) : null;
+  const bonCycle = (i: EcoleListe) => !cycleAttendu || !i.cycle || i.cycle === cycleAttendu;
+  const index = useMemo(() => inspections.map((i) => ({ item: i, prepare: preparer(`${i.nom} ${i.sigle ?? ""} ${i.localite ?? ""}`) })), [inspections]);
+  const trouvees = (q.trim().length >= 2 ? chercher(q, index, 30, false, 0.45).map((x) => x.item) : inspections.slice())
+    // Celles de son cycle d'abord, puis par nom
+    .sort((a, b) => Number(bonCycle(b)) - Number(bonCycle(a)) || (q.trim().length >= 2 ? 0 : a.nom.localeCompare(b.nom, "fr")));
+  const nomChoisi = choisie ? inspections.find((i) => i.id === choisie)?.nom : null;
+  // Le préfixe se met tout seul à la création (« ICEG » pour un CEG)
+  const aCreer = q.replace(/\s+/g, " ").trim();
+  const avecPrefixe = prefixe && !new RegExp(`^(${prefixe}|inspection)\\b`, "i").test(aCreer) ? `${prefixe} ${aCreer}` : aCreer;
+  // Déjà dans la liste sous ce nom (avec ou sans « Inspection », avec ou sans préfixe) : rien à créer
+  const existe = inspections.some((i) => cleInspection(i.nom) === cleInspection(avecPrefixe) || (!!i.sigle && cleInspection(i.sigle) === cleInspection(avecPrefixe)));
+  const fermer = () => {
+    setOuvert(false);
+    setQ("");
+  };
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[13px] font-medium text-zinc-700">De quelle inspection dépend-elle ?</div>
+      <button type="button" onClick={() => setOuvert(true)} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-left active:bg-zinc-50">
+        <Building2 className="size-5 shrink-0 text-marque-700" />
+        <span className="min-w-0 flex-1">
+          {nouvelle ? (
+            <>
+              <span className="block text-[15px] font-medium text-or-800">{nouvelle}</span>
+              <span className="block text-[12px] text-or-700">Pas dans la liste : le DG la créera</span>
+            </>
+          ) : nomChoisi ? (
+            <>
+              <span className="block text-[15px] font-medium text-encre">{nomChoisi}</span>
+              <span className="block text-[12px] text-or-700">Changement proposé (avant : {actuelle || "aucune"})</span>
+            </>
+          ) : (
+            <>
+              <span className="block text-[15px] text-encre">{actuelle || "Aucune inspection notée"}</span>
+              <span className="block text-[12px] text-zinc-500">Touchez pour en choisir une autre</span>
+            </>
+          )}
+        </span>
+        <ChevronDown className="size-5 shrink-0 text-zinc-400" />
+      </button>
+      {(nomChoisi || nouvelle) && (
+        <button type="button" className="cursor-pointer text-[13px] text-zinc-500 underline" onClick={() => (nouvelle ? creer("") : choisir(null))}>
+          Garder {actuelle ? `« ${actuelle} »` : "comme avant"}
+        </button>
+      )}
+      {ouvert && (
+        <FeuilleBas titre="Choisir l’inspection" fermer={fermer}>
+          <div className="space-y-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
+              <input
+                autoFocus
+                value={q}
+                onChange={(x) => setQ(x.target.value)}
+                placeholder="Tapez le nom de l’inspection…"
+                aria-label="Nom de l’inspection"
+                enterKeyHint="search"
+                autoCapitalize="characters"
+                className="h-12 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-10 pl-10 text-[16px] outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200"
+              />
+              {q && (
+                <button type="button" aria-label="Effacer" onClick={() => setQ("")} className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer p-1.5 text-zinc-400">
+                  <X className="size-5" />
+                </button>
+              )}
+            </div>
+            <p className="text-[12px] text-zinc-500">
+              Seulement les inspections {departement ? `du département ${departement}` : "de ce département"}
+              {prefixe ? ` · une école de ce cycle dépend d’une ${prefixe}` : ""}.
+            </p>
+            <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+              {trouvees.map((i) => (
+                <li key={i.id}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      choisir(i.id);
+                      fermer();
+                    }}
+                    className={cx("flex min-h-14 w-full cursor-pointer items-center gap-3 px-3 py-2 text-left active:bg-marque-50", choisie === i.id && "bg-marque-50")}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium text-encre">{i.nom}</span>
+                      <span className={cx("block text-[12px]", bonCycle(i) ? "text-zinc-500" : "text-or-700")}>
+                        {[i.cycle ? (CYCLES[i.cycle as keyof typeof CYCLES] ?? i.cycle) : "cycle non noté", i.localite, !bonCycle(i) && "pas le cycle de l’école"].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                    {choisie === i.id && <CheckCircle2 className="size-5 shrink-0 text-marque-700" />}
+                  </button>
+                </li>
+              ))}
+              {!trouvees.length && <li className="px-3 py-4 text-[14px] text-zinc-500">{q.trim().length >= 2 ? `Aucune inspection du département ne ressemble à « ${q.trim()} ».` : "Aucune inspection connue dans ce département."}</li>}
+            </ul>
+            {aCreer.length >= 3 && !existe && (
+              <button
+                type="button"
+                onClick={() => {
+                  creer(avecPrefixe);
+                  fermer();
+                }}
+                className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-xl border border-dashed border-or-300 bg-or-50 px-3 py-2 text-left active:bg-or-100"
+              >
+                <Plus className="size-5 shrink-0 text-or-700" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[15px] font-medium text-or-800">Elle n’est pas dans la liste : « {avecPrefixe} »</span>
+                  <span className="block text-[12px] text-or-700">Le nom part avec la correction ; le DG crée l’inspection, puis y rattache l’école.</span>
+                </span>
+              </button>
+            )}
+          </div>
+        </FeuilleBas>
+      )}
+    </div>
+  );
+}
+
+/** Une fenêtre qui monte du bas de l'écran, comme dans une application de téléphone (centrée sur un grand écran). */
+function FeuilleBas({ titre, fermer, children }: { titre: string; fermer: () => void; children: React.ReactNode }) {
+  useEffect(() => {
+    const avant = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const echap = (e: KeyboardEvent) => e.key === "Escape" && fermer();
+    window.addEventListener("keydown", echap);
+    return () => {
+      document.body.style.overflow = avant;
+      window.removeEventListener("keydown", echap);
+    };
+  }, [fermer]);
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-6" onClick={fermer}>
+      <div role="dialog" aria-modal="true" aria-label={titre} onClick={(e) => e.stopPropagation()} className="flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-white shadow-xl sm:max-w-lg sm:rounded-3xl">
+        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-300 sm:hidden" />
+        <div className="flex items-center gap-2 border-b border-zinc-100 px-4 pt-1 pb-2">
+          <h2 className="flex-1 text-[17px] font-semibold text-encre">{titre}</h2>
+          <button type="button" onClick={fermer} aria-label="Fermer" className="mt-1 cursor-pointer rounded-full p-2 text-zinc-500 active:bg-zinc-100">
+            <X className="size-5" />
+          </button>
+        </div>
+        <div className="overflow-y-auto overscroll-contain px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
+      </div>
+    </div>,
+    document.body,
   );
 }
 
