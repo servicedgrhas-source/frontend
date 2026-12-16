@@ -38,6 +38,8 @@ interface Colonne {
   obligatoirePour: string[];
   /** Demandée seulement si cette rubrique a l'une de ces valeurs (le conjoint : marié). */
   si?: { champ: string; valeurs: string[] } | null;
+  /** Grade, spécialité, fonction : à choisir dans cette liste, avec une recherche (16/12/2026). */
+  choix?: { valeur: string; libelle: string; detail?: string }[];
   aide: string;
 }
 interface Paquet {
@@ -200,6 +202,8 @@ interface Ligne {
   rattacher?: boolean;
   /** Ajouté par une équipe (déjà envoyé) : effectif, en attente de la décision du DG. */
   aControler?: boolean;
+  /** Son poste de chef, écrit par la nomination (« Directeur d'école ») : montré, pas à remplir. */
+  chef?: string;
   /** Absent de nos bases : il part au contrôle puis à la décision du DG. */
   nouveau?: boolean;
   /** Ce que l'équipe constate (présent, absent ce jour, parti, inconnu ici…). */
@@ -421,7 +425,8 @@ function enTexte(c: Colonne, v: unknown): string {
 
 function nouvelleLigne(p: Paquet, a: Paquet["agents"][number], rattacher = false): Ligne {
   const valeurs = Object.fromEntries(p.colonnes.map((c) => [c.code, enTexte(c, c.code === "NOMS_PRENOMS" ? (a.donnees.NOMS_PRENOMS ?? a.nomComplet) : a.donnees[c.code])]));
-  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [] };
+  const chef = typeof a.donnees.FONCTION_STRUCTURE === "string" && a.donnees.FONCTION_STRUCTURE.trim() ? a.donnees.FONCTION_STRUCTURE.trim() : undefined;
+  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [], chef };
 }
 /** Les responsables d'abord (DG, 14/12/2026) : le chef de la structure, les directeurs, chefs de service et de bureau. */
 const RANGS = ["Responsable de la structure", "Direction", "Chef de service", "Chef de bureau"];
@@ -3533,6 +3538,14 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier }: { c: Colonn
   if (c.code === "ENFANTS" && c.type === "TABLEAU") return <CaseEnfants valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} />;
   // Les autres diplômes : de la même façon, une ligne par diplôme (25/11/2026)
   if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} />;
+  // Grade, spécialité, fonction : choisis dans une liste qui monte du bas, avec une recherche
+  if (c.choix?.length)
+    return (
+      <>
+        <CaseChoix c={c} valeur={v} maj={maj} classe={cls} grande={grande} commun={commun} manque={manque} />
+        {c.code === "FONCTION" && ligne.chef && <PosteDeChef poste={ligne.chef} />}
+      </>
+    );
   if (c.type === "LISTE")
     return (
       <select {...commun} className={cls} value={v} onChange={(e) => maj(e.target.value)}>
@@ -3552,8 +3565,95 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier }: { c: Colonn
       type={c.type === "DATE" ? "date" : "text"}
       placeholder={manque ? "À remplir" : undefined}
       inputMode={c.type === "NOMBRE" ? "numeric" : c.type === "TELEPHONE" ? "tel" : undefined}
-      onChange={(e) => maj(c.code === "NOMS_PRENOMS" ? e.target.value.toUpperCase() : e.target.value)}
+      autoCapitalize={c.code === "MATRICULE_SOLDE" || c.code === "NOMS_PRENOMS" ? "characters" : undefined}
+      // Le nom et le matricule solde s'écrivent en majuscules (matricule : 16/12/2026)
+      onChange={(e) => maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value)}
     />
+  );
+}
+
+/** Le poste de chef de l'agent, écrit par sa nomination : on le voit, il n'y a rien à remplir. */
+function PosteDeChef({ poste }: { poste: string }) {
+  return <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">Nommé : {poste} (vient de la nomination, rien à remplir)</span>;
+}
+
+/**
+ * Une case à choisir dans une liste (grade, spécialité, fonction) : on la touche, une fenêtre monte
+ * du bas avec une recherche ; une valeur absente de la liste reste possible (« Autre »).
+ */
+function CaseChoix({ c, valeur, maj, classe, grande, commun, manque }: { c: Colonne; valeur: string; maj: (v: string) => void; classe: string; grande?: boolean; commun: Record<string, unknown>; manque: boolean }) {
+  const [ouvert, setOuvert] = useState(false);
+  const [q, setQ] = useState("");
+  const liste = useMemo(() => c.choix ?? [], [c.choix]);
+  const index = useMemo(() => liste.map((o) => ({ item: o, prepare: preparer(`${o.libelle} ${o.detail ?? ""}`) })), [liste]);
+  const trouves = q.trim().length >= 1 ? chercher(q, index, 60, false, 0.45).map((x) => x.item) : liste;
+  const tape = q.replace(/\s+/g, " ").trim();
+  const dejaLa = liste.some((o) => o.libelle.toLowerCase() === tape.toLowerCase());
+  const fermer = useCallback(() => {
+    setOuvert(false);
+    setQ("");
+  }, []);
+  const prendre = (v: string) => {
+    maj(v);
+    fermer();
+  };
+  return (
+    <>
+      <button type="button" {...commun} onClick={() => setOuvert(true)} className={cx(classe, "flex cursor-pointer items-center gap-1 text-left", !valeur && "text-zinc-400")}>
+        <span className="min-w-0 flex-1 truncate">{valeur || (manque ? "À choisir" : "Choisir…")}</span>
+        <ChevronDown className={cx("shrink-0 text-zinc-400", grande ? "size-5" : "size-4")} />
+      </button>
+      {ouvert && (
+        <FeuilleBas titre={c.libelle} fermer={fermer}>
+          <div className="space-y-3">
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
+              <input
+                autoFocus
+                value={q}
+                onChange={(x) => setQ(x.target.value)}
+                placeholder="Rechercher…"
+                aria-label={`Rechercher : ${c.libelle}`}
+                enterKeyHint="search"
+                className="h-12 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-10 pl-10 text-[16px] outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200"
+              />
+              {q && (
+                <button type="button" aria-label="Effacer la recherche" onClick={() => setQ("")} className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer p-1.5 text-zinc-400">
+                  <X className="size-5" />
+                </button>
+              )}
+            </div>
+            {tape.length >= 2 && !dejaLa && (
+              <button type="button" onClick={() => prendre(tape)} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-xl border border-dashed border-zinc-300 px-3 py-2 text-left active:bg-zinc-50">
+                <Plus className="size-5 shrink-0 text-zinc-500" />
+                <span className="text-[15px] text-zinc-700">
+                  Autre : <strong>« {tape} »</strong>
+                </span>
+              </button>
+            )}
+            <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+              {trouves.map((o) => (
+                <li key={o.valeur}>
+                  <button type="button" onClick={() => prendre(o.valeur)} className={cx("flex min-h-12 w-full cursor-pointer items-center gap-3 px-3 py-2 text-left active:bg-marque-50", valeur === o.valeur && "bg-marque-50")}>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] text-encre">{o.libelle}</span>
+                      {o.detail && <span className="block text-[12px] text-zinc-500">{o.detail}</span>}
+                    </span>
+                    {valeur === o.valeur && <CheckCircle2 className="size-5 shrink-0 text-marque-700" />}
+                  </button>
+                </li>
+              ))}
+              {!trouves.length && <li className="px-3 py-4 text-[14px] text-zinc-500">Rien ne ressemble à « {tape} » : touchez « Autre » ci-dessus pour le garder tel quel.</li>}
+            </ul>
+            {valeur && (
+              <button type="button" className="cursor-pointer text-[13px] text-zinc-500 underline" onClick={() => prendre("")}>
+                Vider la case
+              </button>
+            )}
+          </div>
+        </FeuilleBas>
+      )}
+    </>
   );
 }
 

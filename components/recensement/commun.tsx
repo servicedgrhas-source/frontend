@@ -482,7 +482,9 @@ export function SaisieRubrique({
           type="text"
           value={enTexte(valeur)}
           disabled={desactive}
-          onChange={(e) => changer(e.target.value)}
+          // Le matricule solde en majuscules (« 179407z » → « 179407Z », 16/12/2026)
+          autoCapitalize={ch.code === "MATRICULE_SOLDE" ? "characters" : undefined}
+          onChange={(e) => changer(ch.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value)}
           placeholder={ch.exemple ? `Ex. ${ch.exemple}` : undefined}
         />
       );
