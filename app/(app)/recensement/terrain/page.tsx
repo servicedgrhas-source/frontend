@@ -890,8 +890,11 @@ async function telechargerBase(suivre: (p: ProgresBase) => void, toutReprendre =
       fait += r.paquets.filter((p) => !faites.has(p.ecole.id)).reduce((n, p) => n + p.agents.length, 0);
       d.ids.forEach((x) => faites.add(x));
     } else {
-      // Les colonnes sont nécessaires avant tout (une mission sans département ? on les prend ici)
-      if (!lire("base:colonnes")) {
+      // Les colonnes sont nécessaires avant tout. Reprendre l'API si l'ancien cache ne contient pas
+      // encore la liste modale du grade (mise à jour arrivée après un téléchargement précédent).
+      const anciens = lire<{ colonnes: Colonne[] }>("base:colonnes");
+      const gradeModal = anciens?.colonnes.find((x) => x.code === "GRADE")?.choix?.length;
+      if (!anciens || !gradeModal) {
         const c = await api.get<{ colonnes: Colonne[]; statuts: Paquet["statuts"]; referentiels?: RefsEcole; pieces?: TypePiece[] }>("/recensement/terrain/colonnes");
         ecrire("base:colonnes", { colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces });
       }
@@ -974,9 +977,22 @@ function synchroniserBase(): Promise<ResultatSynchro | null> {
     let colonnesChangees = false;
     try {
       const c = await api.get<{ colonnes: Colonne[]; statuts: Paquet["statuts"]; referentiels?: RefsEcole; pieces?: TypePiece[] }>("/recensement/terrain/colonnes");
-      const avant = lire<{ colonnes: Colonne[] }>("base:colonnes")?.colonnes.map((x) => x.code).join("|");
-      colonnesChangees = !!avant && avant !== c.colonnes.map((x) => x.code).join("|");
+      const anciens = lire<{ colonnes: Colonne[] }>("base:colonnes");
+      const avant = anciens?.colonnes;
+      colonnesChangees = !!avant && (
+        avant.map((x) => x.code).join("|") !== c.colonnes.map((x) => x.code).join("|")
+        || JSON.stringify(avant) !== JSON.stringify(c.colonnes)
+      );
       ecrire("base:colonnes", { colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces });
+      for (const k of cles("ecole:")) {
+        const e = lire<Etat>(k);
+        if (!e) continue;
+        ecrire(k, { ...e, paquet: { ...e.paquet, colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces } });
+      }
+      for (const k of idsBase()) {
+        const p = lire<PaquetBase>(k);
+        if (p) ecrire(k, { ...p, colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces });
+      }
     } catch {
       /* gardées telles quelles */
     }

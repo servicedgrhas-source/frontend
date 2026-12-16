@@ -4,7 +4,7 @@
  * - Les fichiers de l'application (scripts, styles, polices, images) : gardés et réutilisés.
  * - L'API (/api) n'est jamais gardée ici : les données du terrain vivent dans l'appareil (page du terrain).
  */
-const VERSION = "sigrhas-2";
+const VERSION = "sigrhas-3";
 const PAGE_TERRAIN = "/recensement/terrain";
 /** Les outils lourds (le scanner de documents, OpenCV) : gardés à part, pris une fois avec la base. */
 const OUTILS = "sigrhas-outils-4"; // (changer le numéro reprend les outils : leurs en-têtes sont gardés avec eux)
