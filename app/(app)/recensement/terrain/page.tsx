@@ -262,6 +262,10 @@ interface Ligne {
   noteVerifier?: string;
   /** Le signalement « à vérifier » est déjà parti. */
   aVerifierEnvoye?: boolean;
+  /** Son bureau choisi sur place (id d'une unité, ou de la structure elle-même), à envoyer (17/12/2026). */
+  bureau?: number;
+  /** Le bureau déjà envoyé : il vaut sur l'appareil jusqu'au prochain téléchargement. */
+  bureauEnvoye?: number;
 }
 interface Etat {
   paquet: Paquet;
@@ -525,10 +529,12 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: { valeurs: Record<string, s
     semblables: undefined,
     forcer: false,
     aVerifierEnvoye: l.aVerifierEnvoye || (!!l.aVerifier && !!(r.id ?? l.agentId)),
+    bureau: undefined,
+    bureauEnvoye: l.bureau ?? l.bureauEnvoye,
   };
 }
 const changees = (l: Ligne) => Object.keys(l.valeurs).filter((k) => (l.valeurs[k] ?? "") !== (l.origine[k] ?? ""));
-const aEnvoyer = (e: Etat) => e.lignes.filter((l) => !l.brouillon && (l.nouveau || l.rattacher || !!l.presence || (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || l.statut !== l.statutOrigine || changees(l).length));
+const aEnvoyer = (e: Etat) => e.lignes.filter((l) => !l.brouillon && (l.nouveau || l.rattacher || !!l.presence || (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || (l.bureau !== undefined && !!l.agentId) || l.statut !== l.statutOrigine || changees(l).length));
 /** Ce que le serveur reçoit pour les lignes d'une école (« Envoyer », et l'envoi avant effacement). */
 const modificationsDe = (e: Etat) =>
   aEnvoyer(e).map((l) => {
@@ -548,6 +554,8 @@ const modificationsDe = (e: Etat) =>
       // Son unité n'est pas sûre : un signalement à vérifier (protocole du 17/12/2026)
       aVerifier: (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || undefined,
       noteAVerifier: l.aVerifier && !l.aVerifierEnvoye ? l.noteVerifier?.trim() || undefined : undefined,
+      // Son bureau choisi sur place : il y est rangé tout de suite (17/12/2026)
+      uniteId: l.bureau !== undefined && l.agentId && !l.nouveau && !l.rattacher ? l.bureau : undefined,
       ecoleId: e.paquet.ecole.id,
       donnees,
     };
@@ -2418,7 +2426,8 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   const directs = new Map<number | null, number>();
   const uniteDe = new Map(p.agents.map((a) => [a.id, a.uniteId ?? null]));
   for (const l of etat.lignes) if (!l.retire && !l.aussi) {
-    const u = l.agentId !== null ? (uniteDe.get(l.agentId) ?? null) : null;
+    const choisi = l.bureau ?? l.bureauEnvoye;
+    const u = choisi !== undefined ? (choisi === p.ecole.id ? null : choisi) : l.agentId !== null ? (uniteDe.get(l.agentId) ?? null) : null;
     directs.set(u, (directs.get(u) ?? 0) + 1);
   }
   const construire = (id: number | null, cle: string | null): Noeud[] => {
@@ -2760,7 +2769,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const terminee = ecoleTerminee(etat);
   // (la ligne d'un agent qu'on ajoute reste en haut ; les agents retirés sont à part, en bas de l'écran)
   const uniteDe = new Map(p.agents.map((a) => [a.id, a.uniteId ?? null]));
-  const listeFiltree = (nonVusSeulement ? etat.lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : etat.lignes).filter((l) => !l.retire && (!filtreUnite || l.brouillon || (l.agentId !== null && filtreUnite.ids.includes(uniteDe.get(l.agentId) ?? -1))));
+  const listeFiltree = (nonVusSeulement ? etat.lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : etat.lignes).filter((l) => !l.retire && (!filtreUnite || l.brouillon || (l.agentId !== null && filtreUnite.ids.includes(l.bureau ?? l.bureauEnvoye ?? uniteDe.get(l.agentId) ?? -1))));
   // Recherche très tolérante (fautes, sons, mots dans le désordre) ; la ligne qu'on ajoute reste visible
   const cherche = q.trim().length >= 2;
   const listeVue = cherche ? [...listeFiltree.filter((l) => l.brouillon), ...chercher(q, listeFiltree.filter((l) => !l.brouillon).map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 500, false, 0.5).map((x) => x.item)] : listeFiltree;
@@ -4390,41 +4399,89 @@ function Precision({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: 
 }
 
 
-/** « Son unité n'est pas sûre » : signalé au contrôle plutôt que choisi au hasard (protocole du 17/12/2026). */
+/** Le bureau d'un agent sur l'appareil : choisi ici, sinon celui de la base (la structure elle-même s'il n'en a pas). */
+function bureauDe(paquet: Paquet, l: Ligne): number {
+  return l.bureau ?? l.bureauEnvoye ?? paquet.agents.find((a) => a.id === l.agentId)?.uniteId ?? paquet.ecole.id;
+}
+/** Le nom d'un bureau de la structure visitée (ou de la structure elle-même). */
+function nomBureau(paquet: Paquet, id: number): string {
+  if (id === paquet.ecole.id) return `${paquet.ecole.sigle || paquet.ecole.nom} (sans bureau)`;
+  const u = (paquet.unites ?? []).find((x) => x.id === id);
+  return u ? (u.sigle ? `${u.sigle} — ${u.nom}` : u.nom) : "Bureau inconnu";
+}
+
+/**
+ * Son bureau (17/12/2026) : « Son bureau : Secrétariat de direction · Changer ». On touche
+ * « Changer », les bureaux de la structure s'ouvrent du haut vers le bas ; on touche le bon et
+ * l'agent y est rangé dès l'envoi. Le contrôle voit la modification après coup.
+ */
 function UniteAVerifier({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; grande?: boolean; paquet: Paquet }) {
+  const [ouvert, setOuvert] = useState(false);
+  const [q, setQ] = useState("");
   // (une école n'a ni direction, ni service, ni bureau : rien à dire)
-  const unites = paquet.unites ?? [];
-  if (!ligne.agentId || ligne.nouveau || !unites.length) return null;
-  const unite = paquet.agents.find((a) => a.id === ligne.agentId)?.unite ?? null;
-  const ici = paquet.ecole.sigle || paquet.ecole.nom;
-  const maj = (x: Partial<Ligne>) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, ...x } : l)) }));
-  if (ligne.aVerifierEnvoye)
-    return <p className={cx("text-or-700", grande ? "mt-2 text-[13px]" : "mt-1 text-[11px]")}>Son bureau ou service : signalé au contrôle.</p>;
-  return (
-    <div className={cx(grande ? "mt-2 space-y-1.5" : "mt-1 space-y-1")}>
-      <label className={cx("flex cursor-pointer items-center gap-2 text-zinc-700", grande ? "text-[14px]" : "text-[11px]")}>
-        <input type="checkbox" className={grande ? "size-4" : "size-3"} checked={!!ligne.aVerifier} onChange={(e) => maj({ aVerifier: e.target.checked })} />
-        <span>
-          Il ne travaille pas à <strong>« {unite ?? `${ici}, sans bureau`} »</strong>
-          <span className="block text-zinc-500">C’est ce que dit la base : cochez si c’est faux.</span>
+  const unites = (paquet.unites ?? []).filter((u) => u.etat !== "NEXISTE_PAS");
+  if (!ligne.agentId || ligne.nouveau || ligne.rattacher || !unites.length) return null;
+  const actuel = bureauDe(paquet, ligne);
+  const choisir = (id: number) => {
+    const base = ligne.bureauEnvoye ?? paquet.agents.find((a) => a.id === ligne.agentId)?.uniteId ?? paquet.ecole.id;
+    setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, bureau: id === base ? undefined : id } : l)) }));
+    setOuvert(false);
+    setQ("");
+  };
+  // Du haut vers le bas : chaque direction suivie de ses services et bureaux
+  const ordre: { u: UniteT; prof: number }[] = [];
+  const descendre = (parent: number, prof: number) => {
+    for (const u of unites.filter((x) => x.parentId === parent)) {
+      ordre.push({ u, prof });
+      if (prof < 6) descendre(u.id, prof + 1);
+    }
+  };
+  descendre(paquet.ecole.id, 0);
+  const trouves = q.trim().length >= 2 ? new Set(chercher(q, ordre.map((x) => ({ item: x.u.id, prepare: preparer(`${x.u.sigle ?? ""} ${x.u.nom}`) })), 50).map((x) => x.item)) : null;
+  const liste = trouves ? ordre.filter((x) => trouves.has(x.u.id)) : ordre;
+  const ligneChoix = (id: number, titre: string, detail: string | null, prof: number) => (
+    <li key={id}>
+      <button
+        type="button"
+        onClick={() => choisir(id)}
+        style={{ paddingLeft: `${16 + (trouves ? 0 : prof) * 16}px` }}
+        className={cx("flex min-h-12 w-full cursor-pointer items-center gap-2 border-b border-zinc-100 py-2 pr-3 text-left active:bg-zinc-100", id === actuel && "bg-marque-50")}
+      >
+        <span className="min-w-0 flex-1">
+          <span className={cx("block text-[15px] leading-snug", id === actuel ? "font-semibold text-marque-800" : "text-encre")}>{titre}</span>
+          {detail && <span className="block text-[12px] leading-snug text-zinc-500">{detail}</span>}
         </span>
-      </label>
-      {ligne.aVerifier && (
-        <input
-          list={`unites-${paquet.ecole.id}`}
-          value={ligne.noteVerifier ?? ""}
-          onChange={(e) => maj({ noteVerifier: e.target.value })}
-          placeholder="Où travaille-t-il vraiment ? Ex. : service de la solde"
-          aria-label="Où travaille-t-il vraiment ?"
-          className={cx("w-full rounded-md border border-zinc-200 bg-white outline-none focus:border-marque-500", grande ? "h-11 px-3 text-[15px]" : "h-7 px-1.5 text-[12px]")}
-        />
+        {id === actuel && <CheckCircle2 className="size-5 shrink-0 text-marque-600" />}
+      </button>
+    </li>
+  );
+  return (
+    <>
+      <div className={cx("flex items-center gap-2 rounded-xl bg-zinc-50 ring-1 ring-zinc-200", grande ? "mt-3 px-3 py-2" : "mt-1 px-1.5 py-1")}>
+        <Network className={cx("shrink-0 text-marque-600", grande ? "size-5" : "size-3.5")} />
+        <span className="min-w-0 flex-1">
+          <span className={cx("block text-zinc-500", grande ? "text-[12px]" : "text-[10px]")}>Son bureau</span>
+          <span className={cx("line-clamp-2 block leading-snug font-medium text-encre", grande ? "text-[15px]" : "text-[12px]")}>{nomBureau(paquet, actuel)}</span>
+          {ligne.bureau !== undefined && <span className={cx("block text-or-700", grande ? "text-[12px]" : "text-[10px]")}>changé : part avec « Envoyer »</span>}
+        </span>
+        <button type="button" onClick={() => setOuvert(true)} className={cx("shrink-0 cursor-pointer rounded-lg bg-white font-semibold text-marque-700 ring-1 ring-zinc-200 active:bg-zinc-100", grande ? "h-10 px-3 text-[14px]" : "h-7 px-2 text-[12px]")}>
+          Changer
+        </button>
+      </div>
+      {ouvert && (
+        <FeuilleBas titre="Où travaille-t-il ?" fermer={() => (setOuvert(false), setQ(""))}>
+          <div className="min-h-[60dvh] space-y-2">
+            <p className="text-[13px] text-zinc-600">Touchez le bureau où il travaille vraiment : il y est rangé dès l’envoi.</p>
+            {ordre.length > 8 && <Saisie className="h-11 w-full text-[16px]" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un bureau : « solde », « courrier »…" aria-label="Chercher un bureau" />}
+            <ul className="-mx-4 border-t border-zinc-100">
+              {!trouves && ligneChoix(paquet.ecole.id, `${paquet.ecole.sigle || paquet.ecole.nom}, sans bureau`, "directement à la structure", 0)}
+              {liste.map(({ u, prof }) => ligneChoix(u.id, u.sigle || u.nom, u.sigle ? u.nom : typeStructure(u.type ?? "").libelle, prof))}
+              {trouves && !liste.length && <li className="px-4 py-3 text-[14px] text-zinc-500">Aucun bureau ne ressemble à « {q.trim()} ». Il manque ? Ajoutez-le dans l’organigramme.</li>}
+            </ul>
+          </div>
+        </FeuilleBas>
       )}
-      <datalist id={`unites-${paquet.ecole.id}`}>
-        {unites.map((u) => (
-          <option key={u.id} value={u.nom} />
-        ))}
-      </datalist>
-    </div>
+    </>
   );
 }
 
@@ -5117,7 +5174,7 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
                       {m > 0 && <span className="text-or-700"> · {m} rubrique{m > 1 ? "s" : ""} vide{m > 1 ? "s" : ""}</span>}
                       {x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION}` : ""}
                     </span>
-                    {x.agentId !== null && uniteDe.get(x.agentId) && <span className="block truncate text-[12px] text-marque-700">{uniteDe.get(x.agentId)}</span>}
+                    {x.agentId !== null && (x.bureau ?? x.bureauEnvoye) !== undefined ? <span className="block truncate text-[12px] text-marque-700">{nomBureau(p, (x.bureau ?? x.bureauEnvoye)!)}</span> : x.agentId !== null && uniteDe.get(x.agentId) && <span className="block truncate text-[12px] text-marque-700">{uniteDe.get(x.agentId)}</span>}
                   </span>
                   <ArrowRight className="size-4 shrink-0 text-zinc-300" />
                 </button>
