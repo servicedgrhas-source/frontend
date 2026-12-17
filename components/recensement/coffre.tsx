@@ -2,7 +2,7 @@
 
 import { Fingerprint, KeyRound, Lock, ShieldCheck, Trash2 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { Alerte, Bouton, Carte, Saisie } from "@/components/ui";
+import { Alerte, Bouton, Carte, Modale, Saisie } from "@/components/ui";
 import { api, APPAREIL_A_EFFACER, APPAREIL_EFFACE, effacerAppareilMaintenant, fermerSession } from "@/lib/api";
 import * as coffre from "@/lib/coffre-terrain";
 
@@ -451,8 +451,30 @@ function ProposerEmpreinte({ fermer }: { fermer: () => void }) {
   );
 }
 
+/**
+ * En haut de l'écran du terrain (17/12/2026, à la place du bloc « Cet appareil ») : l'empreinte
+ * (l'activer, la retirer, changer le code) et le cadenas (verrouiller tout de suite).
+ */
+export function BoutonsAppareil() {
+  const [ouvert, setOuvert] = useState(false);
+  const icone = "flex size-10 cursor-pointer items-center justify-center rounded-full bg-white text-marque-700 ring-1 ring-zinc-200 hover:bg-marque-50 active:scale-95 [&>svg]:size-5";
+  return (
+    <>
+      <button type="button" className={icone} onClick={() => setOuvert(true)} title="Empreinte et code" aria-label="Empreinte et code">
+        <Fingerprint />
+      </button>
+      <button type="button" className={icone} onClick={() => void coffre.verrouiller().then(() => window.location.reload())} title="Verrouiller maintenant" aria-label="Verrouiller maintenant">
+        <Lock />
+      </button>
+      <Modale titre="Empreinte et code" ouverte={ouvert} fermer={() => setOuvert(false)}>
+        <ReglagesAppareil dansFenetre />
+      </Modale>
+    </>
+  );
+}
+
 /** Réglages de l'appareil, coffre ouvert : empreinte, changer le code, verrouiller. */
-export function ReglagesAppareil() {
+export function ReglagesAppareil({ dansFenetre = false }: { dansFenetre?: boolean }) {
   const [empreinte, setEmpreinte] = useState<boolean | null>(null);
   const [lecteur, setLecteur] = useState(false);
   const [message, setMessage] = useState<{ ton: "vert" | "rouge" | "jaune"; texte: string } | null>(null);
@@ -471,8 +493,7 @@ export function ReglagesAppareil() {
       setMessage({ ton: "rouge", texte: (e as Error).message });
     }
   };
-  return (
-    <Carte titre="Cet appareil">
+  const corps = (
       <div className="space-y-3 text-[13px]">
         <p className="text-zinc-600">
           <ShieldCheck className="mr-1 inline size-4 text-marque-600" />
@@ -491,9 +512,11 @@ export function ReglagesAppareil() {
             </Bouton>
           )}
           {!lecteur && <span className="text-zinc-500">Pas de lecteur d’empreinte utilisable sur cet appareil : le code suffit.</span>}
-          <Bouton variante="discret" onClick={() => void coffre.verrouiller().then(() => window.location.reload())}>
-            <Lock /> Verrouiller maintenant
-          </Bouton>
+          {!dansFenetre && (
+            <Bouton variante="discret" onClick={() => void coffre.verrouiller().then(() => window.location.reload())}>
+              <Lock /> Verrouiller maintenant
+            </Bouton>
+          )}
         </div>
         <form
           className="flex flex-wrap items-center gap-2"
@@ -508,6 +531,6 @@ export function ReglagesAppareil() {
           </Bouton>
         </form>
       </div>
-    </Carte>
   );
+  return dansFenetre ? corps : <Carte titre="Cet appareil">{corps}</Carte>;
 }

@@ -6,7 +6,7 @@ import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
-import { CoffreTerrain, ReglagesAppareil } from "@/components/recensement/coffre";
+import { BoutonsAppareil, CoffreTerrain } from "@/components/recensement/coffre";
 import { Scanner } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
@@ -84,7 +84,7 @@ interface Paquet {
   statuts: { code: string; libelle: string }[];
   /** aControler : ajouté par une équipe, effectif tout de suite, en attente de la décision du DG. */
   /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
-  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null }[];
+  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null; uniteId?: number | null }[];
 }
 /** Une unité de l'organigramme sous la structure, et ce que les équipes en ont dit (existe, n'existe pas). */
 interface UniteT {
@@ -1685,7 +1685,12 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
     <div className="mx-auto max-w-3xl space-y-4">
       <EnTete
         titre="Recensement sur le terrain"
-        actions={<Reseau enLigne={enLigne} />}
+        actions={
+          <div className="flex items-center gap-2">
+            <Reseau enLigne={enLigne} />
+            <BoutonsAppareil />
+          </div>
+        }
       />
       {erreur && <Alerte>{erreur}</Alerte>}
       {mission}
@@ -1784,6 +1789,8 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
         </Alerte>
       )}
       {ici && <ModaleIci ecole={ici} fermer={() => setIci(null)} oui={(dep) => prendreIci(ici.id, dep)} />}
+      {/* Recenseur : tout le département est déjà sur l'appareil, la liste ne lui sert pas (17/12/2026) */}
+      {!recenseur && (
       <Carte titre="Écoles et structures sur cet appareil">
         {!locales.length ? (
           <p className="text-[13px] text-zinc-500">Aucune pour l’instant. Avant de partir en zone sans réseau, téléchargez les écoles et structures de votre itinéraire.</p>
@@ -1824,7 +1831,7 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
           </ul>
         )}
       </Carte>
-      <ReglagesAppareil />
+      )}
     </div>
   );
 }
@@ -2316,7 +2323,7 @@ const NIVEAUX_UNITE = [
  * confirme chaque unité qui existe vraiment, dit celles qu'on ne trouve pas, et note celles qui
  * manquent. Rien n'est inventé : la DGRHAS vérifie, puis corrige l'organigramme.
  */
-function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void }) {
+function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; voirAgents?: (nom: string, unites: number[] | null) => void }) {
   const p = etat.paquet;
   const unites = p.unites ?? [];
   const nouvelles = etat.nouvellesUnites ?? [];
@@ -2375,64 +2382,162 @@ function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) =>
     ...unites.filter((u) => (vues[u.id] ?? u.etat) !== "NEXISTE_PAS").map((u) => ({ valeur: `id:${u.id}`, libelle: `${"· ".repeat(u.niveau)}${nomDe(u)}` })),
     ...nouvelles.map((u) => ({ valeur: `cle:${u.cle}`, libelle: `${u.nom} (ajoutée ici)` })),
   ];
-  const branche = (id: number | null, cle: string | null, profondeur: number): React.ReactNode => {
+  // L'arbre dessiné (17/12/2026) : chaque unité avec ses agents (les siens et ceux de dessous)
+  type Noeud = { cle: string; id: number | null; nom: string; sigle: string | null; type: string; etat: string | null; aEnvoyer: boolean; nouvelle: boolean; erreur?: string; enfants: Noeud[]; agents: number; ids: number[] };
+  const directs = new Map<number | null, number>();
+  const uniteDe = new Map(p.agents.map((a) => [a.id, a.uniteId ?? null]));
+  for (const l of etat.lignes) if (!l.retire && !l.aussi) {
+    const u = l.agentId !== null ? (uniteDe.get(l.agentId) ?? null) : null;
+    directs.set(u, (directs.get(u) ?? 0) + 1);
+  }
+  const construire = (id: number | null, cle: string | null): Noeud[] => {
     const { base, ajoutees } = enfants(id, cle);
-    if (!base.length && !ajoutees.length) return null;
-    return (
-      <ul className={cx("divide-y divide-zinc-100", profondeur > 0 && "border-l border-zinc-200")} style={{ marginLeft: profondeur ? 12 : 0 }}>
-        {base.map((u) => {
-          const x = vues[u.id] ?? u.etat;
-          const aEnvoyer = !!vues[u.id];
-          return (
-            <li key={u.id} className="py-2 pl-2">
-              <div className="flex flex-wrap items-center gap-2 text-[14px]">
-                <span className={cx("min-w-0 flex-1 font-medium", x === "NEXISTE_PAS" && "text-zinc-400 line-through")}>{nomDe(u)}</span>
-                <span className="text-[12px] text-zinc-500">{u.agents} agent{u.agents > 1 ? "s" : ""}</span>
-                {aEnvoyer && <Badge ton="jaune">à envoyer</Badge>}
-              </div>
-              <div className="mt-1.5 flex flex-wrap gap-2">
-                <button type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", x === "FONCTIONNE" ? "bg-emerald-600 text-white ring-emerald-600" : "bg-white ring-zinc-200")} onClick={() => marquer(u.id, "FONCTIONNE")}>
-                  Existe
-                </button>
-                <button type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", x === "NEXISTE_PAS" ? "bg-rouge-600 text-white ring-rouge-600" : "bg-white ring-zinc-200")} onClick={() => marquer(u.id, "NEXISTE_PAS")}>
-                  N’existe pas ici
-                </button>
-                {x !== "NEXISTE_PAS" && (
-                  <button type="button" className="cursor-pointer rounded-lg px-2 py-1.5 text-[13px] text-marque-700" onClick={() => ouvrirAjout(`id:${u.id}`)}>
-                    + une unité dessous
-                  </button>
-                )}
-              </div>
-              {branche(u.id, null, profondeur + 1)}
-            </li>
-          );
-        })}
-        {ajoutees.map((u) => (
-          <li key={u.cle} className="py-2 pl-2">
-            <div className="flex flex-wrap items-center gap-2 text-[14px]">
-              <span className="min-w-0 flex-1 font-medium">{u.nom}</span>
-              <span className="text-[12px] text-zinc-500">{libelleNiveau(u.niveau)}</span>
-              <Badge ton="jaune">nouvelle, à envoyer</Badge>
-              <button type="button" title="Retirer (pas encore envoyée)" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" onClick={() => retirer(u.cle)}>
-                <X className="size-4" />
-              </button>
-            </div>
-            {u.erreur && <p className="text-[12px] text-rouge-700">{u.erreur}</p>}
-            {branche(null, u.cle, profondeur + 1)}
-          </li>
-        ))}
-      </ul>
-    );
+    return [
+      ...base.map((u) => {
+        const sous = construire(u.id, null);
+        return { cle: `id:${u.id}`, id: u.id, nom: u.nom, sigle: u.sigle, type: typeStructure(u.type ?? "").libelle, etat: vues[u.id] ?? u.etat ?? null, aEnvoyer: !!vues[u.id], nouvelle: false, enfants: sous, agents: (directs.get(u.id) ?? 0) + sous.reduce((t, x) => t + x.agents, 0), ids: [u.id, ...sous.flatMap((x) => x.ids)] };
+      }),
+      ...ajoutees.map((u) => ({ cle: `cle:${u.cle}`, id: null, nom: u.nom, sigle: null, type: libelleNiveau(u.niveau), etat: null, aEnvoyer: true, nouvelle: true, erreur: u.erreur, enfants: construire(null, u.cle), agents: 0, ids: [] })),
+    ];
   };
+  const sousRacine = construire(p.ecole.id, null);
+  const racine: Noeud = { cle: `id:${p.ecole.id}`, id: p.ecole.id, nom: p.ecole.nom, sigle: p.ecole.sigle ?? null, type: typeStructure(p.ecole.type ?? "").libelle, etat: "FONCTIONNE", aEnvoyer: false, nouvelle: false, enfants: sousRacine, agents: etat.lignes.filter((l) => !l.retire && !l.aussi).length, ids: [] };
+  const tous = (n: Noeud): Noeud[] => [n, ...n.enfants.flatMap(tous)];
+  const [choisie, setChoisie] = useState<string | null>(null);
+  const noeudChoisi = choisie ? (tous(racine).find((n) => n.cle === choisie) ?? null) : null;
+  // Téléphone : les directions d'abord, chacune se déplie (sur grand écran, tout est déplié)
+  const [ouverts, setOuverts] = useState<Set<string>>(() => new Set());
+  const basculer = (cle: string) => setOuverts((o) => (o.has(cle) ? new Set([...o].filter((x) => x !== cle)) : new Set([...o, cle])));
+  const toutDeplie = tous(racine).filter((n) => n.enfants.length && n !== racine).every((n) => ouverts.has(n.cle));
+  const boite = (n: Noeud, sommet = false) => (
+    <button
+      type="button"
+      onClick={() => setChoisie(n.cle)}
+      className={cx(
+        "w-full cursor-pointer rounded-xl border px-3 py-2 text-left shadow-sm transition active:scale-[0.98]",
+        sommet ? "border-nuit bg-nuit text-white" : n.nouvelle ? "border-dashed border-or-400 bg-or-50" : n.etat === "NEXISTE_PAS" ? "border-zinc-200 bg-zinc-50" : n.etat === "FONCTIONNE" ? "border-marque-300 bg-white hover:border-marque-500" : "border-dashed border-zinc-300 bg-white hover:border-marque-400",
+      )}
+    >
+      <span className="flex items-start gap-2">
+        <span className="min-w-0 flex-1">
+          <span className={cx("block text-[14px] leading-tight font-semibold", sommet ? "text-white" : n.etat === "NEXISTE_PAS" ? "text-zinc-400 line-through" : "text-encre")}>{n.sigle || n.nom}</span>
+          {n.sigle && <span className={cx("mt-0.5 line-clamp-2 block text-[12px] leading-snug", sommet ? "text-zinc-300" : "text-zinc-500")}>{n.nom}</span>}
+        </span>
+        {!sommet && (n.nouvelle ? <Plus className="size-4 shrink-0 text-or-700" /> : n.etat === "FONCTIONNE" ? <CheckCircle2 className="size-4 shrink-0 text-marque-600" /> : n.etat === "NEXISTE_PAS" ? <X className="size-4 shrink-0 text-rouge-600" /> : null)}
+      </span>
+      <span className={cx("mt-1 flex flex-wrap items-center gap-x-2 text-[12px]", sommet ? "text-zinc-300" : "text-zinc-500")}>
+        <span className="inline-flex items-center gap-1">
+          <Users className="size-3.5" /> {n.agents}
+        </span>
+        {n.aEnvoyer && <span className="font-medium text-or-700">{n.nouvelle ? "nouvelle, à envoyer" : "à envoyer"}</span>}
+        {!sommet && !n.nouvelle && !n.etat && <span>à confirmer</span>}
+      </span>
+    </button>
+  );
+  // Une branche en colonne, reliée par des traits (téléphone, et sous chaque direction sur grand écran)
+  const colonne = (liste: Noeud[], replier: boolean): React.ReactNode => (
+    <ul className="ml-3">
+      {liste.map((n) => {
+        const ouvert = !replier || ouverts.has(n.cle);
+        return (
+          <li key={n.cle} className="relative pt-2 pl-5 before:absolute before:top-0 before:left-0 before:h-8 before:w-4 before:rounded-bl-lg before:border-b-[1.5px] before:border-l-[1.5px] before:border-zinc-300 after:absolute after:top-0 after:bottom-0 after:left-0 after:border-l-[1.5px] after:border-zinc-300 last:after:hidden">
+            <div className="flex items-start gap-1.5">
+              <div className="min-w-0 flex-1">{boite(n)}</div>
+              {replier && n.enfants.length > 0 && (
+                <button type="button" onClick={() => basculer(n.cle)} aria-label={ouvert ? "Replier" : `Déplier : ${n.enfants.length} unité(s) dessous`} className="mt-1 flex h-10 shrink-0 cursor-pointer items-center gap-0.5 rounded-lg bg-white px-2 text-[13px] font-medium text-marque-700 ring-1 ring-zinc-200 active:bg-zinc-100">
+                  {n.enfants.length} <ChevronDown className={cx("size-4 transition", ouvert && "rotate-180")} />
+                </button>
+              )}
+            </div>
+            {ouvert && n.enfants.length > 0 && colonne(n.enfants, replier)}
+          </li>
+        );
+      })}
+    </ul>
+  );
   return (
     <Carte titre={`Organigramme (${unites.length + nouvelles.length} unité${unites.length + nouvelles.length > 1 ? "s" : ""})`}>
-      <p className="mb-2 text-[13px] text-zinc-600">Avec le responsable, du haut vers le bas : touchez « Existe » pour chaque unité qui existe vraiment ici. N’inventez pas de niveau : une direction peut n’avoir aucun service.</p>
-      {!unites.length && !nouvelles.length ? <p className="text-[13px] text-zinc-500">Aucune unité sous cette structure dans la base.</p> : branche(p.ecole.id, null, 0)}
+      <p className="mb-3 text-[13px] text-zinc-600">Avec le responsable : touchez chaque unité pour dire si elle existe vraiment ici, voir ses agents ou ajouter une unité dessous. N’inventez pas de niveau.</p>
+      {/* Téléphone : l'arbre en colonne, chaque branche se déplie */}
+      <div className="md:hidden">
+        <div className="max-w-sm">{boite(racine, true)}</div>
+        {sousRacine.length > 0 && colonne(sousRacine, true)}
+        {sousRacine.some((n) => n.enfants.length) && (
+          <button type="button" className="mt-2 cursor-pointer text-[13px] font-medium text-marque-700" onClick={() => setOuverts(toutDeplie ? new Set() : new Set(tous(racine).filter((n) => n.enfants.length).map((n) => n.cle)))}>
+            {toutDeplie ? "Tout replier" : "Tout déplier"}
+          </button>
+        )}
+      </div>
+      {/* Grand écran : l'organigramme dessiné, les directions côte à côte, leurs unités en dessous */}
+      <div className="hidden overflow-x-auto pb-2 md:block">
+        <div className="mx-auto flex w-max min-w-full flex-col items-center">
+          <div className="w-72">{boite(racine, true)}</div>
+          {sousRacine.length > 0 && (
+            <>
+              <div className="h-5 w-[1.5px] bg-zinc-300" />
+              <ul className="organigramme-rang">
+                {sousRacine.map((n) => (
+                  <li key={n.cle}>
+                    <div className="w-56">
+                      {boite(n)}
+                      {n.enfants.length > 0 && colonne(n.enfants, false)}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-zinc-500">
+        <span className="inline-flex items-center gap-1"><CheckCircle2 className="size-3.5 text-marque-600" /> existe</span>
+        <span className="inline-flex items-center gap-1"><span className="inline-block size-3 rounded border border-dashed border-zinc-400" /> à confirmer</span>
+        <span className="inline-flex items-center gap-1"><X className="size-3.5 text-rouge-600" /> n’existe pas ici</span>
+        <span className="inline-flex items-center gap-1"><Users className="size-3.5" /> agents (avec ceux de dessous)</span>
+      </div>
       <div className="mt-3">
         <Bouton onClick={() => ouvrirAjout()}>
           <Plus /> Ajouter une unité qui manque
         </Bouton>
       </div>
+      {noeudChoisi && (
+        <FeuilleBas titre={noeudChoisi.sigle || noeudChoisi.nom} fermer={() => setChoisie(null)}>
+          <div className="space-y-3 text-[14px]">
+            <p className="text-zinc-600">
+              {noeudChoisi.sigle && <><strong className="text-encre">{noeudChoisi.nom}</strong><br /></>}
+              {noeudChoisi.type} · {noeudChoisi.agents} agent{noeudChoisi.agents > 1 ? "s" : ""}{noeudChoisi.enfants.length ? ` · ${noeudChoisi.enfants.length} unité(s) dessous` : ""}
+            </p>
+            {noeudChoisi.erreur && <Alerte>{noeudChoisi.erreur}</Alerte>}
+            {noeudChoisi !== racine && !noeudChoisi.nouvelle && noeudChoisi.id !== null && (
+              <div className="grid grid-cols-2 gap-2">
+                <button type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-semibold ring-1", noeudChoisi.etat === "FONCTIONNE" ? "bg-emerald-600 text-white ring-emerald-600" : "bg-white ring-zinc-200")} onClick={() => marquer(noeudChoisi.id!, "FONCTIONNE")}>
+                  Existe
+                </button>
+                <button type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-semibold ring-1", noeudChoisi.etat === "NEXISTE_PAS" ? "bg-rouge-600 text-white ring-rouge-600" : "bg-white ring-zinc-200")} onClick={() => marquer(noeudChoisi.id!, "NEXISTE_PAS")}>
+                  N’existe pas ici
+                </button>
+              </div>
+            )}
+            <div className="grid gap-2">
+              {voirAgents && noeudChoisi.agents > 0 && (
+                <Bouton variante="principal" onClick={() => (setChoisie(null), voirAgents(noeudChoisi.sigle || noeudChoisi.nom, noeudChoisi === racine ? null : noeudChoisi.ids))}>
+                  <Users /> {noeudChoisi === racine ? `Voir les ${noeudChoisi.agents} agents de toute la structure` : noeudChoisi.agents === 1 ? "Voir son agent" : `Voir ses ${noeudChoisi.agents} agents`}
+                </Bouton>
+              )}
+              {noeudChoisi.etat !== "NEXISTE_PAS" && (
+                <Bouton onClick={() => (setChoisie(null), ouvrirAjout(noeudChoisi.cle))}>
+                  <Plus /> Ajouter une unité dessous
+                </Bouton>
+              )}
+              {noeudChoisi.nouvelle && (
+                <Bouton onClick={() => (setChoisie(null), retirer(noeudChoisi.cle.slice(4)))}>
+                  <X /> Retirer (pas encore envoyée)
+                </Bouton>
+              )}
+            </div>
+          </div>
+        </FeuilleBas>
+      )}
       <Modale titre="Ajouter une unité" ouverte={ajout} fermer={() => setAjout(false)}>
         <div className="space-y-4 text-[14px]">
           {erreur && <Alerte>{erreur}</Alerte>}
@@ -2543,6 +2648,9 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const [message, setMessage] = useState<{ ton: "vert" | "rouge" | "jaune"; texte: string } | null>(null);
   // « Retirer des agents » : null = pas en cours ; sinon les lignes cochées
   const [aRetirer, setARetirer] = useState<Set<string> | null>(null);
+  // La recherche au-dessus de la liste (ici, puis partout sur l'appareil) et l'unité choisie dans l'organigramme
+  const [q, setQ] = useState("");
+  const [filtreUnite, setFiltreUnite] = useState<{ nom: string; ids: number[] } | null>(null);
   // « Envoyé » s'efface seul (le bandeau reste court) ; un refus ou une erreur reste jusqu'au prochain envoi
   useEffect(() => {
     if (message?.ton !== "vert") return;
@@ -2599,7 +2707,17 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const nVus = agentsEcole.filter(vu).length;
   const terminee = ecoleTerminee(etat);
   // (la ligne d'un agent qu'on ajoute reste en haut ; les agents retirés sont à part, en bas de l'écran)
-  const listeVue = (nonVusSeulement ? etat.lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : etat.lignes).filter((l) => !l.retire);
+  const uniteDe = new Map(p.agents.map((a) => [a.id, a.uniteId ?? null]));
+  const listeFiltree = (nonVusSeulement ? etat.lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : etat.lignes).filter((l) => !l.retire && (!filtreUnite || l.brouillon || (l.agentId !== null && filtreUnite.ids.includes(uniteDe.get(l.agentId) ?? -1))));
+  // Recherche très tolérante (fautes, sons, mots dans le désordre) ; la ligne qu'on ajoute reste visible
+  const cherche = q.trim().length >= 2;
+  const listeVue = cherche ? [...listeFiltree.filter((l) => l.brouillon), ...chercher(q, listeFiltree.filter((l) => !l.brouillon).map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 500, false, 0.5).map((x) => x.item)] : listeFiltree;
+  const voirAgents = (nom: string, ids: number[] | null) => {
+    setFiltreUnite(ids ? { nom, ids } : null);
+    setQ("");
+    setOnglet("personnel");
+    window.scrollTo({ top: 0 });
+  };
   const retires = etat.lignes.filter((l) => l.retire);
   // « Ajouter un agent » : une ligne vide en haut de la liste, le nom tout de suite sous les doigts
   const ajouter = () => {
@@ -2788,16 +2906,12 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         </div>
         {/* Sur téléphone : une ligne seulement ; le reste est dans « Actions » */}
         <div className="flex items-center gap-2 px-1 text-[13px] sm:hidden">
-          {onglet === "personnel" ? (
+          {onglet === "personnel" && (
             <span className={cx("rounded-full px-2.5 py-1 font-medium", nVus === agentsEcole.length ? "bg-marque-50 text-marque-700" : "bg-or-50 text-or-800")}>
               Vus : {nVus} / {agentsEcole.length}
             </span>
-          ) : (
-            <button type="button" onClick={() => setOnglet("personnel")} className="flex cursor-pointer items-center gap-1 rounded-full bg-marque-50 px-3 py-1 font-medium text-marque-700">
-              <ArrowLeft className="size-4" /> Liste du personnel
-            </button>
           )}
-          <span className="min-w-0 flex-1 truncate text-zinc-500">{onglet === "ecole" ? (estEcole ? "L’école" : "La structure") : onglet === "edt" ? "Emploi du temps" : ""}</span>
+          <span className="min-w-0 flex-1 truncate text-zinc-500">{onglet === "ecole" ? (estEcole ? "L’école" : "Organigramme et structure") : onglet === "edt" ? "Emploi du temps" : ""}</span>
         </div>
         <div className="hidden flex-wrap items-center gap-2 sm:flex">
           <Segments
@@ -2879,17 +2993,36 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
               </button>
             </div>
           )}
+          {!aRetirer && etat.lignes.length > 0 && (
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
+                <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un nom, ici et ailleurs" className="h-12 w-full pr-10 pl-10 text-[16px]" aria-label="Chercher un agent par son nom" />
+                {q && (
+                  <button type="button" onClick={() => setQ("")} aria-label="Effacer la recherche" className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded-full p-1.5 text-zinc-400 hover:text-zinc-700">
+                    <X className="size-5" />
+                  </button>
+                )}
+              </div>
+              {filtreUnite && (
+                <button type="button" onClick={() => setFiltreUnite(null)} className="flex max-w-full cursor-pointer items-center gap-1.5 rounded-full bg-marque-600 px-3 py-1.5 text-[13px] font-medium text-white">
+                  <Network className="size-4 shrink-0" /> <span className="truncate">{filtreUnite.nom}</span> <X className="size-4 shrink-0" />
+                </button>
+              )}
+            </div>
+          )}
           {aRetirer ? (
             <ChoixRetrait lignes={etat.lignes.filter(peutSeRetirer)} choisis={aRetirer} setChoisis={setARetirer} setEtat={setEtat} laStructure={laStructure} />
           ) : !etat.lignes.length ? (
             <Vide>Aucun agent rattaché à {laStructure} dans nos bases : ajoutez-les ci-dessus.</Vide>
           ) : !listeVue.length ? (
-            <Vide>Tous les agents de {laStructure} ont été vus.</Vide>
+            cherche ? <Vide>Personne ici ne ressemble à « {q.trim()} »{filtreUnite ? ` dans ${filtreUnite.nom}` : ""}.</Vide> : filtreUnite ? <Vide>Aucun agent à voir dans {filtreUnite.nom}.</Vide> : <Vide>Tous les agents de {laStructure} ont été vus.</Vide>
           ) : vue === "grille" ? (
             <Grille etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} enLigne={enLigne} />
           ) : (
             <UnePersonne etat={etat} lignes={listeVue} setEtat={setEtat} manques={manques} enLigne={enLigne} />
           )}
+          {!aRetirer && q.trim().length >= 3 && <TrouvesAilleurs q={q} etat={etat} setEtat={setEtat} enLigne={enLigne} apres={(nom) => (setQ(""), setFiltreUnite(null), setMessage({ ton: "vert", texte: `${nom} est ajouté en tête de la liste : touchez sa ligne pour le recenser.` }))} />}
           {!aRetirer && <Retires lignes={retires} setEtat={setEtat} />}
           <div className="hidden flex-wrap items-center justify-end gap-2 pt-1 sm:flex">
             {etapeEdt && (
@@ -2918,6 +3051,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       ) : telephone ? (
         // Téléphone : un menu, chaque partie s'ouvre sur son propre écran (DG, 15/12/2026)
         <div className="space-y-3">
+          {!estEcole && <Organigramme etat={etat} setEtat={setEtat} voirAgents={voirAgents} />}
           <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
             {[
               { code: "etat" as const, icone: <ClipboardCheck />, libelle: estEcole ? "État de l’école" : "État de la structure", detail: "fonctionne, fermée, a déménagé…" },
@@ -2928,7 +3062,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                     { code: "salles" as const, icone: <DoorOpen />, libelle: "Salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
                     { code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` },
                   ]
-                : [{ code: "organigramme" as const, icone: <Network />, libelle: "Organigramme", detail: `${(p.unites?.length ?? 0) + (etat.nouvellesUnites?.length ?? 0)} unité(s) à confirmer` }]),
+                : []),
               ...(p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: estEcole ? "Horaires de l’école" : "Jours et horaires de travail", detail: estEcole ? "heures de début et de fin" : "arrivée, départ, pause" }] : []),
               { code: "adresse" as const, icone: <MapPin />, libelle: "Quartier et adresse", detail: "pour la retrouver" },
               { code: "position" as const, icone: <MapPinned />, libelle: "Position sur la carte", detail: p.ecole.latitude !== null && p.ecole.latitude !== undefined ? "déjà prise" : etat.positions.ecole ? "prise, à envoyer" : "pas encore prise" },
@@ -2992,7 +3126,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           <BienNotee etat={etat} setEtat={setEtat} />
           <ConstatSurEcole etat={etat} setEtat={setEtat} />
           {/* Dans l'ordre du recensement : bâtiments, salles, classes, horaires, puis où la trouver */}
-          {estEcole ? <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} /> : <Organigramme etat={etat} setEtat={setEtat} />}
+          {estEcole ? <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} /> : <Organigramme etat={etat} setEtat={setEtat} voirAgents={voirAgents} />}
           {p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
           <AdresseStructure etat={etat} setEtat={setEtat} />
           <Carte titre={estEcole ? "Localisation de l’école" : "Localisation de la structure"}>
@@ -3015,21 +3149,45 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         </div>
       )}
       {/* Téléphone : un seul bouton « Actions », les gestes dans une fenêtre du bas (DG, 15/12/2026) */}
+      {/* Téléphone (17/12/2026) : les onglets en bas, comme sur WhatsApp ; « Actions » reste pour le reste */}
       {!aRetirer && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex justify-center pb-[max(1rem,env(safe-area-inset-bottom))] sm:hidden">
-          <button type="button" onClick={() => setActions(true)} className="pointer-events-auto flex h-14 cursor-pointer items-center gap-2 rounded-full bg-nuit px-7 text-[16px] font-semibold text-white shadow-xl active:scale-95">
-            <Plus className="size-5" /> Actions
-            {enAttente.length + positionsEnAttente ? <span className="rounded-full bg-or-400 px-2 text-[13px] text-zinc-900">{enAttente.length + positionsEnAttente}</span> : null}
-          </button>
-        </div>
+        <>
+          <div className="pointer-events-none fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 sm:hidden">
+            <button type="button" onClick={() => setActions(true)} className="pointer-events-auto flex h-14 cursor-pointer items-center gap-2 rounded-2xl bg-nuit px-5 text-[16px] font-semibold text-white shadow-xl active:scale-95">
+              <Plus className="size-5" /> Actions
+              {enAttente.length + positionsEnAttente ? <span className="rounded-full bg-or-400 px-2 text-[13px] text-zinc-900">{enAttente.length + positionsEnAttente}</span> : null}
+            </button>
+          </div>
+          <nav className="fixed inset-x-0 bottom-0 z-20 flex border-t border-zinc-200 bg-white pb-[env(safe-area-inset-bottom)] sm:hidden" aria-label="Parties de la structure">
+            {[
+              { code: "personnel" as const, icone: <Users />, libelle: "Personnel", nombre: agentsEcole.length - nVus },
+              { code: "ecole" as const, icone: estEcole ? <Building2 /> : <Network />, libelle: estEcole ? "L’école" : "Structures", nombre: 0 },
+              ...(etapeEdt ? [{ code: "edt" as const, icone: <CalendarDays />, libelle: "Heures", nombre: 0 }] : []),
+            ].map((o) => (
+              <button
+                key={o.code}
+                type="button"
+                aria-current={onglet === o.code ? "page" : undefined}
+                onClick={() => (setOnglet(o.code), setSection(null), window.scrollTo({ top: 0 }))}
+                className={cx("flex flex-1 cursor-pointer flex-col items-center gap-0.5 pt-2 pb-1.5 text-[12px] font-semibold", onglet === o.code ? "text-marque-800" : "text-zinc-500")}
+              >
+                <span className={cx("relative flex h-8 w-16 items-center justify-center rounded-full transition [&>svg]:size-6", onglet === o.code && "bg-marque-100")}>
+                  {o.icone}
+                  {o.nombre > 0 && <span className="absolute -top-1 right-1.5 min-w-5 rounded-full bg-or-400 px-1 text-[11px] leading-5 text-zinc-900">{o.nombre}</span>}
+                </span>
+                {o.libelle}
+              </button>
+            ))}
+          </nav>
+        </>
       )}
-      {/* (de la place sous la liste pour le bouton) */}
-      <div className="h-20 sm:hidden" />
+      {/* (de la place sous la liste pour les onglets et le bouton) */}
+      <div className="h-36 sm:hidden" />
       {actions && (
         <FenetreActions
           fermer={() => setActions(false)}
           gestes={[
-            { icone: <UserPlus />, libelle: "Ajouter un agent", aide: "quelqu’un travaille ici mais n’est pas dans la liste", faire: () => (setOnglet("personnel"), ajouter()) },
+            { icone: <UserPlus />, libelle: "Ajouter un agent", aide: "quelqu’un travaille ici mais n’est pas dans la liste", faire: () => (setOnglet("personnel"), setQ(""), ajouter()) },
             { icone: <UserMinus />, libelle: "Retirer des agents", aide: "ils ne travaillent plus ici, ou personne ne les connaît", ton: "rouge", desactive: !etat.lignes.some(peutSeRetirer), faire: () => (setOnglet("personnel"), setARetirer(new Set())) },
             {
               icone: <Send />,
@@ -3039,9 +3197,6 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
               desactive: !enLigne || (!enAttente.length && !positionsEnAttente),
               faire: () => void envoyer(),
             },
-            { icone: <Building2 />, libelle: estEcole ? "L’école : bâtiments, salles, classes" : "La structure : organigramme, horaires, adresse", aide: "et sa position sur la carte", faire: () => (setOnglet("ecole"), window.scrollTo({ top: 0 })) },
-            ...(etapeEdt ? [{ icone: <CalendarDays />, libelle: "Emploi du temps des enseignants", faire: () => (setOnglet("edt"), window.scrollTo({ top: 0 })) }] : []),
-            ...(onglet !== "personnel" ? [{ icone: <UserRound />, libelle: "Liste du personnel", faire: () => (setOnglet("personnel"), window.scrollTo({ top: 0 })) }] : []),
             ...(!terminee ? [{ icone: <CheckCircle2 />, libelle: `J’ai fini ${laStructure}`, aide: "quand tout le monde a été vu", faire: () => setFin(true) }] : []),
           ]}
         />
@@ -3596,12 +3751,12 @@ const memeNom = (a: string, b: string) => {
 };
 
 /** Pendant qu'on tape le nom d'un agent à ajouter : déjà dans la liste d'ici, dans la liste nationale de l'appareil, ou dans la base (avec le réseau). */
-function useDejaConnus(q: string, etat: Etat, enLigne: boolean) {
+function useDejaConnus(q: string, etat: Etat, enLigne: boolean, max = 4) {
   const [resultats, setResultats] = useState<AgentDeLaBase[]>([]);
   const [cherche, setCherche] = useState(false);
   const p = etat.paquet;
   const assez = q.trim().length >= 3;
-  const dansAnnuaire = useMemo(() => (assez ? rechercherAnnuaire(q, p.ecole.departementId, 4).filter((l) => !etat.lignes.some((x) => x.agentId === l[0])) : []), [assez, q, p.ecole.departementId, etat.lignes]);
+  const dansAnnuaire = useMemo(() => (assez ? rechercherAnnuaire(q, p.ecole.departementId, max).filter((l) => !etat.lignes.some((x) => x.agentId === l[0])) : []), [assez, q, p.ecole.departementId, etat.lignes, max]);
   const ici = useMemo(
     () => (assez ? chercher(q, etat.lignes.filter((l) => !l.brouillon).map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 3).map((x) => x.item) : []),
     [assez, q, etat.lignes],
@@ -3618,9 +3773,9 @@ function useDejaConnus(q: string, etat: Etat, enLigne: boolean) {
     }, 400);
     return () => clearTimeout(t);
   }, [q, assez, enLigne, etat.lignes]);
-  // (4 au plus en tout, les plus proches : au-delà on ne lit plus)
+  // (« max » au plus en tout, les plus proches : au-delà on ne lit plus)
   const deLaBase = enLigne && assez ? resultats.filter((r) => !dansAnnuaire.some((l) => l[0] === r.id) && !dansAnnuaire.some((l) => memeNom(l[1], r.nomComplet))) : [];
-  return { ici, dansAnnuaire, resultats: deLaBase.slice(0, Math.max(0, 4 - dansAnnuaire.length)), cherche: assez && cherche };
+  return { ici, dansAnnuaire, resultats: deLaBase.slice(0, Math.max(0, max - dansAnnuaire.length)), cherche: assez && cherche };
 }
 
 /**
@@ -3688,6 +3843,44 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
       ))}
       {cherche && <p className="text-zinc-500">Recherche dans la base…</p>}
       <p className="text-[12px] text-or-800">Ce n’est aucun d’eux ? Continuez la ligne, puis « Enregistrer ».</p>
+    </div>
+  );
+}
+
+/**
+ * Sous la liste, quand on cherche un nom (17/12/2026) : les agents d'ailleurs qui ressemblent, pris
+ * dans tout ce que l'appareil connaît (liste nationale) puis dans la base avec le réseau.
+ */
+function TrouvesAilleurs({ q, etat, setEtat, enLigne, apres }: { q: string; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; enLigne: boolean; apres: (nom: string) => void }) {
+  const { dansAnnuaire, resultats, cherche } = useDejaConnus(q, etat, enLigne, 8);
+  const p = etat.paquet;
+  if (!dansAnnuaire.length && !resultats.length && !cherche) return enLigne ? null : <p className="px-1 text-[12px] text-zinc-500">Ailleurs sur l’appareil : personne ne ressemble à « {q.trim()} ».</p>;
+  return (
+    <div className="space-y-1.5 rounded-2xl bg-zinc-50 p-2.5 text-[13px] ring-1 ring-zinc-200">
+      <div className="px-1 font-semibold text-zinc-700">Ailleurs dans la base</div>
+      {dansAnnuaire.map((l) => (
+        <div key={`an${l[0]}`} data-resultat={l[0]} className="flex flex-col gap-2 rounded-xl bg-white px-3 py-2 ring-1 ring-zinc-100 sm:flex-row sm:items-center">
+          <span className="min-w-0 flex-1">
+            <strong className="text-[14px]">{l[1]}</strong>{" "}
+            <span className="text-zinc-500">
+              · {l[2] ?? "sans école"}
+              {l[8] && l[8] !== p.ecole.departementId ? ` (${nomDepartement(l[8])})` : ""}
+              {l[3] ? ` · ${l[3]}` : ""}
+            </span>
+          </span>
+          <ChoixRattachement ici={() => void rattacherAgent(setEtat, "", l[0], l).then(() => apres(l[1]))} aussi={() => void rattacherAgent(setEtat, "", l[0], l, true).then(() => apres(l[1]))} />
+        </div>
+      ))}
+      {resultats.map((r) => (
+        <div key={r.id} data-resultat={r.id} className="flex flex-col gap-2 rounded-xl bg-white px-3 py-2 ring-1 ring-zinc-100 sm:flex-row sm:items-center">
+          <span className="min-w-0 flex-1">
+            <strong className="text-[14px]">{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
+          </span>
+          <ChoixRattachement ici={() => void rattacherAgent(setEtat, "", r.id).then(() => apres(r.nomComplet))} aussi={() => void rattacherAgent(setEtat, "", r.id, undefined, true).then(() => apres(r.nomComplet))} />
+        </div>
+      ))}
+      {cherche && <p className="px-1 text-zinc-500">Recherche dans la base…</p>}
+      <p className="px-1 text-[12px] text-zinc-500">« Il travaille ici » le met dans la liste de {(p.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "cette école" : "cette structure"}.</p>
     </div>
   );
 }
@@ -4711,13 +4904,13 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
   // L'unité de chaque agent (un bureau de la DGRHAS…), montrée sous son nom
   const uniteDe = new Map(p.agents.map((a) => [a.id, a.unite]));
   const [filtre, setFiltre] = useState<"avoir" | "incomplets" | "tous">("tous");
-  const [q, setQ] = useState("");
   const [ouverte, setOuverte] = useState<string | null>(null);
   const [fait, setFait] = useState<string | null>(null);
   const nAvoir = lignes.filter((l) => !vu(l) && !l.nouveau).length;
   const nIncomplets = lignes.filter((l) => manquantes(p, l) > 0).length;
   const filtrees = filtre === "avoir" ? lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : filtre === "incomplets" ? lignes.filter((l) => l.brouillon || manquantes(p, l) > 0) : lignes;
-  const liste = q.trim().length >= 2 ? chercher(q, filtrees.map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 200).map((x) => x.item) : filtrees;
+  // (la recherche est au-dessus, dans l'écran de la structure : la liste arrive déjà triée par ressemblance)
+  const liste = filtrees;
   // Une ligne qu'on ajoute s'ouvre tout de suite en plein écran
   const brouillon = lignes.find((l) => l.brouillon)?.cle ?? null;
   const dernierBrouillon = useRef<string | null>(null);
@@ -4725,7 +4918,6 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
     if (brouillon && brouillon !== dernierBrouillon.current) {
       // Le nouvel agent n'est pas « à voir » : la liste repasse à « Tous » pour qu'on le retrouve en tête
       setFiltre("tous");
-      setQ("");
       setOuverte(brouillon);
     }
     dernierBrouillon.current = brouillon;
@@ -4777,19 +4969,13 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
           </button>
         ))}
       </div>
-      {lignes.length > 8 && (
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
-          <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un nom" className="h-12 w-full pl-10 text-[16px]" aria-label="Chercher un nom dans la liste" />
-        </div>
-      )}
       {fait && (
         <div role="status" className="flex items-center gap-2 rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800 ring-1 ring-marque-200">
           <CheckCircle2 className="size-4 shrink-0" /> {fait}
         </div>
       )}
       {!liste.length ? (
-        <Vide>{q.trim() ? "Aucun nom ne correspond." : filtre === "avoir" ? "Tout le monde a été vu." : "Toutes les fiches sont complètes."}</Vide>
+        <Vide>{filtre === "avoir" ? "Tout le monde a été vu." : "Toutes les fiches sont complètes."}</Vide>
       ) : (
         <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
           {liste.map((x) => {

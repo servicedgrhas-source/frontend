@@ -415,3 +415,34 @@ fieldset {
     font-size: 16pt;
   }
 }
+
+/* Organigramme du terrain (17/12/2026) : les unités d'un même rang côte à côte, reliées par des traits */
+.organigramme-rang {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+}
+.organigramme-rang > li {
+  position: relative;
+  padding: 1.25rem 0.5rem 0;
+}
+.organigramme-rang > li::before,
+.organigramme-rang > li::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 50%;
+  height: 1.25rem;
+  border-top: 1.5px solid #d4d4d8;
+}
+.organigramme-rang > li::before {
+  right: 50%;
+}
+.organigramme-rang > li::after {
+  left: 50%;
+  border-left: 1.5px solid #d4d4d8;
+}
+.organigramme-rang > li:first-child::before,
+.organigramme-rang > li:last-child::after {
+  border-top: 0;
+}
