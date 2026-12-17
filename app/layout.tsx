@@ -20,7 +20,7 @@ const poppins = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "DGRHAS – MEPPSA",
+  title: "SIGRHAS-MEPPSA",
   description:
     "Gestion des affectations et des mutations du personnel du MEPPSA (DGRHAS)",
   applicationName: "SIGRHAS-MEPPSA",

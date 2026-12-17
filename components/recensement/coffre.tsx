@@ -457,15 +457,28 @@ function ProposerEmpreinte({ fermer }: { fermer: () => void }) {
  */
 export function BoutonsAppareil() {
   const [ouvert, setOuvert] = useState(false);
+  // (le cadenas demande d'abord : un doigt qui glisse ne ferme pas le travail, 17/12/2026)
+  const [verrou, setVerrou] = useState(false);
   const icone = "flex size-10 cursor-pointer items-center justify-center rounded-full bg-white text-marque-700 ring-1 ring-zinc-200 hover:bg-marque-50 active:scale-95 [&>svg]:size-5";
   return (
     <>
       <button type="button" className={icone} onClick={() => setOuvert(true)} title="Empreinte et code" aria-label="Empreinte et code">
         <Fingerprint />
       </button>
-      <button type="button" className={icone} onClick={() => void coffre.verrouiller().then(() => window.location.reload())} title="Verrouiller maintenant" aria-label="Verrouiller maintenant">
+      <button type="button" className={icone} onClick={() => setVerrou(true)} title="Verrouiller l’appareil" aria-label="Verrouiller l’appareil">
         <Lock />
       </button>
+      <Modale titre="Verrouiller l’appareil ?" ouverte={verrou} fermer={() => setVerrou(false)}>
+        <div className="space-y-4 text-[14px]">
+          <p className="text-zinc-600">Votre travail reste gardé sur l’appareil. Pour rouvrir, il faudra votre code ou votre empreinte.</p>
+          <div className="grid grid-cols-2 gap-2">
+            <Bouton onClick={() => setVerrou(false)}>Annuler</Bouton>
+            <Bouton variante="principal" onClick={() => void coffre.verrouiller().then(() => window.location.reload())}>
+              <Lock /> Verrouiller
+            </Bouton>
+          </div>
+        </div>
+      </Modale>
       <Modale titre="Empreinte et code" ouverte={ouvert} fermer={() => setOuvert(false)}>
         <ReglagesAppareil dansFenetre />
       </Modale>
