@@ -26,7 +26,7 @@ interface EcoleVue {
   responsable: string | null;
   telephone: string | null;
   observation: string | null;
-  proposition: { nom?: string; cycle?: string | null; localite?: string | null; agentsSurPlace?: number | null; latitude?: number | null; longitude?: number | null } | null;
+  proposition: { nom?: string; cycle?: string | null; localite?: string | null; agentsSurPlace?: number | null; latitude?: number | null; longitude?: number | null; unite?: { niveau?: string; parentNom?: string } | null } | null;
   corrections: { code: string; libelle: string; avant: string; apres: string }[];
   distanceKm: number | null;
   positionEquipe: { latitude: number; longitude: number } | null;
@@ -35,6 +35,7 @@ interface EcoleVue {
   campagne: string | null;
 }
 
+const NIVEAUX_UNITE: Record<string, string> = { DIRECTION: "Direction", SERVICE: "Service", BUREAU: "Bureau", SECRETARIAT: "Secrétariat" };
 const quand = (d: string) => new Date(d).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(" ", " à ");
 const meme = (a?: string | null, b?: string | null) => (a ?? "").trim().toUpperCase() === (b ?? "").trim().toUpperCase();
 
@@ -66,7 +67,11 @@ export function EcolesAuControle() {
     try {
       const r = await api.post<{ ok: boolean; fiches: number }>(`/recensement/terrain/constats-ecoles/${g.id}/decision`, { decision, motif: m });
       setMessage(
-        decision === "APPLIQUER"
+        decision === "APPLIQUER" && g.proposition?.unite
+          ? `« ${g.proposition.nom} » créée dans l’organigramme, sous ${g.proposition.unite.parentNom ?? "sa structure"}.`
+          : decision === "APPLIQUER" && g.etat === "NEXISTE_PAS"
+            ? `« ${g.ecole} » retirée de l’organigramme (rien n’est effacé).`
+            : decision === "APPLIQUER"
           ? `« ${g.ecole} » corrigée dans l’organigramme${r.fiches ? ` ; ${r.fiches} fiche(s) de ses agents ont suivi` : ""}.`
           : decision === "REFUSER"
             ? `Refusé : rien n’a changé pour « ${g.ecole ?? g.proposition?.nom} ». L’équipe lira le motif.`
@@ -83,9 +88,9 @@ export function EcolesAuControle() {
   };
 
   return (
-    <Carte titre={`Écoles vues par les équipes : contrôle (${liste.length})`}>
+    <Carte titre={`Écoles et structures vues par les équipes : contrôle (${liste.length})`}>
       <p className="mb-3 text-[13px] text-zinc-500">
-        Ce que les équipes ont vu sur place et qui diffère de la base. <strong>Appliquer</strong> corrige l’école dans l’organigramme, et les fiches de ses agents suivent. <strong>Refuser</strong> ne change rien.
+        Ce que les équipes ont vu sur place et qui diffère de la base. <strong>Appliquer</strong> corrige l’organigramme (l’école, une unité qui manque ou qui n’existe pas), et les fiches des agents suivent. <strong>Refuser</strong> ne change rien.
       </p>
       {erreur && <Alerte>{erreur}</Alerte>}
       {message && <Alerte ton="vert">{message}</Alerte>}
@@ -93,7 +98,9 @@ export function EcolesAuControle() {
       <ul className="divide-y divide-zinc-100">
         {liste.map((g) => {
           const nomChange = !!g.structureId && !!g.nomSurPlace && !meme(g.nomSurPlace, g.ecole);
-          const aAppliquer = !!g.structureId && (g.corrections.length > 0 || nomChange);
+          const uniteProposee = !g.structureId && !!g.proposition?.unite;
+          const uniteAbsente = !!g.structureId && g.etat === "NEXISTE_PAS" && !g.corrections.length && !nomChange;
+          const aAppliquer = (!!g.structureId && (g.corrections.length > 0 || nomChange)) || uniteProposee || uniteAbsente;
           return (
             <li key={g.id} className="flex flex-col gap-2 py-3 text-[13px] sm:flex-row sm:items-start">
               <School className="mt-0.5 hidden size-4 shrink-0 text-marque-600 sm:block" />
@@ -103,6 +110,10 @@ export function EcolesAuControle() {
                     <Link href={`/ecoles/${g.structureId}`} target="_blank" className="font-medium text-marque-700 hover:underline">
                       {g.ecole}
                     </Link>
+                  ) : uniteProposee ? (
+                    <span className="font-medium">
+                      Unité qui manque : {g.proposition?.nom} ({NIVEAUX_UNITE[g.proposition?.unite?.niveau ?? ""] ?? "unité"}), sous {g.proposition?.unite?.parentNom ?? "?"}
+                    </span>
                   ) : (
                     <span className="font-medium">
                       Absente de la liste : {g.proposition?.nom}
@@ -168,8 +179,8 @@ export function EcolesAuControle() {
                 <div className="flex shrink-0 flex-wrap gap-2">
                   {aAppliquer ? (
                     <>
-                      <Bouton variante="principal" chargement={encours === g.id} onClick={() => void decider(g, "APPLIQUER")}>
-                        <Check /> Appliquer
+                      <Bouton variante="principal" chargement={encours === g.id} onClick={() => void decider(g, "APPLIQUER")} title={uniteProposee ? "Créer l’unité dans l’organigramme" : uniteAbsente ? "Retirer l’unité de l’organigramme (seulement si personne n’y est rattaché)" : undefined}>
+                        <Check /> {uniteProposee ? "Créer l’unité" : uniteAbsente ? "Retirer l’unité" : "Appliquer"}
                       </Bouton>
                       <Bouton disabled={encours === g.id} onClick={() => (setRefus(g), setMotif(""))}>
                         <X /> Refuser
@@ -209,6 +220,7 @@ const LIBELLES_PRESENCE: Record<string, string> = {
   DECEDE: "Décédé",
   DOUBLON: "En double",
   AUSSI_ICI: "Travaille aussi ici",
+  A_VERIFIER: "Unité à vérifier",
 };
 
 /** Les agents que les équipes signalent (absent, parti, inconnu ici, décédé) : à vérifier, puis « traité ». */
@@ -239,7 +251,7 @@ export function AgentsSignales() {
             <Link href={`/personnel/agents/${g.agentId}`} target="_blank" className="font-medium text-marque-700 hover:underline">
               {g.nomComplet}
             </Link>
-            <Badge ton={g.etat === "ABSENT" ? "jaune" : "rouge"}>{LIBELLES_PRESENCE[g.etat] ?? g.etat}</Badge>
+            <Badge ton={g.etat === "ABSENT" || g.etat === "A_VERIFIER" ? "jaune" : "rouge"}>{LIBELLES_PRESENCE[g.etat] ?? g.etat}</Badge>
             <span className="min-w-0 flex-1 text-zinc-500">
               {g.ecole} · {g.par ?? ""}, le {quand(g.le)}
               {g.observation ? ` · « ${g.observation} »` : ""}

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BellRing, Building2, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BellRing, Building2, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
 import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -70,6 +70,8 @@ interface Paquet {
   /** Les salles de l'école, et les classes ouvertes cette année. */
   listeSalles?: SalleT[];
   listeClasses?: ClasseT[];
+  /** L'organigramme sous une structure administrative (directions, services, bureaux), à confirmer sur place. */
+  unites?: UniteT[];
   /** L'emploi du temps à remplir sur place (une école seulement) : horaires et plages déjà notées. */
   edt?: EdtPaquet | null;
   /** Ce que proposent les formulaires de l'école (niveaux par cycle, types, états, année). */
@@ -82,6 +84,25 @@ interface Paquet {
   /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
   agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[] }[];
 }
+/** Une unité de l'organigramme sous la structure, et ce que les équipes en ont dit (existe, n'existe pas). */
+interface UniteT {
+  id: number;
+  parentId: number;
+  niveau: number;
+  type: string;
+  nom: string;
+  sigle: string | null;
+  agents: number;
+  etat: string | null;
+}
+/** Une unité qui manque dans l'organigramme, notée sur place ; sous « id:12 » (de la base) ou « cle:u… » (ajoutée ici). */
+interface NouvelleUnite {
+  cle: string;
+  nom: string;
+  niveau: string;
+  parent: string;
+  erreur?: string;
+}
 interface SalleT {
   id: number;
   nom: string;
@@ -93,6 +114,8 @@ interface SalleT {
 interface ClasseT {
   id: number;
   niveau: string;
+  /** Classe multigrade : les autres niveaux réunis avec le premier (CE1 + CE2). */
+  autresNiveaux?: string[];
   nom: string;
   salleId: number | null;
   effectif: number | null;
@@ -118,6 +141,7 @@ interface NouvelleSalle {
 interface NouvelleClasse {
   cle: string;
   niveau: string;
+  autresNiveaux?: string[];
   nom: string;
   salle: string;
   effectif: string;
@@ -225,6 +249,12 @@ interface Ligne {
   brouillon?: boolean;
   /** Retiré avec « Retirer des agents » : caché de la liste, part à l'envoi (ne travaille plus ici, inconnu ici). */
   retire?: boolean;
+  /** Son unité n'est pas sûre : signalée au contrôle avec l'observation (protocole du 17/12/2026). */
+  aVerifier?: boolean;
+  /** Ce qui n'est pas sûr (ex. « dit être au service de la solde, à confirmer »). */
+  noteVerifier?: string;
+  /** Le signalement « à vérifier » est déjà parti. */
+  aVerifierEnvoye?: boolean;
 }
 interface Etat {
   paquet: Paquet;
@@ -239,6 +269,10 @@ interface Etat {
   nouveauxBatiments?: { cle: string; nom: string; type?: string; etat?: string; position?: Position; erreur?: string }[];
   nouvellesSalles?: NouvelleSalle[];
   nouvellesClasses?: NouvelleClasse[];
+  /** Les unités de l'organigramme confirmées (FONCTIONNE) ou introuvables (NEXISTE_PAS) sur place, à envoyer. */
+  unitesVues?: Record<string, "FONCTIONNE" | "NEXISTE_PAS">;
+  /** Les unités qui manquent dans l'organigramme, à envoyer (la DGRHAS les crée). */
+  nouvellesUnites?: NouvelleUnite[];
   /** Ce que l'équipe note sur l'école (état, nom sur place, responsable, « terminée »), à envoyer. */
   constatEcole?: ConstatEcoleSaisi;
   /**
@@ -481,10 +515,11 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: { valeurs: Record<string, s
     erreur: undefined,
     semblables: undefined,
     forcer: false,
+    aVerifierEnvoye: l.aVerifierEnvoye || (!!l.aVerifier && !!(r.id ?? l.agentId)),
   };
 }
 const changees = (l: Ligne) => Object.keys(l.valeurs).filter((k) => (l.valeurs[k] ?? "") !== (l.origine[k] ?? ""));
-const aEnvoyer = (e: Etat) => e.lignes.filter((l) => !l.brouillon && (l.nouveau || l.rattacher || !!l.presence || l.statut !== l.statutOrigine || changees(l).length));
+const aEnvoyer = (e: Etat) => e.lignes.filter((l) => !l.brouillon && (l.nouveau || l.rattacher || !!l.presence || (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || l.statut !== l.statutOrigine || changees(l).length));
 /** Ce que le serveur reçoit pour les lignes d'une école (« Envoyer », et l'envoi avant effacement). */
 const modificationsDe = (e: Etat) =>
   aEnvoyer(e).map((l) => {
@@ -501,6 +536,9 @@ const modificationsDe = (e: Etat) =>
       constateLe: l.presence ? l.presenceLe : undefined,
       dureeSecondes: (l.presence || l.nouveau) && l.duree ? l.duree : undefined,
       forcer: l.forcer || undefined,
+      // Son unité n'est pas sûre : un signalement à vérifier (protocole du 17/12/2026)
+      aVerifier: (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || undefined,
+      noteAVerifier: l.aVerifier && !l.aVerifierEnvoye ? l.noteVerifier?.trim() || undefined : undefined,
       ecoleId: e.paquet.ecole.id,
       donnees,
     };
@@ -672,7 +710,7 @@ async function envoyerBatiments(e: Etat): Promise<Etat> {
     else coupure ??= y.erreur;
   });
   const classes = (etat.nouvellesClasses ?? []).filter((c) => !c.salle.startsWith("cle:"));
-  const rc = await parSix(classes, (c) => api.post<{ id: number }>(`/recensement/terrain/ecole/${ecole}/classes`, { cle: c.cle, niveau: c.niveau, nom: c.nom, salleId: c.salle ? Number(c.salle.slice(3)) : null, effectif: nombreOuNull(c.effectif), effectifFilles: nombreOuNull(c.effectifFilles) }));
+  const rc = await parSix(classes, (c) => api.post<{ id: number }>(`/recensement/terrain/ecole/${ecole}/classes`, { cle: c.cle, niveau: c.niveau, autresNiveaux: c.autresNiveaux ?? [], nom: c.nom, salleId: c.salle ? Number(c.salle.slice(3)) : null, effectif: nombreOuNull(c.effectif), effectifFilles: nombreOuNull(c.effectifFilles) }));
   classes.forEach((c, k) => {
     const y = rc[k];
     if (y.ok) {
@@ -680,7 +718,7 @@ async function envoyerBatiments(e: Etat): Promise<Etat> {
       etat = {
         ...etat,
         nouvellesClasses: (etat.nouvellesClasses ?? []).filter((z) => z.cle !== c.cle),
-        paquet: { ...etat.paquet, listeClasses: [...(etat.paquet.listeClasses ?? []), { id: r.id, niveau: c.niveau, nom: c.nom, salleId: c.salle ? Number(c.salle.slice(3)) : null, effectif: nombreOuNull(c.effectif), effectifFilles: nombreOuNull(c.effectifFilles) }] },
+        paquet: { ...etat.paquet, listeClasses: [...(etat.paquet.listeClasses ?? []), { id: r.id, niveau: c.niveau, autresNiveaux: c.autresNiveaux ?? [], nom: c.nom, salleId: c.salle ? Number(c.salle.slice(3)) : null, effectif: nombreOuNull(c.effectif), effectifFilles: nombreOuNull(c.effectifFilles) }] },
       };
     } else if (refusParServeur(y.erreur)) etat = { ...etat, nouvellesClasses: (etat.nouvellesClasses ?? []).map((z) => (z.cle === c.cle ? { ...z, erreur: (y.erreur as Error).message } : z)) };
     else coupure ??= y.erreur;
@@ -752,7 +790,36 @@ const apresPhotos = (e: Etat, r: { faites: Set<string>; refus: Map<string, strin
 });
 
 /** Ajouts sur l'école (bâtiments, salles, classes) en attente d'envoi. */
-const infraEnAttente = (e: Etat) => (e.nouveauxBatiments?.length ?? 0) + (e.nouvellesSalles?.length ?? 0) + (e.nouvellesClasses?.length ?? 0);
+const infraEnAttente = (e: Etat) => (e.nouveauxBatiments?.length ?? 0) + (e.nouvellesSalles?.length ?? 0) + (e.nouvellesClasses?.length ?? 0) + Object.keys(e.unitesVues ?? {}).length + (e.nouvellesUnites?.filter((u) => !u.erreur).length ?? 0);
+
+/**
+ * L'organigramme vu sur place : les unités confirmées ou introuvables (constat sur chacune), puis
+ * les unités qui manquent (propositions que la DGRHAS crée), dans l'ordre (le haut d'abord).
+ */
+async function envoyerOrganigramme(e: Etat): Promise<Etat> {
+  let etat = e;
+  for (const [id, x] of Object.entries(e.unitesVues ?? {})) {
+    await api.post(`/recensement/terrain/ecole/${id}/constat`, { etat: x });
+    const { [id]: _parti, ...reste } = etat.unitesVues ?? {};
+    void _parti;
+    etat = { ...etat, unitesVues: Object.keys(reste).length ? reste : undefined, paquet: { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, etat: x } : u)) } };
+  }
+  for (const u of e.nouvellesUnites ?? []) {
+    try {
+      await api.post("/recensement/terrain/ecoles-signalees", {
+        cle: u.cle,
+        nom: u.nom,
+        departementId: e.paquet.ecole.departementId,
+        unite: { niveau: u.niveau, parentId: u.parent.startsWith("id:") ? Number(u.parent.slice(3)) : null, parentCle: u.parent.startsWith("cle:") ? u.parent.slice(4) : null },
+      });
+      etat = { ...etat, nouvellesUnites: (etat.nouvellesUnites ?? []).filter((x) => x.cle !== u.cle) };
+    } catch (err) {
+      if (!refusParServeur(err)) throw err;
+      etat = { ...etat, nouvellesUnites: (etat.nouvellesUnites ?? []).map((x) => (x.cle === u.cle ? { ...x, erreur: (err as Error).message } : x)) };
+    }
+  }
+  return etat;
+}
 /** Une école trouvée sur place mais absente de la liste : gardée sur l'appareil jusqu'à l'envoi. */
 interface PropositionEcole {
   cle: string;
@@ -950,6 +1017,7 @@ async function envoyerEtat(e: Etat): Promise<{ etat: Etat; faites: number; refus
   }
   if (e.edt) etat = { ...etat, edt: (await envoyerEdt(id, e.edt)).reste };
   etat = await envoyerBatiments(etat);
+  etat = await envoyerOrganigramme(etat);
   if (photosEnAttente(etat)) {
     const r = await envoyerPhotos(etat);
     etat = apresPhotos(etat, r);
@@ -2012,6 +2080,9 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
   };
   // Une classe
   const [classe, setClasse] = useState<Omit<NouvelleClasse, "cle">>({ niveau: "", nom: "", salle: "", effectif: "", effectifFilles: "" });
+  // Classe multigrade (17/12/2026) : plusieurs niveaux dans la même classe
+  const [multigrade, setMultigrade] = useState(false);
+  const niveauxDe = (c: { niveau: string; autresNiveaux?: string[] }) => [c.niveau, ...(c.autresNiveaux ?? [])].map(libelleNiveau).join(" + ");
   const nomPropose = (niveau: string) => {
     if (!niveau) return "";
     const deja = classes.filter((c) => c.niveau === niveau).length + nc.filter((c) => c.niveau === niveau).length;
@@ -2020,12 +2091,14 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
   const [erreurClasse, setErreurClasse] = useState<string | null>(null);
   const ajouterClasse = () => {
     if (!classe.niveau) return setErreurClasse("Choisissez le niveau de la classe.");
+    if (multigrade && !classe.autresNiveaux?.length) return setErreurClasse("Classe multigrade : touchez les autres niveaux de la classe.");
     const nom = classe.nom.trim() || nomPropose(classe.niveau);
     if ([...classes.map((c) => c.nom), ...nc.map((c) => c.nom)].some((x) => x.toUpperCase() === nom.toUpperCase())) return setErreurClasse(`La classe « ${nom} » existe déjà : donnez-lui un autre nom (ex. ${nom} B).`);
     if (classe.effectif && classe.effectifFilles && Number(classe.effectifFilles) > Number(classe.effectif)) return setErreurClasse("Plus de filles que d’élèves : vérifiez les effectifs.");
     setErreurClasse(null);
     setEtat((e) => ({ ...e, nouvellesClasses: [...(e.nouvellesClasses ?? []), { ...classe, nom, cle: `c${Date.now()}` }] }));
-    setClasse((x) => ({ ...x, nom: "", effectif: "", effectifFilles: "" }));
+    setClasse((x) => ({ ...x, nom: "", effectif: "", effectifFilles: "", autresNiveaux: [] }));
+    setMultigrade(false);
   };
   const retirer = (cle: string) => setEtat((e) => ({ ...e, nouveauxBatiments: (e.nouveauxBatiments ?? []).filter((x) => x.cle !== cle), nouvellesSalles: (e.nouvellesSalles ?? []).filter((x) => x.cle !== cle), nouvellesClasses: (e.nouvellesClasses ?? []).filter((x) => x.cle !== cle) }));
   const Retirer = ({ cle }: { cle: string }) => (
@@ -2071,7 +2144,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
       </Carte>
       )}
       {(!partie || partie === "salles") && (
-      <Carte titre={`${estEcole ? "Salles" : "Bureaux et salles"} (${salles.length + ns.length})`}>
+      <Carte titre={`Salles (${salles.length + ns.length})`}>
         <div className="space-y-2">
           <div className="grid gap-2 sm:grid-cols-2">
             <label className="block text-[12px] font-medium text-zinc-600">
@@ -2136,10 +2209,30 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
           <div className="space-y-2">
             {erreurClasse && <Alerte>{erreurClasse}</Alerte>}
             <div className="grid gap-2 sm:grid-cols-2">
-              <label className="block text-[12px] font-medium text-zinc-600">
+              <div>
+                <label className="block text-[12px] font-medium text-zinc-600">
                 Niveau
-                <Liste className={champ} value={classe.niveau} onChange={(e) => setClasse((x) => ({ ...x, niveau: e.target.value, nom: "" }))} options={[{ valeur: "", libelle: "— Choisir —" }, ...niveaux.map((n) => ({ valeur: n.code, libelle: n.libelle }))]} />
-              </label>
+                <Liste className={champ} value={classe.niveau} onChange={(e) => setClasse((x) => ({ ...x, niveau: e.target.value, nom: "", autresNiveaux: (x.autresNiveaux ?? []).filter((n) => n !== e.target.value) }))} options={[{ valeur: "", libelle: "— Choisir —" }, ...niveaux.map((n) => ({ valeur: n.code, libelle: n.libelle }))]} />
+                </label>
+                <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-[13px] font-normal text-zinc-700">
+                  <input type="checkbox" className="size-4" checked={multigrade} onChange={(e) => (setMultigrade(e.target.checked), !e.target.checked && setClasse((x) => ({ ...x, autresNiveaux: [] })))} />
+                  Classe multigrade (plusieurs niveaux ensemble)
+                </label>
+                {multigrade && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {niveaux
+                      .filter((n) => n.code !== classe.niveau)
+                      .map((n) => {
+                        const pris = classe.autresNiveaux?.includes(n.code);
+                        return (
+                          <button key={n.code} type="button" className={cx("cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] ring-1", pris ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200")} onClick={() => setClasse((x) => ({ ...x, autresNiveaux: pris ? (x.autresNiveaux ?? []).filter((y) => y !== n.code) : [...(x.autresNiveaux ?? []), n.code] }))}>
+                            {n.libelle}
+                          </button>
+                        );
+                      })}
+                  </div>
+                )}
+              </div>
               <label className="block text-[12px] font-medium text-zinc-600">
                 Nom de la classe
                 <Saisie className={champ} value={classe.nom} onChange={(e) => setClasse((x) => ({ ...x, nom: e.target.value }))} placeholder={nomPropose(classe.niveau) || "ex. CM1 A"} />
@@ -2170,7 +2263,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
               <li key={c.cle} className="flex flex-wrap items-center gap-2 py-2">
                 <span className="font-medium">{c.nom}</span>
                 <Badge ton="jaune">à envoyer</Badge>
-                <span className="text-zinc-500">{[libelleNiveau(c.niveau), c.effectif ? `${c.effectif} élèves${c.effectifFilles ? ` dont ${c.effectifFilles} filles` : ""}` : null, choixSalles.find((x) => x.valeur === c.salle)?.libelle].filter(Boolean).join(" · ")}</span>
+                <span className="text-zinc-500">{[niveauxDe(c), c.effectif ? `${c.effectif} élèves${c.effectifFilles ? ` dont ${c.effectifFilles} filles` : ""}` : null, choixSalles.find((x) => x.valeur === c.salle)?.libelle].filter(Boolean).join(" · ")}</span>
                 {c.erreur && <span className="w-full text-[12px] text-rouge-700">{c.erreur}</span>}
                 <Retirer cle={c.cle} />
               </li>
@@ -2178,7 +2271,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
             {classes.map((c) => (
               <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
                 <span className="font-medium">{c.nom}</span>
-                <span className="text-zinc-500">{[libelleNiveau(c.niveau), c.effectif !== null ? `${c.effectif} élèves${c.effectifFilles !== null ? ` dont ${c.effectifFilles} filles` : ""}` : null, nomSalle(c.salleId)].filter(Boolean).join(" · ")}</span>
+                <span className="text-zinc-500">{[niveauxDe(c), c.effectif !== null ? `${c.effectif} élèves${c.effectifFilles !== null ? ` dont ${c.effectifFilles} filles` : ""}` : null, nomSalle(c.salleId)].filter(Boolean).join(" · ")}</span>
               </li>
             ))}
           </ul>
@@ -2201,12 +2294,155 @@ function EmploiDuTempsEcole({ etat, setEtat, edt, partie }: { etat: Etat; setEta
   );
 }
 
+
+const NIVEAUX_UNITE = [
+  { code: "DIRECTION", libelle: "Direction" },
+  { code: "SERVICE", libelle: "Service" },
+  { code: "BUREAU", libelle: "Bureau" },
+  { code: "SECRETARIAT", libelle: "Secrétariat" },
+];
+
+/**
+ * L'organigramme réel de la structure (protocole du 17/12/2026) : du sommet vers le bas, l'équipe
+ * confirme chaque unité qui existe vraiment, dit celles qu'on ne trouve pas, et note celles qui
+ * manquent. Rien n'est inventé : la DGRHAS vérifie, puis corrige l'organigramme.
+ */
+function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void }) {
+  const p = etat.paquet;
+  const unites = p.unites ?? [];
+  const nouvelles = etat.nouvellesUnites ?? [];
+  const vues = etat.unitesVues ?? {};
+  const [nom, setNom] = useState("");
+  const [niveau, setNiveau] = useState("SERVICE");
+  const [parent, setParent] = useState(`id:${p.ecole.id}`);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const nomDe = (u: { nom: string; sigle: string | null }) => (u.sigle ? `${u.sigle} — ${u.nom}` : u.nom);
+  const libelleNiveau = (c: string) => NIVEAUX_UNITE.find((x) => x.code === c)?.libelle ?? c;
+  // L'arbre : les enfants de chaque unité (de la base, puis ajoutées ici)
+  const enfants = (id: number | null, cle: string | null) => ({
+    base: id === null ? [] : unites.filter((u) => u.parentId === id),
+    ajoutees: nouvelles.filter((n) => n.parent === (cle ? `cle:${cle}` : `id:${id}`)),
+  });
+  const marquer = (id: number, x: "FONCTIONNE" | "NEXISTE_PAS") =>
+    setEtat((e) => {
+      const deja = (e.paquet.unites ?? []).find((u) => u.id === id)?.etat;
+      const { [String(id)]: _avant, ...reste } = e.unitesVues ?? {};
+      void _avant;
+      // (de nouveau ce qui est déjà envoyé : plus rien à envoyer)
+      const suite = deja === x ? reste : { ...reste, [String(id)]: x };
+      return { ...e, unitesVues: Object.keys(suite).length ? suite : undefined };
+    });
+  const ajouter = () => {
+    const n = nom.replace(/\s+/g, " ").trim();
+    if (n.length < 3) return setErreur("Écrivez le nom de l’unité tel qu’on le dit sur place.");
+    const memeNom = (x: string) => x.trim().toUpperCase() === n.toUpperCase();
+    if (unites.some((u) => memeNom(u.nom) || (u.sigle && memeNom(u.sigle))) || nouvelles.some((u) => memeNom(u.nom))) return setErreur(`« ${n} » est déjà dans la liste : confirmez-la au lieu de l’ajouter.`);
+    setErreur(null);
+    setEtat((e) => ({ ...e, nouvellesUnites: [...(e.nouvellesUnites ?? []), { cle: `u${Date.now()}`, nom: n, niveau, parent }] }));
+    setNom("");
+  };
+  const retirer = (cle: string) =>
+    setEtat((e) => {
+      // (une unité ajoutée ici part avec celles qu'on avait mises dessous)
+      const parties = new Set([cle]);
+      for (let k = 0; k < 5; k++) for (const u of e.nouvellesUnites ?? []) if (parties.has(u.parent.slice(4))) parties.add(u.cle);
+      const reste = (e.nouvellesUnites ?? []).filter((u) => !parties.has(u.cle));
+      return { ...e, nouvellesUnites: reste.length ? reste : undefined };
+    });
+  const choixParents = [
+    { valeur: `id:${p.ecole.id}`, libelle: `${p.ecole.sigle || p.ecole.nom} (la structure visitée)` },
+    ...unites.filter((u) => (vues[u.id] ?? u.etat) !== "NEXISTE_PAS").map((u) => ({ valeur: `id:${u.id}`, libelle: `${"· ".repeat(u.niveau)}${nomDe(u)}` })),
+    ...nouvelles.map((u) => ({ valeur: `cle:${u.cle}`, libelle: `${u.nom} (ajoutée ici)` })),
+  ];
+  const branche = (id: number | null, cle: string | null, profondeur: number): React.ReactNode => {
+    const { base, ajoutees } = enfants(id, cle);
+    if (!base.length && !ajoutees.length) return null;
+    return (
+      <ul className={cx("divide-y divide-zinc-100", profondeur > 0 && "border-l border-zinc-200")} style={{ marginLeft: profondeur ? 12 : 0 }}>
+        {base.map((u) => {
+          const x = vues[u.id] ?? u.etat;
+          const aEnvoyer = !!vues[u.id];
+          return (
+            <li key={u.id} className="py-2 pl-2">
+              <div className="flex flex-wrap items-center gap-2 text-[14px]">
+                <span className={cx("min-w-0 flex-1 font-medium", x === "NEXISTE_PAS" && "text-zinc-400 line-through")}>{nomDe(u)}</span>
+                <span className="text-[12px] text-zinc-500">{u.agents} agent{u.agents > 1 ? "s" : ""}</span>
+                {aEnvoyer && <Badge ton="jaune">à envoyer</Badge>}
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-2">
+                <button type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", x === "FONCTIONNE" ? "bg-emerald-600 text-white ring-emerald-600" : "bg-white ring-zinc-200")} onClick={() => marquer(u.id, "FONCTIONNE")}>
+                  Existe
+                </button>
+                <button type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", x === "NEXISTE_PAS" ? "bg-rouge-600 text-white ring-rouge-600" : "bg-white ring-zinc-200")} onClick={() => marquer(u.id, "NEXISTE_PAS")}>
+                  N’existe pas ici
+                </button>
+              </div>
+              {branche(u.id, null, profondeur + 1)}
+            </li>
+          );
+        })}
+        {ajoutees.map((u) => (
+          <li key={u.cle} className="py-2 pl-2">
+            <div className="flex flex-wrap items-center gap-2 text-[14px]">
+              <span className="min-w-0 flex-1 font-medium">{u.nom}</span>
+              <span className="text-[12px] text-zinc-500">{libelleNiveau(u.niveau)}</span>
+              <Badge ton="jaune">nouvelle, à envoyer</Badge>
+              <button type="button" title="Retirer (pas encore envoyée)" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" onClick={() => retirer(u.cle)}>
+                <X className="size-4" />
+              </button>
+            </div>
+            {u.erreur && <p className="text-[12px] text-rouge-700">{u.erreur}</p>}
+            {branche(null, u.cle, profondeur + 1)}
+          </li>
+        ))}
+      </ul>
+    );
+  };
+  return (
+    <Carte titre={`Organigramme (${unites.length + nouvelles.length} unité${unites.length + nouvelles.length > 1 ? "s" : ""})`}>
+      <p className="mb-2 text-[13px] text-zinc-600">Avec le responsable, du haut vers le bas : touchez « Existe » pour chaque unité qui existe vraiment ici. N’inventez pas de niveau : une direction peut n’avoir aucun service.</p>
+      {!unites.length && !nouvelles.length ? <p className="text-[13px] text-zinc-500">Aucune unité sous cette structure dans la base.</p> : branche(p.ecole.id, null, 0)}
+      <div className="mt-3 space-y-2 rounded-xl bg-zinc-50 p-3">
+        <div className="text-[13px] font-medium">Une unité manque ?</div>
+        {erreur && <Alerte>{erreur}</Alerte>}
+        <Saisie className="h-11 w-full text-[15px]" value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Son nom, ex. : Service de la solde" />
+        <div className="flex flex-wrap gap-2">
+          {NIVEAUX_UNITE.map((n) => (
+            <button key={n.code} type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", niveau === n.code ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200")} onClick={() => setNiveau(n.code)}>
+              {n.libelle}
+            </button>
+          ))}
+        </div>
+        <label className="block text-[12px] font-medium text-zinc-600">
+          Elle dépend de
+          <Liste className="mt-1 h-11 w-full text-[15px]" value={parent} onChange={(e) => setParent(e.target.value)} options={choixParents} />
+        </label>
+        <Bouton onClick={ajouter}>
+          <Plus /> Ajouter l’unité
+        </Bouton>
+        <p className="text-[12px] text-zinc-500">Elle part au contrôle : la DGRHAS la crée. En attendant, recensez ses agents dans l’unité au-dessus et marquez-les « Unité à vérifier ».</p>
+      </div>
+    </Carte>
+  );
+}
+
 /** Le quartier et l'adresse de la structure (DG, 14/12/2026) : notés sur place, envoyés avec le reste. */
 function AdresseStructure({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void }) {
   const e = etat.paquet.ecole;
   const [quartier, setQuartier] = useState(etat.adresse?.quartier ?? e.quartier ?? "");
   const [adresse, setAdresse] = useState(etat.adresse?.adresse ?? e.adresse ?? "");
   const change = quartier.trim() !== (e.quartier ?? "") || adresse.trim() !== (e.adresse ?? "");
+  // Gardés sur l'appareil à chaque frappe (17/12/2026) : sur téléphone, « Enregistrer » en bas de
+  // l'écran fermait sans les garder, et la saisie était perdue
+  useEffect(() => {
+    if (!change) return;
+    setEtat((x) => ({
+      ...x,
+      adresse: { quartier: quartier.trim(), adresse: adresse.trim() },
+      paquet: { ...x.paquet, ecole: { ...x.paquet.ecole, quartier: quartier.trim() || null, adresse: adresse.trim() || null } },
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quartier, adresse]);
   return (
     <Carte titre="Quartier et adresse">
       <div className="grid gap-2 sm:grid-cols-[1fr_2fr]">
@@ -2219,21 +2455,7 @@ function AdresseStructure({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat
           <Saisie className="mt-1 h-11 w-full text-[15px]" value={adresse} onChange={(x) => setAdresse(x.target.value)} placeholder="ex. 12 rue Mbochi, face au marché" />
         </label>
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Bouton
-          disabled={!change}
-          onClick={() =>
-            setEtat((x) => ({
-              ...x,
-              adresse: { quartier: quartier.trim(), adresse: adresse.trim() },
-              paquet: { ...x.paquet, ecole: { ...x.paquet.ecole, quartier: quartier.trim() || null, adresse: adresse.trim() || null } },
-            }))
-          }
-        >
-          <CheckCircle2 /> Garder
-        </Bouton>
-        {etat.adresse && <span className="text-[12px] text-or-700">Gardée sur l’appareil : elle partira avec « Envoyer ».</span>}
-      </div>
+      {etat.adresse && <p className="mt-2 text-[12px] text-or-700">Gardée sur l’appareil : elle partira avec « Envoyer ».</p>}
     </Carte>
   );
 }
@@ -2266,7 +2488,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const [onglet, setOnglet] = useState<"ecole" | "personnel" | "edt">(() => (telephone || lire<Etat>(`ecole:${id}`)?.lignes.some(vu) ? "personnel" : "ecole"));
   const [actions, setActions] = useState(false);
   // Téléphone : la partie de la structure ouverte en plein écran (null : le menu)
-  const [section, setSection] = useState<"etat" | "batiments" | "salles" | "classes" | "horaires" | "adresse" | "position" | null>(null);
+  const [section, setSection] = useState<"etat" | "organigramme" | "batiments" | "salles" | "classes" | "horaires" | "adresse" | "position" | null>(null);
   const [vue, setVue] = useState<"grille" | "fiche">(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "fiche" : "grille"));
   const [manques, setManques] = useState(true);
   const [nonVusSeulement, setNonVusSeulement] = useState(false);
@@ -2405,6 +2627,12 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           paquet: { ...e.paquet, batiments: apres.paquet.batiments, listeSalles: apres.paquet.listeSalles, listeClasses: apres.paquet.listeClasses },
         }));
         const refus = [...(apres.nouveauxBatiments ?? []), ...(apres.nouvellesSalles ?? []), ...(apres.nouvellesClasses ?? [])].filter((x) => x.erreur);
+        if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
+      }
+      if (etat.unitesVues || etat.nouvellesUnites?.length) {
+        const apres = await envoyerOrganigramme(etat);
+        setEtat((e) => ({ ...e, unitesVues: apres.unitesVues, nouvellesUnites: apres.nouvellesUnites, paquet: { ...e.paquet, unites: apres.paquet.unites } }));
+        const refus = (apres.nouvellesUnites ?? []).filter((x) => x.erreur);
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
       }
       // Les photos des pièces, dans la fiche de chaque agent
@@ -2641,10 +2869,15 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
             {[
               { code: "etat" as const, icone: <ClipboardCheck />, libelle: estEcole ? "État de l’école" : "État de la structure", detail: "fonctionne, fermée, a déménagé…" },
-              { code: "batiments" as const, icone: <Building2 />, libelle: "Bâtiments", detail: `${p.batiments.length + (etat.nouveauxBatiments?.length ?? 0)} bâtiment(s)` },
-              { code: "salles" as const, icone: <DoorOpen />, libelle: estEcole ? "Salles" : "Bureaux et salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
-              ...(estEcole ? [{ code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` }] : []),
-              ...(estEcole && p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: "Horaires de l’école", detail: "heures de début et de fin" }] : []),
+              // Une structure administrative : son organigramme, pas ses locaux (protocole du 17/12/2026)
+              ...(estEcole
+                ? [
+                    { code: "batiments" as const, icone: <Building2 />, libelle: "Bâtiments", detail: `${p.batiments.length + (etat.nouveauxBatiments?.length ?? 0)} bâtiment(s)` },
+                    { code: "salles" as const, icone: <DoorOpen />, libelle: "Salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
+                    { code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` },
+                  ]
+                : [{ code: "organigramme" as const, icone: <Network />, libelle: "Organigramme", detail: `${(p.unites?.length ?? 0) + (etat.nouvellesUnites?.length ?? 0)} unité(s) à confirmer` }]),
+              ...(p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: estEcole ? "Horaires de l’école" : "Jours et horaires de travail", detail: estEcole ? "heures de début et de fin" : "arrivée, départ, pause" }] : []),
               { code: "adresse" as const, icone: <MapPin />, libelle: "Quartier et adresse", detail: "pour la retrouver" },
               { code: "position" as const, icone: <MapPinned />, libelle: "Position sur la carte", detail: p.ecole.latitude !== null && p.ecole.latitude !== undefined ? "déjà prise" : etat.positions.ecole ? "prise, à envoyer" : "pas encore prise" },
             ].map((x) => (
@@ -2671,7 +2904,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           {section && (
             <EcranFiche
               titre={
-                { etat: estEcole ? "État de l’école" : "État de la structure", batiments: "Bâtiments", salles: estEcole ? "Salles" : "Bureaux et salles", classes: "Classes et élèves", horaires: "Horaires de l’école", adresse: "Quartier et adresse", position: "Position sur la carte" }[section]
+                { etat: estEcole ? "État de l’école" : "État de la structure", organigramme: "Organigramme", batiments: "Bâtiments", salles: "Salles", classes: "Classes et élèves", horaires: estEcole ? "Horaires de l’école" : "Jours et horaires de travail", adresse: "Quartier et adresse", position: "Position sur la carte" }[section]
               }
               position={laStructure}
               retour="Retour"
@@ -2689,6 +2922,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                   </>
                 )}
                 {(section === "batiments" || section === "salles" || section === "classes") && <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} partie={section} />}
+                {section === "organigramme" && <Organigramme etat={etat} setEtat={setEtat} />}
                 {section === "horaires" && p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
                 {section === "adresse" && <AdresseStructure etat={etat} setEtat={setEtat} />}
                 {section === "position" && (
@@ -2706,8 +2940,8 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           <BienNotee etat={etat} setEtat={setEtat} />
           <ConstatSurEcole etat={etat} setEtat={setEtat} />
           {/* Dans l'ordre du recensement : bâtiments, salles, classes, horaires, puis où la trouver */}
-          <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} />
-          {estEcole && p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
+          {estEcole ? <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} /> : <Organigramme etat={etat} setEtat={setEtat} />}
+          {p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
           <AdresseStructure etat={etat} setEtat={setEtat} />
           <Carte titre={estEcole ? "Localisation de l’école" : "Localisation de la structure"}>
             <BlocLocalisation position={p.ecole} enregistrer={enregistrerPosition(null)} />
@@ -3779,6 +4013,32 @@ function Precision({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: 
   );
 }
 
+
+/** « Son unité n'est pas sûre » : signalé au contrôle plutôt que choisi au hasard (protocole du 17/12/2026). */
+function UniteAVerifier({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; grande?: boolean }) {
+  if (!ligne.agentId || ligne.nouveau) return null;
+  const maj = (x: Partial<Ligne>) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, ...x } : l)) }));
+  if (ligne.aVerifierEnvoye)
+    return <p className={cx("text-or-700", grande ? "mt-2 text-[13px]" : "mt-1 text-[11px]")}>Unité à vérifier : signalé au contrôle.</p>;
+  return (
+    <div className={cx(grande ? "mt-2 space-y-1.5" : "mt-1 space-y-1")}>
+      <label className={cx("flex cursor-pointer items-center gap-2 text-zinc-700", grande ? "text-[14px]" : "text-[11px]")}>
+        <input type="checkbox" className={grande ? "size-4" : "size-3"} checked={!!ligne.aVerifier} onChange={(e) => maj({ aVerifier: e.target.checked })} />
+        Unité à vérifier (on ne sait pas où il travaille exactement)
+      </label>
+      {ligne.aVerifier && (
+        <input
+          value={ligne.noteVerifier ?? ""}
+          onChange={(e) => maj({ noteVerifier: e.target.value })}
+          placeholder="Ce qu’on sait : ex. dit être au service de la solde"
+          aria-label="Ce qui est à vérifier"
+          className={cx("w-full rounded-md border border-zinc-200 bg-white outline-none focus:border-marque-500", grande ? "h-11 px-3 text-[15px]" : "h-7 px-1.5 text-[12px]")}
+        />
+      )}
+    </div>
+  );
+}
+
 /** Le constat déjà envoyé (par vous ou une autre équipe) : l'agent a été vu. */
 function BadgeVu({ ligne }: { ligne: Ligne }) {
   if (ligne.presence || !ligne.constat) return null;
@@ -4148,6 +4408,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
                 <td className="border-b border-zinc-100 px-1 py-1">
                   <ChoixPresence ligne={l} setEtat={setEtat} idCase={`${r}-2`} auClavier={auClavier(r, 2)} />
                   <Precision ligne={l} setEtat={setEtat} />
+                  <UniteAVerifier ligne={l} setEtat={setEtat} />
                 </td>
                 {cols.map((c, k) => (
                   <td key={c.code} className="border-b border-zinc-100 px-1 py-1">
@@ -4627,6 +4888,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne }: { l: Ligne; etat: Et
               ))}
             </div>
             <Precision ligne={l} setEtat={setEtat} grande />
+            <UniteAVerifier ligne={l} setEtat={setEtat} grande />
           </div>
         )}
         <label className="block text-[12px] font-medium text-zinc-600">

@@ -232,7 +232,7 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
       >
         <p className="text-marque-700">Vos données sont rouvertes. Choisissez un nouveau code (6 chiffres au moins) et retenez-le.</p>
         <Saisie type="password" inputMode="numeric" autoComplete="new-password" autoFocus placeholder="Nouveau code" value={code} onChange={(e) => setCode(e.target.value)} className="h-12 w-full text-[18px] tracking-widest" />
-        <Saisie type="password" inputMode="numeric" autoComplete="new-password" placeholder="Le même code, encore une fois" value={code2} onChange={(e) => setCode2(e.target.value)} className="h-12 w-full text-[18px] tracking-widest" />
+        <Saisie type="password" inputMode="numeric" autoComplete="new-password" placeholder="Retapez le code" value={code2} onChange={(e) => setCode2(e.target.value)} className="h-12 w-full text-[18px] tracking-widest" />
         <Bouton type="submit" variante="principal" chargement={occupe} disabled={!coffre.codeAcceptable(code)}>
           <KeyRound /> Enregistrer ce code
         </Bouton>
@@ -320,7 +320,7 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
         </p>
         <p className="text-[12px] text-zinc-500">Évitez 123456 ou votre date de naissance. Code oublié un jour ? Le mot de passe de votre compte permettra de rouvrir vos données (avec le réseau).</p>
         <Saisie type="password" inputMode="numeric" autoComplete="new-password" autoFocus placeholder="Code (6 chiffres au moins)" value={code} onChange={(e) => setCode(e.target.value)} className="h-12 w-full text-[18px] tracking-widest" />
-        <Saisie type="password" inputMode="numeric" autoComplete="new-password" placeholder="Le même code, encore une fois" value={code2} onChange={(e) => setCode2(e.target.value)} className="h-12 w-full text-[18px] tracking-widest" />
+        <Saisie type="password" inputMode="numeric" autoComplete="new-password" placeholder="Retapez le code" value={code2} onChange={(e) => setCode2(e.target.value)} className="h-12 w-full text-[18px] tracking-widest" />
         <Bouton type="submit" variante="principal" chargement={occupe} disabled={!coffre.codeAcceptable(code)}>
           <KeyRound /> Créer mon code
         </Bouton>

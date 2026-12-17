@@ -7,7 +7,7 @@
  * les cases de sa semaine. Tout reste sur l'appareil et part avec « Envoyer ».
  */
 import { CheckCircle2, Eraser } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alerte, Badge, Bouton, Carte, Liste, cx } from "@/components/ui";
 import { api } from "@/lib/api";
 
@@ -27,6 +27,8 @@ export interface EdtPaquet {
   creneaux: Creneau[];
   heuresEnseignant: number;
   propres: boolean;
+  /** Une structure administrative : jours et heures de travail, sans cours (protocole du 17/12/2026). */
+  administratif?: boolean;
   /** Collège ou lycée : un enseignant par matière, ses plages se notent une à une. */
   parMatiere: boolean;
   plages: Record<string, Plage[]>;
@@ -84,29 +86,59 @@ function lireReglages(c: Creneau[]) {
   };
 }
 
+/**
+ * Les horaires d'une structure administrative : arrivée, départ et pause de midi facultative. Gardés
+ * comme une ou deux plages (« 07:30-12:00, 13:00-15:30 »).
+ */
+function plagesTravail(debut: string, fin: string, pause: string, dureePause: number): Creneau[] {
+  if (minutes(fin) <= minutes(debut)) return [];
+  const p = pause ? minutes(pause) : null;
+  if (p === null || p <= minutes(debut) || p + dureePause >= minutes(fin)) return [{ debut, fin }];
+  return [
+    { debut, fin: heure(p) },
+    { debut: heure(p + dureePause), fin },
+  ];
+}
+function lireTravail(c: Creneau[], propres: boolean) {
+  if (!c.length) return { debut: "07:30", fin: "15:30", duree: 55, pause: "", dureePause: 60 };
+  // (les horaires généraux sont ceux des cours : seulement le début et la fin de la journée)
+  const deux = propres && c.length === 2;
+  return { debut: c[0].debut, fin: c[c.length - 1].fin, duree: 55, pause: deux ? c[0].fin : "", dureePause: deux ? minutes(c[1].debut) - minutes(c[0].fin) : 60 };
+}
+
 /** Horaires de l'école : jours de cours, début et fin, durée d'une heure de cours, pause. */
 export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; attente?: EdtEnAttente; changer: (edt: EdtPaquet, attente: EdtEnAttente) => void }) {
-  const depart = lireReglages(edt.creneaux);
+  const admin = !!edt.administratif;
+  const depart = admin ? lireTravail(edt.creneaux, edt.propres) : lireReglages(edt.creneaux);
   const [jours, setJours] = useState<number[]>(edt.jours);
   const [debut, setDebut] = useState(depart.debut);
   const [fin, setFin] = useState(depart.fin);
   const [duree, setDuree] = useState(depart.duree);
   const [pause, setPause] = useState(depart.pause);
   const [dureePause, setDureePause] = useState(depart.dureePause);
-  const creneaux = useMemo(() => genererCreneaux(debut, fin, duree, pause, dureePause), [debut, fin, duree, pause, dureePause]);
+  const creneaux = useMemo(() => (admin ? plagesTravail(debut, fin, pause, dureePause) : genererCreneaux(debut, fin, duree, pause, dureePause)), [admin, debut, fin, duree, pause, dureePause]);
   const texte = creneaux.map((c) => `${c.debut}-${c.fin}`).join(", ");
-  const change = texte !== edt.creneaux.map((c) => `${c.debut}-${c.fin}`).join(", ") || jours.join() !== edt.jours.join();
-  const probleme = minutes(fin) <= minutes(debut) ? "La fin des cours doit être après le début." : !creneaux.length ? "Aucun cours ne tient entre le début et la fin : vérifiez les heures." : !jours.length ? "Choisissez au moins un jour de cours." : null;
+  // (structure administrative : comparé à ce qui a été lu à l'ouverture, pas aux créneaux des cours)
+  const [texteDepart] = useState(() => (admin ? plagesTravail(depart.debut, depart.fin, depart.pause, depart.dureePause) : edt.creneaux).map((c) => `${c.debut}-${c.fin}`).join(", "));
+  const change = texte !== texteDepart || jours.join() !== edt.jours.join();
+  const service = creneaux.reduce((n, c) => n + minutes(c.fin) - minutes(c.debut), 0) / 60;
+  const probleme = minutes(fin) <= minutes(debut) ? (admin ? "Le départ doit être après l’arrivée." : "La fin des cours doit être après le début.") : !creneaux.length ? "Aucun cours ne tient entre le début et la fin : vérifiez les heures." : !jours.length ? (admin ? "Choisissez au moins un jour de travail." : "Choisissez au moins un jour de cours.") : null;
   const garder = () => {
     if (probleme) return;
     changer({ ...edt, jours, creneaux, propres: true }, { ...attente, reglages: { jours, creneaux: texte, heuresEnseignant: edt.heuresEnseignant } });
   };
+  // Gardés sur l'appareil dès qu'ils changent (17/12/2026) : sur téléphone, « Enregistrer » en bas de
+  // l'écran fermait sans les garder, et la saisie était perdue
+  useEffect(() => {
+    if (change && !probleme) garder();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [texte, jours.join()]);
   const puce = (actif: boolean) => cx("cursor-pointer rounded-xl px-3 py-2 text-[14px] ring-1", actif ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200 hover:bg-zinc-50");
   return (
-    <Carte titre="Horaires des cours">
+    <Carte titre={admin ? "Jours et horaires de travail" : "Horaires des cours"}>
       <div className="space-y-3 text-[13px]">
         <div>
-          <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Jours de cours</div>
+          <div className="mb-1.5 text-[12px] font-medium text-zinc-600">{admin ? "Jours de travail" : "Jours de cours"}</div>
           <div className="flex flex-wrap gap-2">
             {[1, 2, 3, 4, 5, 6].map((j) => (
               <button key={j} type="button" className={puce(jours.includes(j))} onClick={() => setJours(jours.includes(j) ? jours.filter((x) => x !== j) : [...jours, j].sort())}>
@@ -117,14 +149,15 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
         </div>
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="block text-[12px] font-medium text-zinc-600">
-            Début des cours
+            {admin ? "Arrivée" : "Début des cours"}
             <Liste className="mt-1 h-11 w-full text-[15px]" value={debut} onChange={(e) => setDebut(e.target.value)} options={choixHeures} />
           </label>
           <label className="block text-[12px] font-medium text-zinc-600">
-            Fin des cours
+            {admin ? "Départ" : "Fin des cours"}
             <Liste className="mt-1 h-11 w-full text-[15px]" value={fin} onChange={(e) => setFin(e.target.value)} options={choixHeures} />
           </label>
         </div>
+        {!admin && (
         <div>
           <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Durée d’une heure de cours</div>
           <div className="flex flex-wrap gap-2">
@@ -135,16 +168,17 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
             ))}
           </div>
         </div>
+        )}
         <div className="grid gap-2 sm:grid-cols-2">
           <label className="block text-[12px] font-medium text-zinc-600">
-            Pause (récréation) à
+            {admin ? "Pause de midi à" : "Pause (récréation) à"}
             <Liste className="mt-1 h-11 w-full text-[15px]" value={pause} onChange={(e) => setPause(e.target.value)} options={[{ valeur: "", libelle: "Pas de pause" }, ...choixHeures]} />
           </label>
           {pause && (
             <div>
               <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Durée de la pause</div>
               <div className="flex flex-wrap gap-2">
-                {[10, 15, 20, 30].map((d) => (
+                {(admin ? [30, 60, 90, 120] : [10, 15, 20, 30]).map((d) => (
                   <button key={d} type="button" className={puce(dureePause === d)} onClick={() => setDureePause(d)}>
                     {d} min
                   </button>
@@ -157,7 +191,7 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
           <Alerte>{probleme}</Alerte>
         ) : (
           <div>
-            <div className="mb-1 text-[12px] font-medium text-zinc-600">{creneaux.length} heure(s) de cours par jour</div>
+            <div className="mb-1 text-[12px] font-medium text-zinc-600">{admin ? `${enHeures(service)} de service par jour` : `${creneaux.length} heure(s) de cours par jour`}</div>
             <div className="flex flex-wrap gap-1.5">
               {creneaux.map((c) => (
                 <span key={c.debut} className="rounded-lg bg-zinc-100 px-2 py-1 text-[12px] tabular-nums">
@@ -168,10 +202,12 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Bouton variante="principal" disabled={!!probleme || !change} onClick={garder}>
-            <CheckCircle2 /> Garder ces horaires
-          </Bouton>
-          {attente?.reglages ? <span className="text-[12px] text-or-700">Gardés sur l’appareil : ils partiront avec « Envoyer ».</span> : !edt.propres ? <span className="text-[12px] text-zinc-500">Ce sont les horaires généraux : gardez ceux de l’école.</span> : null}
+          {!edt.propres && !attente?.reglages && (
+            <Bouton variante="principal" disabled={!!probleme} onClick={garder}>
+              <CheckCircle2 /> {admin ? "Ce sont bien les horaires de la structure" : "Ce sont bien les horaires de l’école"}
+            </Bouton>
+          )}
+          {attente?.reglages ? <span className="text-[12px] text-or-700">Gardés sur l’appareil : ils partiront avec « Envoyer ».</span> : !edt.propres ? <span className="text-[12px] text-zinc-500">Ce sont les horaires généraux : changez-les ou confirmez-les.</span> : null}
         </div>
       </div>
     </Carte>
