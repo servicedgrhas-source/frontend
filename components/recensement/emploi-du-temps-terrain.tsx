@@ -6,9 +6,10 @@
  * pause) ; puis, pour un collège ou un lycée, chaque enseignant : on choisit la classe, puis on touche
  * les cases de sa semaine. Tout reste sur l'appareil et part avec « Envoyer ».
  */
-import { CheckCircle2, Eraser } from "lucide-react";
+import { CheckCircle2, ChevronDown, Eraser, Search, UserRound, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { Alerte, Badge, Bouton, Carte, Liste, cx } from "@/components/ui";
+import { Alerte, Badge, Bouton, Carte, Liste, Modale, cx } from "@/components/ui";
+import { chercher, preparer } from "@/lib/recherche-souple";
 import { api } from "@/lib/api";
 
 export interface Creneau {
@@ -21,11 +22,19 @@ export interface Plage {
   debut: string;
   fin: string;
 }
+/** Les horaires d'un jour : début, fin, et autant de pauses qu'il en faut (17/12/2026). */
+export interface HoraireJour {
+  debut: string;
+  fin: string;
+  pauses: Creneau[];
+}
 /** Ce que le paquet de l'école apporte (réglages de l'école ou généraux, plages déjà notées). */
 export interface EdtPaquet {
   jours: number[];
   creneaux: Creneau[];
   heuresEnseignant: number;
+  /** Les horaires jour par jour (clé : 1 = lundi) ; absent : les mêmes chaque jour. */
+  horaires?: Record<string, HoraireJour> | null;
   propres: boolean;
   /** Une structure administrative : jours et heures de travail, sans cours (protocole du 17/12/2026). */
   administratif?: boolean;
@@ -35,7 +44,7 @@ export interface EdtPaquet {
 }
 /** Ce qui a été noté sur place et attend l'envoi. */
 export interface EdtEnAttente {
-  reglages?: { jours: number[]; creneaux: string; heuresEnseignant: number };
+  reglages?: { jours: number[]; creneaux: string; heuresEnseignant: number; horaires?: Record<string, HoraireJour> };
   plages?: Record<string, Plage[]>;
 }
 
@@ -86,54 +95,113 @@ function lireReglages(c: Creneau[]) {
   };
 }
 
-/**
- * Les horaires d'une structure administrative : arrivée, départ et pause de midi facultative. Gardés
- * comme une ou deux plages (« 07:30-12:00, 13:00-15:30 »).
- */
-function plagesTravail(debut: string, fin: string, pause: string, dureePause: number): Creneau[] {
-  if (minutes(fin) <= minutes(debut)) return [];
-  const p = pause ? minutes(pause) : null;
-  if (p === null || p <= minutes(debut) || p + dureePause >= minutes(fin)) return [{ debut, fin }];
-  return [
-    { debut, fin: heure(p) },
-    { debut: heure(p + dureePause), fin },
-  ];
+/** Les heures de cours d'un jour : du début à la fin, en sautant les pauses. */
+function coursDuJour(h: HoraireJour, duree: number): Creneau[] {
+  const l: Creneau[] = [];
+  let t = minutes(h.debut);
+  const f = minutes(h.fin);
+  while (t + duree <= f && l.length < 16) {
+    const p = h.pauses.find((x) => t < minutes(x.fin) && t + duree > minutes(x.debut));
+    if (p) {
+      t = minutes(p.fin);
+      continue;
+    }
+    l.push({ debut: heure(t), fin: heure(t + duree) });
+    t += duree;
+  }
+  return l;
 }
-function lireTravail(c: Creneau[], propres: boolean) {
-  if (!c.length) return { debut: "07:30", fin: "15:30", duree: 55, pause: "", dureePause: 60 };
-  // (les horaires généraux sont ceux des cours : seulement le début et la fin de la journée)
-  const deux = propres && c.length === 2;
-  return { debut: c[0].debut, fin: c[c.length - 1].fin, duree: 55, pause: deux ? c[0].fin : "", dureePause: deux ? minutes(c[1].debut) - minutes(c[0].fin) : 60 };
+/** Le temps de travail d'un jour, morceau par morceau entre les pauses (structure administrative). */
+function travailDuJour(h: HoraireJour): Creneau[] {
+  const l: Creneau[] = [];
+  let t = h.debut;
+  for (const p of [...h.pauses].sort((a, b) => minutes(a.debut) - minutes(b.debut))) {
+    if (minutes(p.debut) > minutes(t)) l.push({ debut: t, fin: p.debut });
+    t = p.fin;
+  }
+  if (minutes(h.fin) > minutes(t)) l.push({ debut: t, fin: h.fin });
+  return l;
 }
+/** Le temps passé dans la journée, pauses déduites (en heures). */
+const dureeDuJour = (h: HoraireJour) => travailDuJour(h).reduce((n, c) => n + minutes(c.fin) - minutes(c.debut), 0) / 60;
 
-/** Horaires de l'école : jours de cours, début et fin, durée d'une heure de cours, pause. */
+/** Les horaires de départ : ceux de chaque jour s'ils sont notés, sinon les mêmes chaque jour (lus dans les créneaux). */
+function horairesDepart(edt: EdtPaquet): Record<number, HoraireJour> {
+  if (edt.horaires && Object.keys(edt.horaires).length) return Object.fromEntries(edt.jours.filter((j) => edt.horaires![String(j)]).map((j) => [j, edt.horaires![String(j)]]));
+  let jour: HoraireJour;
+  const c = edt.creneaux;
+  if (edt.administratif) {
+    // (les horaires généraux sont ceux des cours : seulement le début et la fin de la journée)
+    const deux = edt.propres && c.length === 2;
+    jour = c.length ? { debut: c[0].debut, fin: c[c.length - 1].fin, pauses: deux ? [{ debut: c[0].fin, fin: c[1].debut }] : [] } : { debut: "07:30", fin: "15:30", pauses: [] };
+  } else {
+    const r = lireReglages(c);
+    jour = { debut: r.debut, fin: r.fin, pauses: r.pause ? [{ debut: r.pause, fin: heure(minutes(r.pause) + r.dureePause) }] : [] };
+  }
+  return Object.fromEntries(edt.jours.map((j) => [j, { ...jour, pauses: [...jour.pauses] }]));
+}
+const enTexte = (h: Record<number, HoraireJour>) => JSON.stringify(Object.entries(h).sort());
+
+/**
+ * Horaires de l'école ou de la structure, JOUR PAR JOUR (17/12/2026) : un samedi de 9 h à 12 h, un
+ * jeudi de 8 h à 15 h ; chaque jour a son début, sa fin et ses pauses (une, deux, trois…).
+ */
 export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; attente?: EdtEnAttente; changer: (edt: EdtPaquet, attente: EdtEnAttente) => void }) {
   const admin = !!edt.administratif;
-  const depart = admin ? lireTravail(edt.creneaux, edt.propres) : lireReglages(edt.creneaux);
-  const [jours, setJours] = useState<number[]>(edt.jours);
-  const [debut, setDebut] = useState(depart.debut);
-  const [fin, setFin] = useState(depart.fin);
-  const [duree, setDuree] = useState(depart.duree);
-  const [pause, setPause] = useState(depart.pause);
-  const [dureePause, setDureePause] = useState(depart.dureePause);
-  const creneaux = useMemo(() => (admin ? plagesTravail(debut, fin, pause, dureePause) : genererCreneaux(debut, fin, duree, pause, dureePause)), [admin, debut, fin, duree, pause, dureePause]);
+  const [jours, setJours] = useState<Record<number, HoraireJour>>(() => horairesDepart(edt));
+  const [duree, setDuree] = useState(() => lireReglages(edt.creneaux).duree);
+  const [depart] = useState(() => enTexte(horairesDepart(edt)) + "|" + lireReglages(edt.creneaux).duree);
+  const travailles = Object.keys(jours)
+    .map(Number)
+    .sort((a, b) => a - b);
+  // Les créneaux gardés : pour une école, toutes les heures de cours de la semaine ; pour une
+  // structure, les morceaux de travail du premier jour (les horaires jour par jour sont gardés à côté)
+  const creneaux = useMemo(() => {
+    if (admin) return travailles.length ? travailDuJour(jours[travailles[0]]) : [];
+    const m = new Map<string, Creneau>();
+    for (const j of travailles) for (const c of coursDuJour(jours[j], duree)) m.set(`${c.debut}-${c.fin}`, c);
+    return [...m.values()].sort((a, b) => minutes(a.debut) - minutes(b.debut));
+  }, [admin, jours, duree, travailles]);
   const texte = creneaux.map((c) => `${c.debut}-${c.fin}`).join(", ");
-  // (structure administrative : comparé à ce qui a été lu à l'ouverture, pas aux créneaux des cours)
-  const [texteDepart] = useState(() => (admin ? plagesTravail(depart.debut, depart.fin, depart.pause, depart.dureePause) : edt.creneaux).map((c) => `${c.debut}-${c.fin}`).join(", "));
-  const change = texte !== texteDepart || jours.join() !== edt.jours.join();
-  const service = creneaux.reduce((n, c) => n + minutes(c.fin) - minutes(c.debut), 0) / 60;
-  const probleme = minutes(fin) <= minutes(debut) ? (admin ? "Le départ doit être après l’arrivée." : "La fin des cours doit être après le début.") : !creneaux.length ? "Aucun cours ne tient entre le début et la fin : vérifiez les heures." : !jours.length ? (admin ? "Choisissez au moins un jour de travail." : "Choisissez au moins un jour de cours.") : null;
+  const change = enTexte(jours) + "|" + duree !== depart;
+  const nomJour = (j: number) => JOURS[j].toLowerCase();
+  const probleme = (() => {
+    if (!travailles.length) return admin ? "Choisissez au moins un jour de travail." : "Choisissez au moins un jour de cours.";
+    for (const j of travailles) {
+      const h = jours[j];
+      if (minutes(h.fin) <= minutes(h.debut)) return `Le ${nomJour(j)} : la fin doit être après le début.`;
+      let avant = minutes(h.debut);
+      for (const p of [...h.pauses].sort((a, b) => minutes(a.debut) - minutes(b.debut))) {
+        if (minutes(p.fin) <= minutes(p.debut)) return `Le ${nomJour(j)} : une pause finit avant de commencer.`;
+        if (minutes(p.debut) < avant || minutes(p.fin) > minutes(h.fin)) return `Le ${nomJour(j)} : chaque pause doit être dans la journée, sans en chevaucher une autre.`;
+        avant = minutes(p.fin);
+      }
+      if (!admin && !coursDuJour(h, duree).length) return `Le ${nomJour(j)} : aucune heure de cours ne tient entre le début et la fin.`;
+    }
+    return null;
+  })();
   const garder = () => {
     if (probleme) return;
-    changer({ ...edt, jours, creneaux, propres: true }, { ...attente, reglages: { jours, creneaux: texte, heuresEnseignant: edt.heuresEnseignant } });
+    const horaires = Object.fromEntries(travailles.map((j) => [String(j), { ...jours[j], pauses: [...jours[j].pauses].sort((a, b) => minutes(a.debut) - minutes(b.debut)) }]));
+    changer({ ...edt, jours: travailles, creneaux, horaires, propres: true }, { ...attente, reglages: { jours: travailles, creneaux: texte, heuresEnseignant: edt.heuresEnseignant, horaires } });
   };
-  // Gardés sur l'appareil dès qu'ils changent (17/12/2026) : sur téléphone, « Enregistrer » en bas de
-  // l'écran fermait sans les garder, et la saisie était perdue
+  // Gardés sur l'appareil dès qu'ils changent (sur téléphone, « Enregistrer » fermait sans garder)
   useEffect(() => {
     if (change && !probleme) garder();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [texte, jours.join()]);
+  }, [enTexte(jours), duree]);
+  const majJour = (j: number, f: (h: HoraireJour) => HoraireJour | null) =>
+    setJours((x) => {
+      const n = { ...x };
+      const h = f(x[j] ?? { ...(x[travailles[0]] ?? { debut: admin ? "07:30" : "07:30", fin: admin ? "15:30" : "12:30", pauses: [] }), pauses: [...(x[travailles[0]]?.pauses ?? [])] });
+      if (h) n[j] = h;
+      else delete n[j];
+      return n;
+    });
+  const copierPartout = (j: number) =>
+    setJours((x) => Object.fromEntries(Object.keys(x).map((k) => [Number(k), { ...x[j], pauses: x[j].pauses.map((p) => ({ ...p })) }])));
   const puce = (actif: boolean) => cx("cursor-pointer rounded-xl px-3 py-2 text-[14px] ring-1", actif ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200 hover:bg-zinc-50");
+  const choix = (v: string, f: (v: string) => void, nom: string) => <Liste aria-label={nom} className="h-11 w-full text-[15px]" value={v} onChange={(e) => f(e.target.value)} options={choixHeures} />;
   return (
     <Carte titre={admin ? "Jours et horaires de travail" : "Horaires des cours"}>
       <div className="space-y-3 text-[13px]">
@@ -141,66 +209,82 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
           <div className="mb-1.5 text-[12px] font-medium text-zinc-600">{admin ? "Jours de travail" : "Jours de cours"}</div>
           <div className="flex flex-wrap gap-2">
             {[1, 2, 3, 4, 5, 6].map((j) => (
-              <button key={j} type="button" className={puce(jours.includes(j))} onClick={() => setJours(jours.includes(j) ? jours.filter((x) => x !== j) : [...jours, j].sort())}>
+              <button key={j} type="button" className={puce(!!jours[j])} onClick={() => majJour(j, (h) => (jours[j] ? null : h))}>
                 {JOURS[j]}
               </button>
             ))}
           </div>
         </div>
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="block text-[12px] font-medium text-zinc-600">
-            {admin ? "Arrivée" : "Début des cours"}
-            <Liste className="mt-1 h-11 w-full text-[15px]" value={debut} onChange={(e) => setDebut(e.target.value)} options={choixHeures} />
-          </label>
-          <label className="block text-[12px] font-medium text-zinc-600">
-            {admin ? "Départ" : "Fin des cours"}
-            <Liste className="mt-1 h-11 w-full text-[15px]" value={fin} onChange={(e) => setFin(e.target.value)} options={choixHeures} />
-          </label>
-        </div>
         {!admin && (
-        <div>
-          <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Durée d’une heure de cours</div>
-          <div className="flex flex-wrap gap-2">
-            {[45, 50, 55, 60].map((d) => (
-              <button key={d} type="button" className={puce(duree === d)} onClick={() => setDuree(d)}>
-                {d} min
-              </button>
-            ))}
-          </div>
-        </div>
-        )}
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="block text-[12px] font-medium text-zinc-600">
-            {admin ? "Pause de midi à" : "Pause (récréation) à"}
-            <Liste className="mt-1 h-11 w-full text-[15px]" value={pause} onChange={(e) => setPause(e.target.value)} options={[{ valeur: "", libelle: "Pas de pause" }, ...choixHeures]} />
-          </label>
-          {pause && (
-            <div>
-              <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Durée de la pause</div>
-              <div className="flex flex-wrap gap-2">
-                {(admin ? [30, 60, 90, 120] : [10, 15, 20, 30]).map((d) => (
-                  <button key={d} type="button" className={puce(dureePause === d)} onClick={() => setDureePause(d)}>
-                    {d} min
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-        {probleme ? (
-          <Alerte>{probleme}</Alerte>
-        ) : (
           <div>
-            <div className="mb-1 text-[12px] font-medium text-zinc-600">{admin ? `${enHeures(service)} de service par jour` : `${creneaux.length} heure(s) de cours par jour`}</div>
-            <div className="flex flex-wrap gap-1.5">
-              {creneaux.map((c) => (
-                <span key={c.debut} className="rounded-lg bg-zinc-100 px-2 py-1 text-[12px] tabular-nums">
-                  {c.debut}–{c.fin}
-                </span>
+            <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Durée d’une heure de cours</div>
+            <div className="flex flex-wrap gap-2">
+              {[45, 50, 55, 60].map((d) => (
+                <button key={d} type="button" className={puce(duree === d)} onClick={() => setDuree(d)}>
+                  {d} min
+                </button>
               ))}
             </div>
           </div>
         )}
+        {travailles.map((j) => {
+          const h = jours[j];
+          return (
+            <div key={j} className="space-y-2 rounded-xl border border-zinc-200 p-2.5">
+              <div className="flex items-center gap-2">
+                <span className="flex-1 text-[15px] font-semibold">{JOURS[j]}</span>
+                <span className="text-[12px] text-zinc-500">{admin ? `${enHeures(dureeDuJour(h))} de service` : `${coursDuJour(h, duree).length} heure(s) de cours`}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block text-[12px] font-medium text-zinc-600">
+                  {admin ? "Arrivée" : "Début"}
+                  {choix(h.debut, (v) => majJour(j, (x) => ({ ...x, debut: v })), `Début du ${nomJour(j)}`)}
+                </label>
+                <label className="block text-[12px] font-medium text-zinc-600">
+                  {admin ? "Départ" : "Fin"}
+                  {choix(h.fin, (v) => majJour(j, (x) => ({ ...x, fin: v })), `Fin du ${nomJour(j)}`)}
+                </label>
+              </div>
+              {h.pauses.map((p, k) => (
+                <div key={k} className="flex items-end gap-2">
+                  <label className="block flex-1 text-[12px] font-medium text-zinc-600">
+                    Pause {h.pauses.length > 1 ? k + 1 : ""} de
+                    {choix(p.debut, (v) => majJour(j, (x) => ({ ...x, pauses: x.pauses.map((y, i) => (i === k ? { ...y, debut: v } : y)) })), `Début de la pause ${k + 1}`)}
+                  </label>
+                  <label className="block flex-1 text-[12px] font-medium text-zinc-600">
+                    à
+                    {choix(p.fin, (v) => majJour(j, (x) => ({ ...x, pauses: x.pauses.map((y, i) => (i === k ? { ...y, fin: v } : y)) })), `Fin de la pause ${k + 1}`)}
+                  </label>
+                  <button type="button" aria-label="Retirer cette pause" className="mb-2.5 cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" onClick={() => majJour(j, (x) => ({ ...x, pauses: x.pauses.filter((_, i) => i !== k) }))}>
+                    <X className="size-5" />
+                  </button>
+                </div>
+              ))}
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  className="cursor-pointer text-[13px] font-medium text-marque-700"
+                  onClick={() =>
+                    majJour(j, (x) => {
+                      // (la nouvelle pause commence après la dernière, ou au milieu de la journée)
+                      const apres = x.pauses.length ? minutes(x.pauses[x.pauses.length - 1].fin) + 60 : Math.round((minutes(x.debut) + minutes(x.fin)) / 2 / 5) * 5;
+                      const d = Math.min(apres, minutes(x.fin) - 15);
+                      return { ...x, pauses: [...x.pauses, { debut: heure(d), fin: heure(d + (admin ? 60 : 15)) }] };
+                    })
+                  }
+                >
+                  + Ajouter une pause
+                </button>
+                {travailles.length > 1 && (
+                  <button type="button" className="cursor-pointer text-[13px] text-zinc-500 underline" onClick={() => copierPartout(j)}>
+                    Mêmes horaires les autres jours
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {probleme && <Alerte>{probleme}</Alerte>}
         <div className="flex flex-wrap items-center gap-2">
           {!edt.propres && !attente?.reglages && (
             <Bouton variante="principal" disabled={!!probleme} onClick={garder}>
@@ -277,15 +361,10 @@ export function PlagesEnseignants({
           <Alerte ton="jaune">Aucune classe enregistrée pour cette année : notez d’abord les classes (et envoyez-les), puis revenez ici.</Alerte>
         ) : (
           <>
-            <label className="block text-[12px] font-medium text-zinc-600">
-              1. L’enseignant
-              <Liste
-                className="mt-1 h-11 w-full text-[15px]"
-                value={prof === null ? "" : String(prof)}
-                onChange={(e) => (setProf(e.target.value ? Number(e.target.value) : null), setMessage(null))}
-                options={[{ valeur: "", libelle: "— Choisir —" }, ...agents.map((a) => ({ valeur: String(a.id), libelle: `${a.nom}${edt.plages[String(a.id)]?.length ? ` (${edt.plages[String(a.id)].length} plage(s))` : ""}` }))]}
-              />
-            </label>
+            <div>
+              <div className="mb-1 text-[12px] font-medium text-zinc-600">1. L’enseignant</div>
+              <ChoixEnseignant agents={agents} plages={edt.plages} choisi={prof} choisir={(id) => (setProf(id), setMessage(null))} />
+            </div>
             {!!avecPlages.length && prof === null && (
               <div className="flex flex-wrap gap-1.5">
                 {avecPlages.map((a) => (
@@ -334,6 +413,10 @@ export function PlagesEnseignants({
                           {edt.jours.map((j) => {
                             const p = siennes.find((x) => x.jour === j && chevauchent(x, c));
                             const qui = !p && classe !== null ? occupant(classe, j, c) : null;
+                            // Hors des horaires de ce jour (un samedi qui finit à midi) : pas de cours
+                            const h = edt.horaires?.[String(j)];
+                            if (!p && h && !coursDuJour(h, minutes(c.fin) - minutes(c.debut)).some((x) => x.debut === c.debut))
+                              return <td key={j} className="border border-zinc-200 bg-zinc-100" title="Pas de cours à cette heure ce jour-là" />;
                             return (
                               <td key={j} className="border border-zinc-200 p-0">
                                 <button
@@ -410,4 +493,71 @@ export async function envoyerEdt(ecoleId: number, a: EdtEnAttente): Promise<{ re
   }
   const reste = reglages || Object.keys(plages).length ? { reglages, plages } : undefined;
   return { reste, erreurs };
+}
+
+/**
+ * L'enseignant, cherché par son nom dans une fenêtre (17/12/2026) : une liste déroulante de 500 noms
+ * est impossible à parcourir. La recherche tolère les fautes de frappe et l'ordre des noms.
+ */
+function ChoixEnseignant({ agents, plages, choisi, choisir }: { agents: { id: number; nom: string }[]; plages: Record<string, Plage[]>; choisi: number | null; choisir: (id: number) => void }) {
+  const [ouvert, setOuvert] = useState(false);
+  const [q, setQ] = useState("");
+  const index = useMemo(() => agents.map((a) => ({ item: a, prepare: preparer(a.nom) })), [agents]);
+  const nb = (id: number) => plages[String(id)]?.length ?? 0;
+  const trouves =
+    q.trim().length >= 2
+      ? chercher(q, index, 40, false, 0.45).map((x) => x.item)
+      : // (sans recherche : ceux déjà commencés d'abord, puis par ordre alphabétique)
+        agents.slice().sort((a, b) => Number(nb(b.id) > 0) - Number(nb(a.id) > 0) || a.nom.localeCompare(b.nom, "fr")).slice(0, 40);
+  const nomChoisi = choisi !== null ? agents.find((a) => a.id === choisi)?.nom : null;
+  const fermer = () => (setOuvert(false), setQ(""));
+  return (
+    <>
+      <button type="button" onClick={() => setOuvert(true)} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-left active:bg-zinc-50">
+        <UserRound className="size-5 shrink-0 text-marque-700" />
+        <span className="min-w-0 flex-1">
+          <span className={cx("block text-[15px]", nomChoisi ? "font-medium text-encre" : "text-zinc-500")}>{nomChoisi ?? "Chercher un enseignant…"}</span>
+          {nomChoisi && <span className="block text-[12px] text-zinc-500">{nb(choisi!)} plage(s) · touchez pour en choisir un autre</span>}
+        </span>
+        <ChevronDown className="size-5 shrink-0 text-zinc-400" />
+      </button>
+      <Modale titre="Choisir l’enseignant" ouverte={ouvert} fermer={fermer}>
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
+            <input
+              autoFocus
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Tapez son nom (même mal écrit)…"
+              aria-label="Nom de l’enseignant"
+              enterKeyHint="search"
+              autoCapitalize="characters"
+              className="h-12 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-10 pl-10 text-[16px] outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200"
+            />
+            {q && (
+              <button type="button" aria-label="Effacer" onClick={() => setQ("")} className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer p-1.5 text-zinc-400">
+                <X className="size-5" />
+              </button>
+            )}
+          </div>
+          <p className="text-[12px] text-zinc-500">{q.trim().length >= 2 ? `${trouves.length} nom(s) proches de « ${q.trim()} »` : `${agents.length} agent(s) dans l’école : tapez quelques lettres du nom.`}</p>
+          <ul className="max-h-[55vh] divide-y divide-zinc-100 overflow-y-auto rounded-xl border border-zinc-200 bg-white">
+            {trouves.map((a) => (
+              <li key={a.id}>
+                <button type="button" onClick={() => (choisir(a.id), fermer())} className={cx("flex min-h-14 w-full cursor-pointer items-center gap-3 px-3 py-2 text-left active:bg-marque-50", choisi === a.id && "bg-marque-50")}>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-medium text-encre">{a.nom}</span>
+                    <span className="block text-[12px] text-zinc-500">{nb(a.id) ? `${nb(a.id)} plage(s) déjà notée(s)` : "aucune plage notée"}</span>
+                  </span>
+                  {choisi === a.id && <CheckCircle2 className="size-5 shrink-0 text-marque-700" />}
+                </button>
+              </li>
+            ))}
+            {!trouves.length && <li className="px-3 py-4 text-[14px] text-zinc-500">Aucun nom ne ressemble à « {q.trim()} ». Vérifiez qu’il est bien dans la liste du personnel de l’école.</li>}
+          </ul>
+        </div>
+      </Modale>
+    </>
+  );
 }

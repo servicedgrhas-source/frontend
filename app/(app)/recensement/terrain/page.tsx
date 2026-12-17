@@ -19,6 +19,8 @@ import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noter
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
 import { garderScanner } from "@/lib/scanner";
+import { useRetourTelephone } from "@/lib/retour-telephone";
+import { SignatureChef } from "@/components/recensement/signature-chef";
 
 /*
  * Recensement sur le terrain (DG, 21/11/2026). Les équipes partent école par école, avec une tablette
@@ -164,6 +166,8 @@ interface ConstatEcoleServeur {
   termineeLe: string | null;
   par: string | null;
   le: string;
+  signataire?: string | null;
+  signeeLe?: string | null;
 }
 /** Ce que l'équipe note sur l'école, en attente d'envoi. */
 interface ConstatEcoleSaisi {
@@ -174,6 +178,9 @@ interface ConstatEcoleSaisi {
   observation?: string;
   /** « J'ai fini cette école » (true), ou rouverte (false). */
   terminee?: boolean;
+  /** La signature du chef qui confirme la fin (image PNG) et son nom (17/12/2026). */
+  signature?: string;
+  signataire?: string;
   /** La base se trompe sur l'école : ce qui est vu sur place (seulement ce qui diffère). */
   correction?: CorrectionEcole;
 }
@@ -627,6 +634,8 @@ async function envoyerConstatEcole(e: Etat): Promise<Etat> {
           termineeLe: c.terminee === undefined ? (avant?.termineeLe ?? null) : c.terminee ? new Date().toISOString() : null,
           par: "vous",
           le: new Date().toISOString(),
+          signataire: c.terminee === false ? null : (c.signataire ?? avant?.signataire ?? null),
+          signeeLe: c.terminee === false ? null : c.signature ? new Date().toISOString() : (avant?.signeeLe ?? null),
         },
       },
     },
@@ -2312,10 +2321,18 @@ function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) =>
   const unites = p.unites ?? [];
   const nouvelles = etat.nouvellesUnites ?? [];
   const vues = etat.unitesVues ?? {};
+  // « Ajouter une unité » s'ouvre dans une fenêtre : ce qu'elle est, son nom, de qui elle dépend (17/12/2026)
+  const [ajout, setAjout] = useState(false);
   const [nom, setNom] = useState("");
   const [niveau, setNiveau] = useState("SERVICE");
   const [parent, setParent] = useState(`id:${p.ecole.id}`);
   const [erreur, setErreur] = useState<string | null>(null);
+  const ouvrirAjout = (sous?: string) => {
+    setNom("");
+    setErreur(null);
+    setParent(sous ?? `id:${p.ecole.id}`);
+    setAjout(true);
+  };
   const nomDe = (u: { nom: string; sigle: string | null }) => (u.sigle ? `${u.sigle} — ${u.nom}` : u.nom);
   const libelleNiveau = (c: string) => NIVEAUX_UNITE.find((x) => x.code === c)?.libelle ?? c;
   // L'arbre : les enfants de chaque unité (de la base, puis ajoutées ici)
@@ -2340,6 +2357,7 @@ function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) =>
     setErreur(null);
     setEtat((e) => ({ ...e, nouvellesUnites: [...(e.nouvellesUnites ?? []), { cle: `u${Date.now()}`, nom: n, niveau, parent }] }));
     setNom("");
+    setAjout(false);
   };
   const retirer = (cle: string) =>
     setEtat((e) => {
@@ -2349,6 +2367,9 @@ function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) =>
       const reste = (e.nouvellesUnites ?? []).filter((u) => !parties.has(u.cle));
       return { ...e, nouvellesUnites: reste.length ? reste : undefined };
     });
+  // Une DDEPPSA, un service départemental, une inspection n'ont pas de directions sous eux
+  const sansDirection = ["DDEPPSA", "SERVICE_DEPARTEMENTAL", "INSPECTION"].includes(p.ecole.type ?? "");
+  const niveauxPossibles = NIVEAUX_UNITE.filter((n) => !sansDirection || n.code !== "DIRECTION");
   const choixParents = [
     { valeur: `id:${p.ecole.id}`, libelle: `${p.ecole.sigle || p.ecole.nom} (la structure visitée)` },
     ...unites.filter((u) => (vues[u.id] ?? u.etat) !== "NEXISTE_PAS").map((u) => ({ valeur: `id:${u.id}`, libelle: `${"· ".repeat(u.niveau)}${nomDe(u)}` })),
@@ -2376,6 +2397,11 @@ function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) =>
                 <button type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", x === "NEXISTE_PAS" ? "bg-rouge-600 text-white ring-rouge-600" : "bg-white ring-zinc-200")} onClick={() => marquer(u.id, "NEXISTE_PAS")}>
                   N’existe pas ici
                 </button>
+                {x !== "NEXISTE_PAS" && (
+                  <button type="button" className="cursor-pointer rounded-lg px-2 py-1.5 text-[13px] text-marque-700" onClick={() => ouvrirAjout(`id:${u.id}`)}>
+                    + une unité dessous
+                  </button>
+                )}
               </div>
               {branche(u.id, null, profondeur + 1)}
             </li>
@@ -2402,26 +2428,41 @@ function Organigramme({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) =>
     <Carte titre={`Organigramme (${unites.length + nouvelles.length} unité${unites.length + nouvelles.length > 1 ? "s" : ""})`}>
       <p className="mb-2 text-[13px] text-zinc-600">Avec le responsable, du haut vers le bas : touchez « Existe » pour chaque unité qui existe vraiment ici. N’inventez pas de niveau : une direction peut n’avoir aucun service.</p>
       {!unites.length && !nouvelles.length ? <p className="text-[13px] text-zinc-500">Aucune unité sous cette structure dans la base.</p> : branche(p.ecole.id, null, 0)}
-      <div className="mt-3 space-y-2 rounded-xl bg-zinc-50 p-3">
-        <div className="text-[13px] font-medium">Une unité manque ?</div>
-        {erreur && <Alerte>{erreur}</Alerte>}
-        <Saisie className="h-11 w-full text-[15px]" value={nom} onChange={(e) => setNom(e.target.value)} placeholder="Son nom, ex. : Service de la solde" />
-        <div className="flex flex-wrap gap-2">
-          {NIVEAUX_UNITE.map((n) => (
-            <button key={n.code} type="button" className={cx("cursor-pointer rounded-lg px-3 py-1.5 text-[13px] ring-1", niveau === n.code ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200")} onClick={() => setNiveau(n.code)}>
-              {n.libelle}
-            </button>
-          ))}
-        </div>
-        <label className="block text-[12px] font-medium text-zinc-600">
-          Elle dépend de
-          <Liste className="mt-1 h-11 w-full text-[15px]" value={parent} onChange={(e) => setParent(e.target.value)} options={choixParents} />
-        </label>
-        <Bouton onClick={ajouter}>
-          <Plus /> Ajouter l’unité
+      <div className="mt-3">
+        <Bouton onClick={() => ouvrirAjout()}>
+          <Plus /> Ajouter une unité qui manque
         </Bouton>
-        <p className="text-[12px] text-zinc-500">Elle part au contrôle : la DGRHAS la crée. En attendant, recensez ses agents dans l’unité au-dessus et marquez-les « Unité à vérifier ».</p>
       </div>
+      <Modale titre="Ajouter une unité" ouverte={ajout} fermer={() => setAjout(false)}>
+        <div className="space-y-4 text-[14px]">
+          {erreur && <Alerte>{erreur}</Alerte>}
+          <div>
+            <div className="mb-1.5 text-[13px] font-medium text-zinc-700">1. C’est :</div>
+            <div className="grid grid-cols-2 gap-2">
+              {niveauxPossibles.map((n) => (
+                <button key={n.code} type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-medium ring-1", niveau === n.code ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200")} onClick={() => setNiveau(n.code)}>
+                  {n.libelle}
+                </button>
+              ))}
+            </div>
+          </div>
+          <label className="block text-[13px] font-medium text-zinc-700">
+            2. Son nom, tel qu’on le dit sur place
+            <Saisie autoFocus className="mt-1 h-12 w-full text-[16px]" value={nom} onChange={(e) => setNom(e.target.value)} placeholder={niveau === "DIRECTION" ? "Ex. : Direction des examens" : niveau === "BUREAU" ? "Ex. : Bureau du courrier" : niveau === "SECRETARIAT" ? "Ex. : Secrétariat du directeur" : "Ex. : Service de la solde"} />
+          </label>
+          <label className="block text-[13px] font-medium text-zinc-700">
+            3. Elle dépend de
+            <Liste className="mt-1 h-12 w-full text-[15px]" value={parent} onChange={(e) => setParent(e.target.value)} options={choixParents} />
+          </label>
+          <p className="text-[12px] text-zinc-500">Elle part au contrôle : la DGRHAS la crée. En attendant, recensez ses agents dans l’unité au-dessus et cochez « Unité à vérifier ».</p>
+          <div className="grid grid-cols-2 gap-2">
+            <Bouton onClick={() => setAjout(false)}>Annuler</Bouton>
+            <Bouton variante="principal" onClick={ajouter}>
+              <Plus /> Ajouter
+            </Bouton>
+          </div>
+        </div>
+      </Modale>
     </Carte>
   );
 }
@@ -2487,6 +2528,9 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const telephone = typeof window !== "undefined" && window.innerWidth < 640;
   const [onglet, setOnglet] = useState<"ecole" | "personnel" | "edt">(() => (telephone || lire<Etat>(`ecole:${id}`)?.lignes.some(vu) ? "personnel" : "ecole"));
   const [actions, setActions] = useState(false);
+  // Sortir d'une structure se demande (17/12/2026) : le retour de l'écran comme celui du téléphone
+  const [sortir, setSortir] = useState(false);
+  useRetourTelephone(true, () => setSortir(true), true);
   // Téléphone : la partie de la structure ouverte en plein écran (null : le menu)
   const [section, setSection] = useState<"etat" | "organigramme" | "batiments" | "salles" | "classes" | "horaires" | "adresse" | "position" | null>(null);
   const [vue, setVue] = useState<"grille" | "fiche">(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "fiche" : "grille"));
@@ -2717,7 +2761,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
     <div className="space-y-3">
       <div className="sticky top-[var(--barre-haut,0px)] z-10 -mx-1 space-y-2 rounded-b-2xl bg-white/95 px-1 pt-1 pb-2 shadow-sm backdrop-blur">
         <div className="flex flex-wrap items-center gap-2">
-          <Bouton variante="discret" onClick={retour} aria-label="Retour à la liste" title="Revenir à la liste des écoles et structures">
+          <Bouton variante="discret" onClick={() => setSortir(true)} aria-label="Retour à la liste" title="Revenir à la liste des écoles et structures">
             <ArrowLeft /> <span className="hidden sm:inline">Liste</span>
           </Bouton>
           <div className="min-w-0 flex-1">
@@ -2725,6 +2769,13 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             <div className="hidden truncate text-[12px] text-zinc-500 sm:block">
               {[estEcole ? null : typeStructure(p.ecole.type ?? "").libelle, p.ecole.inspection, p.ecole.localite, `${p.ecole.posteResponsable} : ${p.ecole.responsable ?? "poste vacant"}`].filter(Boolean).join(" · ")}
             </div>
+            {/* Téléphone : l'inspection (ou la structure au-dessus) toujours visible, touchée = la vérifier (17/12/2026) */}
+            {(estEcole || p.ecole.inspection) && (
+            <button type="button" className="block max-w-full cursor-pointer truncate text-left text-[12px] text-zinc-500 sm:hidden" onClick={() => (setOnglet("ecole"), setSection("etat"))}>
+              {estEcole ? "Inspection" : "Rattachée à"} : <span className={cx("font-medium", etat.constatEcole?.correction?.inspectionId || etat.constatEcole?.correction?.inspectionNouvelle ? "text-or-700" : "text-zinc-700")}>{etat.constatEcole?.correction?.inspectionNouvelle ?? (etat.constatEcole?.correction?.inspectionId ? ((lire<EcoleListe[]>("ecoles") ?? []).find((x) => x.id === etat.constatEcole?.correction?.inspectionId)?.nom ?? "changée") : p.ecole.inspection) ?? "non notée"}</span>
+              {estEcole && <span className="text-marque-700"> · vérifier</span>}
+            </button>
+            )}
           </div>
           {/* (sur téléphone : seulement quand il n'y a pas de réseau) */}
           <span className={cx(enLigne && "hidden sm:inline-flex")}>
@@ -2753,7 +2804,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             valeur={onglet}
             changer={setOnglet}
             options={[
-              { valeur: "ecole", libelle: estEcole ? <><span className="sm:hidden">1. L’école</span><span className="hidden sm:inline">1. L’école : bâtiments, salles, classes, horaires</span></> : <><span className="sm:hidden">1. La structure</span><span className="hidden sm:inline">1. La structure : bâtiments, bureaux, adresse</span></> },
+              { valeur: "ecole", libelle: estEcole ? <><span className="sm:hidden">1. L’école</span><span className="hidden sm:inline">1. L’école : bâtiments, salles, classes, horaires</span></> : <><span className="sm:hidden">1. La structure</span><span className="hidden sm:inline">1. La structure : organigramme, horaires, adresse</span></> },
               { valeur: "personnel", libelle: `2. Personnel (${etat.lignes.length})` },
               ...(etapeEdt ? [{ valeur: "edt" as const, libelle: <><span className="sm:hidden">3. Heures</span><span className="hidden sm:inline">3. Emploi du temps des enseignants</span></> }] : []),
             ]}
@@ -2803,6 +2854,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           <span className="min-w-0 flex-1">
             <strong>{estEcole ? "École terminée" : "Structure terminée"}</strong>
             {etat.constatEcole?.terminee ? " : elle partira avec « Envoyer »." : p.ecole.constat?.termineeLe ? ` le ${new Date(p.ecole.constat.termineeLe).toLocaleDateString("fr-FR")}${p.ecole.constat.par ? ` par ${p.ecole.constat.par}` : ""}.` : "."} On peut encore la compléter.
+            {(etat.constatEcole?.signataire || p.ecole.constat?.signataire) && <> Signée par {etat.constatEcole?.signataire || p.ecole.constat?.signataire}.</>}
           </span>
           <Bouton variante="discret" onClick={() => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, terminee: false } }))}>
             Rouvrir
@@ -2987,7 +3039,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
               desactive: !enLigne || (!enAttente.length && !positionsEnAttente),
               faire: () => void envoyer(),
             },
-            { icone: <Building2 />, libelle: estEcole ? "L’école : bâtiments, salles, classes" : "La structure : bâtiments, bureaux, adresse", aide: "et sa position sur la carte", faire: () => (setOnglet("ecole"), window.scrollTo({ top: 0 })) },
+            { icone: <Building2 />, libelle: estEcole ? "L’école : bâtiments, salles, classes" : "La structure : organigramme, horaires, adresse", aide: "et sa position sur la carte", faire: () => (setOnglet("ecole"), window.scrollTo({ top: 0 })) },
             ...(etapeEdt ? [{ icone: <CalendarDays />, libelle: "Emploi du temps des enseignants", faire: () => (setOnglet("edt"), window.scrollTo({ top: 0 })) }] : []),
             ...(onglet !== "personnel" ? [{ icone: <UserRound />, libelle: "Liste du personnel", faire: () => (setOnglet("personnel"), window.scrollTo({ top: 0 })) }] : []),
             ...(!terminee ? [{ icone: <CheckCircle2 />, libelle: `J’ai fini ${laStructure}`, aide: "quand tout le monde a été vu", faire: () => setFin(true) }] : []),
@@ -3003,14 +3055,34 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             setOnglet("personnel");
             setNonVusSeulement(true);
           }}
-          terminer={(etatEcole) => {
+          terminer={(etatEcole, signature, signataire) => {
             setFin(false);
-            setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, etat: e.constatEcole?.etat ?? e.paquet.ecole.constat?.etat ?? etatEcole, terminee: true } }));
+            setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, etat: e.constatEcole?.etat ?? e.paquet.ecole.constat?.etat ?? etatEcole, terminee: true, signature, signataire } }));
             if (enLigne) setEnvoyerApres(true);
             else setMessage({ ton: "jaune", texte: "École terminée et gardée sur l’appareil : elle partira toute seule au retour du réseau (ou avec « Envoyer »)." });
           }}
         />
       )}
+      <Modale titre={estEcole ? "Sortir de cette école ?" : "Sortir de cette structure ?"} ouverte={sortir} fermer={() => setSortir(false)}>
+        <div className="space-y-3 text-[15px]">
+          <p>
+            Vous vous apprêtez à sortir de <strong>{p.ecole.nom}</strong>. Voulez-vous continuer ?
+          </p>
+          {enAttente.length + positionsEnAttente > 0 && (
+            <p className="text-[13px] text-or-800">
+              {enAttente.length + positionsEnAttente} information(s) pas encore envoyée(s) : elles restent gardées sur l’appareil et partiront avec la prochaine synchronisation.
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <Bouton variante="principal" onClick={() => setSortir(false)}>
+              Rester
+            </Bouton>
+            <Bouton onClick={() => (setSortir(false), retour())}>
+              <ArrowLeft /> Sortir
+            </Bouton>
+          </div>
+        </div>
+      </Modale>
     </div>
   );
 }
@@ -3144,7 +3216,6 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
     ["Département", e.departementId !== null && e.departementId !== undefined ? nomDepartement(e.departementId) : "non noté"],
     ...(estEcole
       ? ([
-          ["Inspection", e.inspection || "non notée"],
           ["Cycle", e.cycle ? (CYCLES[e.cycle as keyof typeof CYCLES] ?? e.cycle) : "non noté"],
         ] as [string, string][])
       : ([["Rattachée à", e.inspection || "non noté"]] as [string, string][])),
@@ -3162,6 +3233,19 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
             ))}
           </ul>
         </div>
+        {/* L'inspection : toujours visible, changée en la cherchant parmi celles du département (17/12/2026) */}
+        {estEcole && (
+            <ChoixInspection
+              inspections={inspections}
+              departement={depVu !== null && depVu !== undefined ? nomDepartement(depVu) : null}
+              cycleEcole={corr?.cycle ?? e.cycle ?? null}
+              actuelle={e.inspection ?? null}
+              choisie={corr?.inspectionId ?? null}
+              nouvelle={corr?.inspectionNouvelle ?? null}
+              choisir={(id) => maj("inspectionId", id ?? undefined)}
+              creer={(nom) => maj("inspectionNouvelle", nom || undefined)}
+            />
+        )}
         {mode === "question" && (
           <div className="grid grid-cols-2 gap-2">
             <Bouton onClick={() => setMode("juste")}>
@@ -3191,16 +3275,6 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
             </label>
             {estEcole && (
             <>
-            <ChoixInspection
-              inspections={inspections}
-              departement={depVu !== null && depVu !== undefined ? nomDepartement(depVu) : null}
-              cycleEcole={corr?.cycle ?? e.cycle ?? null}
-              actuelle={e.inspection ?? null}
-              choisie={corr?.inspectionId ?? null}
-              nouvelle={corr?.inspectionNouvelle ?? null}
-              choisir={(id) => maj("inspectionId", id ?? undefined)}
-              creer={(nom) => maj("inspectionNouvelle", nom || undefined)}
-            />
             <label className="block text-[13px] font-medium text-zinc-700">
               Quel cycle ?
               <Liste className="mt-1 h-11 w-full text-[15px]" value={corr?.cycle ?? e.cycle ?? ""} onChange={(x) => maj("cycle", x.target.value)} options={[{ valeur: "", libelle: "— Je ne sais pas —" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle }))]} />
@@ -3372,6 +3446,7 @@ function ChoixInspection({ inspections, departement, cycleEcole, actuelle, chois
 
 /** Une fenêtre qui monte du bas de l'écran, comme dans une application de téléphone (centrée sur un grand écran). */
 function FeuilleBas({ titre, fermer, children }: { titre: string; fermer: () => void; children: React.ReactNode }) {
+  useRetourTelephone(true, fermer);
   useEffect(() => {
     const avant = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -3435,8 +3510,10 @@ function ConstatSurEcole({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat)
 }
 
 /** « J'ai fini cette école » : ce qui reste avant de la déclarer terminée, dit clairement. */
-function FinEcole({ etat, fermer, voirNonVus, terminer }: { etat: Etat; fermer: () => void; voirNonVus: () => void; terminer: (etatEcole: string) => void }) {
+function FinEcole({ etat, fermer, voirNonVus, terminer }: { etat: Etat; fermer: () => void; voirNonVus: () => void; terminer: (etatEcole: string, signature: string, signataire: string) => void }) {
   const p = etat.paquet;
+  // « Terminer » ouvre l'écran blanc où le chef de la structure signe au doigt (17/12/2026)
+  const [signer, setSigner] = useState(false);
   const nonVus = etat.lignes.filter((l) => !l.aussi && !l.nouveau && !vu(l));
   const localisee = (p.ecole.latitude !== null && p.ecole.latitude !== undefined) || !!etat.positions.ecole;
   const dejaEtat = etat.constatEcole?.etat ?? p.ecole.constat?.etat ?? "";
@@ -3475,11 +3552,13 @@ function FinEcole({ etat, fermer, voirNonVus, terminer }: { etat: Etat; fermer: 
         </label>
         <div className="flex flex-wrap justify-end gap-2 pt-1">
           <Bouton onClick={fermer}>Revenir compléter</Bouton>
-          <Bouton variante="principal" onClick={() => terminer(etatEcole)}>
-            <CheckCircle2 /> {nonVus.length ? "Terminer quand même et envoyer" : "Terminer et envoyer"}
+          <Bouton variante="principal" onClick={() => setSigner(true)}>
+            <CheckCircle2 /> {nonVus.length ? "Terminer quand même : faire signer" : "Terminer : faire signer le chef"}
           </Bouton>
         </div>
+        <p className="text-right text-[12px] text-zinc-500">Le {(p.ecole.posteResponsable || "chef de la structure").toLowerCase()} signe sur le téléphone pour confirmer la fin.</p>
       </div>
+      {signer && <SignatureChef structure={p.ecole.nom} poste={p.ecole.posteResponsable || "Chef de la structure"} nomPropose={etat.constatEcole?.responsable || p.ecole.constat?.responsable || p.ecole.responsable} fermer={() => setSigner(false)} valider={(sig, nom) => (setSigner(false), terminer(etatEcole, sig, nom))} />}
     </Modale>
   );
 }
@@ -4761,6 +4840,7 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
 
 /** La fenêtre du bas des actions (téléphone) : de gros boutons, un geste par ligne. */
 function FenetreActions({ fermer, gestes }: { fermer: () => void; gestes: { icone: React.ReactNode; libelle: string; aide?: string; ton?: "rouge" | "vert"; desactive?: boolean; faire: () => void }[] }) {
+  useRetourTelephone(true, fermer);
   return createPortal(
     <div className="fixed inset-0 z-40 flex items-end bg-nuit/40" onClick={fermer} role="dialog" aria-modal="true" aria-label="Actions">
       <div className="w-full space-y-1 rounded-t-3xl bg-white p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-2xl" onClick={(e) => e.stopPropagation()}>
@@ -4798,6 +4878,8 @@ function FenetreActions({ fermer, gestes }: { fermer: () => void; gestes: { icon
 /** La fiche d'un agent en plein écran : barre du haut (retour), la fiche, barre du bas sous le pouce. */
 function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, children, retour = "Liste" }: { titre: string; position: string; retour?: string; fermer: () => void; precedent?: () => void; suivant?: () => void; enregistrer: () => void; children: React.ReactNode }) {
   const corps = useRef<HTMLDivElement>(null);
+  // Le retour du téléphone ferme la fiche (il ne quitte plus l'application)
+  useRetourTelephone(true, fermer);
   // (la page derrière ne défile plus ; chaque nouvelle fiche commence en haut)
   useEffect(() => {
     const avant = document.body.style.overflow;

@@ -33,6 +33,10 @@ interface EcoleVue {
   par: string | null;
   le: string;
   campagne: string | null;
+  /** La fin confirmée par la signature du chef (17/12/2026). */
+  signee?: boolean;
+  signataire?: string | null;
+  signeeLe?: string | null;
 }
 
 const NIVEAUX_UNITE: Record<string, string> = { DIRECTION: "Direction", SERVICE: "Service", BUREAU: "Bureau", SECRETARIAT: "Secrétariat" };
@@ -49,6 +53,14 @@ export function EcolesAuControle() {
   const [message, setMessage] = useState<string | null>(null);
   const [encours, setEncours] = useState<number | null>(null);
   const [refus, setRefus] = useState<EcoleVue | null>(null);
+  const [vueSignature, setVueSignature] = useState<{ ecole: string; image: string | null; signataire: string | null; le: string | null } | null>(null);
+  const voirSignature = (g: EcoleVue) => {
+    setVueSignature({ ecole: g.ecole ?? "", image: null, signataire: g.signataire ?? null, le: g.signeeLe ?? null });
+    api
+      .get<{ signature: string; signataire: string | null; signeeLe: string | null }>(`/recensement/terrain/constats-ecoles/${g.id}/signature`)
+      .then((r) => setVueSignature({ ecole: g.ecole ?? "", image: r.signature, signataire: r.signataire, le: r.signeeLe }))
+      .catch((e: Error) => (setVueSignature(null), setErreur(e.message)));
+  };
   const [motif, setMotif] = useState("");
   useEffect(() => {
     api
@@ -160,6 +172,12 @@ export function EcolesAuControle() {
                     .join(" · ")}
                 </div>
                 {g.observation && <div className="text-zinc-600">« {g.observation} »</div>}
+                {g.signee && (
+                  <button type="button" className="cursor-pointer text-[12px] font-medium text-marque-700 hover:underline" onClick={() => voirSignature(g)}>
+                    Fin signée par {g.signataire ?? "le chef"}
+                    {g.signeeLe ? ` le ${quand(g.signeeLe)}` : ""} · voir la signature
+                  </button>
+                )}
                 {(g.distanceKm !== null || g.positionEquipe || g.proposition?.latitude) && (
                   <div className="flex items-center gap-1 text-[12px] text-zinc-500">
                     <MapPinned className="size-3.5" />
@@ -197,6 +215,20 @@ export function EcolesAuControle() {
           );
         })}
       </ul>
+      <Modale titre={`Signature : ${vueSignature?.ecole ?? ""}`} ouverte={!!vueSignature} fermer={() => setVueSignature(null)}>
+        <div className="space-y-2 text-[13px]">
+          {vueSignature?.image ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={vueSignature.image} alt={`Signature de ${vueSignature.signataire ?? "du chef"}`} className="mx-auto max-h-64 rounded-xl border border-zinc-200 bg-white" />
+          ) : (
+            <p className="text-zinc-500">Chargement de la signature…</p>
+          )}
+          <p className="text-center text-zinc-600">
+            {vueSignature?.signataire ?? "Le chef de la structure"}
+            {vueSignature?.le ? `, le ${quand(vueSignature.le)}` : ""}
+          </p>
+        </div>
+      </Modale>
       <Modale titre={`Refuser : ${refus?.ecole ?? ""}`} ouverte={!!refus} fermer={() => setRefus(null)}>
         <div className="space-y-3 text-[14px]">
           <p className="text-zinc-600">Rien ne changera dans l’organigramme. Dites pourquoi : l’équipe le lira.</p>
