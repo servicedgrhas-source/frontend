@@ -2715,6 +2715,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const voirAgents = (nom: string, ids: number[] | null) => {
     setFiltreUnite(ids ? { nom, ids } : null);
     setQ("");
+    setSection(null);
     setOnglet("personnel");
     window.scrollTo({ top: 0 });
   };
@@ -2911,7 +2912,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
               Vus : {nVus} / {agentsEcole.length}
             </span>
           )}
-          <span className="min-w-0 flex-1 truncate text-zinc-500">{onglet === "ecole" ? (estEcole ? "L’école" : "Organigramme et structure") : onglet === "edt" ? "Emploi du temps" : ""}</span>
+          <span className="min-w-0 flex-1 truncate text-zinc-500">{onglet === "ecole" ? (estEcole ? "L’école" : "La structure") : onglet === "edt" ? "Emploi du temps" : ""}</span>
         </div>
         <div className="hidden flex-wrap items-center gap-2 sm:flex">
           <Segments
@@ -3051,7 +3052,6 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       ) : telephone ? (
         // Téléphone : un menu, chaque partie s'ouvre sur son propre écran (DG, 15/12/2026)
         <div className="space-y-3">
-          {!estEcole && <Organigramme etat={etat} setEtat={setEtat} voirAgents={voirAgents} />}
           <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
             {[
               { code: "etat" as const, icone: <ClipboardCheck />, libelle: estEcole ? "État de l’école" : "État de la structure", detail: "fonctionne, fermée, a déménagé…" },
@@ -3062,7 +3062,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                     { code: "salles" as const, icone: <DoorOpen />, libelle: "Salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
                     { code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` },
                   ]
-                : []),
+                : [{ code: "organigramme" as const, icone: <Network />, libelle: "Organigramme", detail: `${(p.unites?.length ?? 0) + (etat.nouvellesUnites?.length ?? 0)} unité(s) : directions, services, bureaux` }]),
               ...(p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: estEcole ? "Horaires de l’école" : "Jours et horaires de travail", detail: estEcole ? "heures de début et de fin" : "arrivée, départ, pause" }] : []),
               { code: "adresse" as const, icone: <MapPin />, libelle: "Quartier et adresse", detail: "pour la retrouver" },
               { code: "position" as const, icone: <MapPinned />, libelle: "Position sur la carte", detail: p.ecole.latitude !== null && p.ecole.latitude !== undefined ? "déjà prise" : etat.positions.ecole ? "prise, à envoyer" : "pas encore prise" },
@@ -3108,7 +3108,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                   </>
                 )}
                 {(section === "batiments" || section === "salles" || section === "classes") && <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} partie={section} />}
-                {section === "organigramme" && <Organigramme etat={etat} setEtat={setEtat} />}
+                {section === "organigramme" && <Organigramme etat={etat} setEtat={setEtat} voirAgents={voirAgents} />}
                 {section === "horaires" && p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
                 {section === "adresse" && <AdresseStructure etat={etat} setEtat={setEtat} />}
                 {section === "position" && (

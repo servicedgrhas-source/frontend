@@ -404,14 +404,14 @@ function Formulaire({
             actions={
               a && (
                 <div className="flex items-center gap-3">
-                  {/* Agent ajouté au recensement : pas de demande avant son acceptation dans la base */}
-                  {!a.contentieux || a.contentieux.etat === "CONFIRME" ? (
+                  {/* Agent ajouté au recensement : il compte tout de suite (17/12/2026) ; seul un rejet bloque */}
+                  {a.contentieux?.etat !== "REJETE" ? (
                     <Link href={`/demandes/nouvelle?agent=${a.id}`} className="text-[13px] font-medium text-marque-700 hover:underline">
                       Déposer une demande de prestation
                     </Link>
                   ) : (
-                    <span className="text-[12px] text-zinc-400" title="L’agent doit d’abord être contrôlé, puis accepté dans la base par le DG.">
-                      Demandes possibles après l’acceptation dans la base
+                    <span className="text-[12px] text-zinc-400" title="Le DG a rejeté cette fiche au recensement.">
+                      Rejeté par le DG : pas de demande
                     </span>
                   )}
                   <Taux taux={a.taux} complet={a.complet} />
@@ -553,12 +553,12 @@ function Formulaire({
             <label className="flex items-start gap-2 text-[13px]">
               <input type="checkbox" className="mt-0.5 size-4 accent-marque-600" checked={horsBase} onChange={(e) => setHorsBase(e.target.checked)} />
               <span>
-                Agent rencontré au recensement mais <strong>absent de la base</strong> : la fiche part au bureau du contrôle, puis au DG qui l’accepte ou la rejette.
+                Agent rencontré au recensement mais <strong>absent de la base</strong> : il compte tout de suite ; le bureau du contrôle vérifie ensuite sa fiche, et seul un rejet du DG le retire.
               </span>
             </label>
           )}
           {!a && !central && c.contentieuxHorsBase !== false && (
-            <p className="text-[12px] text-zinc-500">Un agent que vous ajoutez ici n’est pas dans la base de la DGRHAS : sa fiche part au bureau du contrôle, puis au DG qui l’accepte ou la rejette.</p>
+            <p className="text-[12px] text-zinc-500">Un agent que vous ajoutez ici compte tout de suite ; le bureau du contrôle vérifie ensuite sa fiche, et seul un rejet du DG le retire.</p>
           )}
         </div>
       </Carte>
