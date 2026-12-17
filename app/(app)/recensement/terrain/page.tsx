@@ -84,7 +84,7 @@ interface Paquet {
   statuts: { code: string; libelle: string }[];
   /** aControler : ajouté par une équipe, effectif tout de suite, en attente de la décision du DG. */
   /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
-  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[] }[];
+  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null }[];
 }
 /** Une unité de l'organigramme sous la structure, et ce que les équipes en ont dit (existe, n'existe pas). */
 interface UniteT {
@@ -4708,6 +4708,8 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
  */
 function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
   const p = etat.paquet;
+  // L'unité de chaque agent (un bureau de la DGRHAS…), montrée sous son nom
+  const uniteDe = new Map(p.agents.map((a) => [a.id, a.unite]));
   const [filtre, setFiltre] = useState<"avoir" | "incomplets" | "tous">("tous");
   const [q, setQ] = useState("");
   const [ouverte, setOuverte] = useState<string | null>(null);
@@ -4811,6 +4813,7 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
                       {m > 0 && <span className="text-or-700"> · manque {m}</span>}
                       {x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION}` : ""}
                     </span>
+                    {x.agentId !== null && uniteDe.get(x.agentId) && <span className="block truncate text-[12px] text-marque-700">{uniteDe.get(x.agentId)}</span>}
                   </span>
                   <ArrowRight className="size-4 shrink-0 text-zinc-300" />
                 </button>
