@@ -430,6 +430,15 @@ export const ESPACES: Espace[] = [
       {
         dans: "/recensement",
         interne: true,
+        href: "/recensement/rubriques",
+        libelle: "Rubriques recensées",
+        icone: ListChecks,
+        visible: traiter,
+        explication: "Choisir les rubriques de la fiche que les recenseurs demandent sur place (tout, ou seulement l’essentiel). Les autres se remplissent au bureau.",
+      },
+      {
+        dans: "/recensement",
+        interne: true,
         href: "/recensement/recenseurs/suivi",
         libelle: "Suivi des recenseurs",
         icone: MapPinned,

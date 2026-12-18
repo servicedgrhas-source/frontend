@@ -46,7 +46,13 @@ export interface ChampFiche {
   colonnes: ColonneTableau[];
   /** Liste de référence (école, inspection, localité, matière, poste…) : choix avec recherche, saisie libre possible. */
   referentiel?: ListeReference | null;
+  /** Demandée aux recenseurs sur le terrain (false : retirée par le DG). */
+  terrain?: boolean | null;
 }
+/** Rubriques qui se remplissent toutes seules sur le terrain (structure, bureau, constat, nomination). */
+export const AUTOMATIQUES_TERRAIN = ["LIEU_SERVICE", "VILLE", "DIRECTION_GENERALE", "DIRECTION_CENTRALE", "SERVICE", "BUREAU", "DEPARTEMENT", "INSPECTION", "POSITION", "FONCTION_STRUCTURE"];
+/** Types que le formulaire du terrain sait faire remplir. */
+export const TYPES_TERRAIN = ["TEXTE", "NOMBRE", "DATE", "LISTE", "TELEPHONE", "EMAIL", "TABLEAU"];
 export interface PieceExigee {
   code: string;
   libelle: string;
