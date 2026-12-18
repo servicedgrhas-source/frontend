@@ -13,7 +13,7 @@ import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi } from "@/lib/api";
 import { CYCLES } from "@/lib/ecoles";
-import { typeStructure } from "@/lib/structures";
+import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
 import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noterServeur, surAvantEffacement } from "@/lib/coffre-terrain";
@@ -201,6 +201,9 @@ interface CorrectionEcole {
   /** L'inspection n'est pas dans la liste du département : son nom (le DG la crée, 15/12/2026). */
   inspectionNouvelle?: string;
   cycle?: string;
+  /** Une direction, un service… (18/12/2026) : son sigle (vide : plus de sigle) et son type, vus sur place. */
+  sigle?: string;
+  type?: string;
   latitude?: number;
   longitude?: number;
   precision?: number;
@@ -3153,6 +3156,14 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       let lignesRouges = 0;
       // (le numéro d'un agent créé à cet envoi : ses photos partent ensuite dans sa fiche)
       const nouveauxIds = new Map<string, number>();
+      // Ce qui attend la décision de la DGRHAS (rien ne change avant) : dit à part dans le message (18/12/2026)
+      const cePart = etat.constatEcole;
+      const correctionPart = !!cePart?.correction || !!cePart?.nomSurPlace?.trim();
+      const autreConstat = !!cePart && (!!cePart.etat || !!cePart.responsable || !!cePart.observation || !!cePart.telephone || cePart.terminee !== undefined);
+      let aVerifierPartis = 0;
+      let unitesACreer = 0;
+      const unitesARetirer = Object.values(etat.unitesVues ?? {}).filter((x) => x === "NEXISTE_PAS").length;
+      const organigrammeDirect = Object.values(etat.unitesVues ?? {}).some((x) => x === "FONCTIONNE") || !!etat.unitesRenommees || !!etat.siglesRenommes || !!etat.ordreUnites;
       // Ce que l'équipe a noté sur l'école (état, « terminée », ce que la base a de faux) : d'abord
       if (etat.constatEcole) {
         const envoye = etat.constatEcole;
@@ -3170,6 +3181,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         faites = resultats.filter((r) => r.ok).length;
         erreurs = resultats.filter((r) => !r.ok).map((r) => `${parties.get(r.cle)?.nom || "Ligne"} : ${r.erreur}`);
         lignesRouges = erreurs.length;
+        aVerifierPartis = enAttente.filter((l) => l.aVerifier && !l.aVerifierEnvoye && !!l.agentId && parCle.get(l.cle)?.ok).length;
         setEtat((e) => ({
           ...e,
           lignes: e.lignes.map((l) => {
@@ -3216,6 +3228,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         const { etat: apres, refus: refusUnites } = await envoyerOrganigramme(etat);
         setEtat((e) => ({ ...e, unitesVues: apres.unitesVues, unitesRenommees: apres.unitesRenommees, siglesRenommes: apres.siglesRenommes, ordreUnites: apres.ordreUnites, nouvellesUnites: apres.nouvellesUnites, paquet: { ...e.paquet, unites: apres.paquet.unites, unitesProposees: apres.paquet.unitesProposees } }));
         const refus = (apres.nouvellesUnites ?? []).filter((x) => x.erreur);
+        unitesACreer = Math.max(0, (etat.nouvellesUnites?.length ?? 0) - (apres.nouvellesUnites?.length ?? 0));
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
         erreurs = [...erreurs, ...refusUnites];
       }
@@ -3234,10 +3247,20 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         nPhotos ? `${nPhotos} photo${nPhotos > 1 ? "s" : ""} ou document${nPhotos > 1 ? "s" : ""}` : "",
         nEcole ? `${nEcole} information${nEcole > 1 ? "s" : ""} sur ${estEcole ? "l’école" : "la structure"}` : "",
       ].filter(Boolean);
+      // Ce qui vaut tout de suite (le contrôle peut annuler) et ce qui attend la décision de la DGRHAS
+      const pluriel = (n: number, un: string, plusieurs: string) => `${n} ${n > 1 ? plusieurs : un}`;
+      const attend = [
+        correctionPart ? `la correction ${estEcole ? "de l’école" : "de la structure"}` : "",
+        unitesACreer ? pluriel(unitesACreer, "unité à créer", "unités à créer") : "",
+        unitesARetirer ? pluriel(unitesARetirer, "unité à retirer", "unités à retirer") : "",
+        aVerifierPartis ? pluriel(aVerifierPartis, "agent à vérifier", "agents à vérifier") : "",
+      ].filter(Boolean);
+      const direct = faites - aVerifierPartis > 0 || nPhotos > 0 || nEcole - (cePart ? 1 : 0) > 0 || autreConstat || organigrammeDirect;
+      const suite = [direct ? "Le reste est déjà dans la base ; la DGRHAS contrôle ensuite et peut annuler." : "", attend.length ? `Attend la décision de la DGRHAS (rien ne change avant) : ${attend.join(", ")}.` : ""].filter(Boolean).join(" ");
       setMessage(
         erreurs.length
           ? { ton: "jaune", texte: `${faites ? `${faites} ligne(s) envoyée(s). ` : ""}${erreurs.length} à corriger${lignesRouges ? " (en rouge)" : ""} : ${erreurs.slice(0, 3).join(" ; ")}${erreurs.length > 3 ? "…" : ""}` }
-          : { ton: "vert", texte: `Envoyé : ${recu.join(", ") || "rien de nouveau"}. C’est pris en compte tout de suite ; la DGRHAS contrôle ensuite et peut annuler.` },
+          : { ton: "vert", texte: `Envoyé : ${recu.join(", ") || "rien de nouveau"}.${suite ? ` ${suite}` : ""}` },
       );
     } catch (e) {
       setMessage({ ton: "rouge", texte: `${(e as Error).message} — rien n’est perdu : tout reste sur l’appareil, réessayez plus tard.` });
@@ -3765,7 +3788,7 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
   // (une inspection, un service, une direction : ni cycle ni inspection à vérifier)
   const estEcole = (e.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
   const corr = etat.constatEcole?.correction;
-  const [mode, setMode] = useState<"question" | "juste" | "corriger">(corr ? "corriger" : "question");
+  const [mode, setMode] = useState<"question" | "juste" | "corriger">(corr || (!estEcole && etat.constatEcole?.nomSurPlace) ? "corriger" : "question");
   const deps = tousDepartements();
   const depVu = corr?.departementId ?? e.departementId;
   const ecoles = lire<EcoleListe[]>("ecoles") ?? [];
@@ -3781,11 +3804,17 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
     return [...l].sort((a, b) => a.localeCompare(b, "fr"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [depVu]);
-  const base = { localite: e.localite ?? "", departementId: e.departementId, cycle: e.cycle ?? "" };
+  const sigleBase = e.sigle && e.sigle !== e.nom ? e.sigle : "";
+  const base = { localite: e.localite ?? "", departementId: e.departementId, cycle: e.cycle ?? "", sigle: sigleBase, type: e.type ?? "" };
   const maj = (k: keyof CorrectionEcole, v: string | number | undefined) =>
     setEtat((s) => {
       const c: CorrectionEcole = { ...s.constatEcole?.correction };
-      const pareil = v === undefined || v === "" || (k === "localite" && String(v).trim().toUpperCase() === base.localite.trim().toUpperCase()) || (k === "departementId" && v === base.departementId) || (k === "cycle" && v === base.cycle);
+      const pareil = v === undefined || v === "" || (k === "localite" && String(v).trim().toUpperCase() === base.localite.trim().toUpperCase()) || (k === "departementId" && v === base.departementId) || (k === "cycle" && v === base.cycle) || (k === "sigle" && String(v).trim().toUpperCase() === base.sigle.trim().toUpperCase()) || (k === "type" && v === base.type);
+      // (un sigle effacé : « plus de sigle », seulement s'il y en avait un)
+      if (k === "sigle" && v === "" && base.sigle) {
+        c.sigle = "";
+        return { ...s, constatEcole: { ...s.constatEcole, correction: c } };
+      }
       if (pareil) delete c[k];
       else (c as Record<string, unknown>)[k] = v;
       // Le département change : l'inspection choisie n'en est plus forcément
@@ -3800,9 +3829,29 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
       if (s.ici) c.departementId = c.departementId ?? s.ici;
       const g = dernierePosition();
       if (g?.latitude !== undefined && g.longitude !== undefined) Object.assign(c, { latitude: g.latitude, longitude: g.longitude, precision: g.precision });
-      const reste = c.localite !== undefined || c.departementId !== undefined || c.inspectionId !== undefined || c.inspectionNouvelle !== undefined || c.cycle !== undefined;
+      const reste = c.localite !== undefined || c.departementId !== undefined || c.inspectionId !== undefined || c.inspectionNouvelle !== undefined || c.cycle !== undefined || c.sigle !== undefined || c.type !== undefined;
       return { ...s, constatEcole: { ...s.constatEcole, correction: reste ? c : undefined } };
     });
+  const nomVu = etat.constatEcole?.nomSurPlace ?? e.constat?.nomSurPlace ?? e.nom;
+  const changerNom = (x: string) =>
+    setEtat((s) => {
+      const c: Record<string, unknown> = { ...s.constatEcole };
+      const envoye = s.paquet.ecole.constat?.nomSurPlace ?? "";
+      const pareil = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase();
+      // Revenu au nom de la base : plus rien à changer (ce qui était déjà envoyé est effacé)
+      if (pareil(x, e.nom)) {
+        if (envoye) c.nomSurPlace = "";
+        else delete c.nomSurPlace;
+      } else if (pareil(x, envoye)) delete c.nomSurPlace;
+      else c.nomSurPlace = x;
+      return { ...s, constatEcole: Object.keys(c).length ? (c as Etat["constatEcole"]) : undefined };
+    });
+  // Les types qu'une structure administrative peut avoir (ceux de la DGRHAS seulement pour la DGRHAS)
+  const dgrhas = /DGRHAS/.test(e.type ?? "");
+  const types = Object.entries(TYPES_STRUCTURE)
+    .filter(([k]) => !["ETABLISSEMENT", "GROUPE"].includes(k) && /DGRHAS/.test(k) === dgrhas)
+    .map(([valeur, t]) => ({ valeur, libelle: t.libelle }));
+  const corrigeNom = !!etat.constatEcole?.nomSurPlace;
   // Une direction, un service, une inspection (18/12/2026) : son nom, son sigle, son type et ce à quoi
   // elle est rattachée ; ni localité ni département, qui ne disent rien pour la centrale
   const lignes: [string, string][] = estEcole
@@ -3860,14 +3909,35 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
           </p>
         )}
         {mode === "corriger" && !estEcole && (
-          <div className="space-y-2 rounded-xl bg-or-50 px-3 py-2.5 text-[13px] text-or-900 ring-1 ring-or-200">
-            <p>Notez l’erreur juste en dessous, dans « Ce que vous constatez sur la structure » :</p>
-            <ul className="list-disc space-y-0.5 pl-5">
-              <li>un autre nom : dans « Nom écrit sur place » ;</li>
-              <li>un autre sigle, un autre rattachement ou autre chose : dans « Observation ».</li>
-            </ul>
-            <p>Les unités du dedans (services, bureaux) se corrigent dans l’organigramme. La DGRHAS vérifie, puis corrige la base.</p>
-            <button type="button" className="cursor-pointer text-zinc-600 underline" onClick={() => setMode("juste")}>
+          <div className="space-y-3">
+            <p className="text-[13px] text-zinc-600">Changez seulement ce qui est faux. La DGRHAS vérifiera, puis corrigera la base.</p>
+            <label className="block text-[13px] font-medium text-zinc-700">
+              Nom de la structure
+              <Saisie className="mt-1 h-11 w-full text-[15px]" value={nomVu} onChange={(x) => changerNom(x.target.value)} />
+            </label>
+            <label className="block text-[13px] font-medium text-zinc-700">
+              Sigle
+              <Saisie className="mt-1 h-11 w-full text-[15px]" value={corr?.sigle ?? sigleBase} onChange={(x) => maj("sigle", x.target.value.toUpperCase())} placeholder="Pas de sigle" />
+            </label>
+            <label className="block text-[13px] font-medium text-zinc-700">
+              Type
+              <Liste className="mt-1 h-11 w-full text-[15px]" value={corr?.type ?? e.type ?? ""} onChange={(x) => maj("type", x.target.value)} options={types} />
+            </label>
+            <p className="text-[12px] text-zinc-500">Rattachée à une autre structure, ou autre chose : écrivez-le dans « Observation », plus bas. Les services et bureaux du dedans se corrigent dans l’organigramme.</p>
+            {corr || corrigeNom ? (
+              <p className="text-[13px] text-or-800">Correction gardée : elle partira avec « Envoyer ».</p>
+            ) : (
+              <p className="text-[13px] text-zinc-500">Rien de changé pour l’instant.</p>
+            )}
+            <button
+              type="button"
+              className="cursor-pointer text-[13px] text-zinc-500 underline"
+              onClick={() => {
+                changerNom(e.nom);
+                setEtat((s) => ({ ...s, constatEcole: s.constatEcole ? { ...s.constatEcole, correction: undefined } : undefined }));
+                setMode("juste");
+              }}
+            >
               Finalement, tout est exact
             </button>
           </div>
@@ -4099,10 +4169,13 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
           {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
           <Liste className="mt-1 h-11 w-full text-[15px]" value={v("etat")} onChange={(e) => changer("etat", e.target.value)} options={[{ valeur: "", libelle: "— Choisir —" }, ...etatsDe(etat.paquet.ecole.type).map((x) => ({ valeur: x.code, libelle: x.libelle }))]} />
         </label>
-        <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
-          Nom écrit sur place (seulement s’il est différent de « {etat.paquet.ecole.nom} »)
-          <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("nomSurPlace")} onChange={(e) => changer("nomSurPlace", e.target.value)} placeholder={ecole ? "Ex. : EPP Moukondo II" : "Ex. : Service du personnel"} />
-        </label>
+        {/* (une structure : son nom se corrige dans « État de la structure », 18/12/2026) */}
+        {ecole && (
+          <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
+            Nom écrit sur place (seulement s’il est différent de « {etat.paquet.ecole.nom} »)
+            <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("nomSurPlace")} onChange={(e) => changer("nomSurPlace", e.target.value)} placeholder="Ex. : EPP Moukondo II" />
+          </label>
+        )}
         {/* Le chef est un agent : son téléphone est dans sa fiche, plus de case à part (18/12/2026) */}
         <ChoixResponsable etat={etat} poste={etat.paquet.ecole.posteResponsable} valeur={v("responsable")} taper={(x) => changer("responsable", x)} choisir={(nom, tel) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, responsable: nom, ...(tel ? { telephone: tel } : {}) } }))} creerFiche={creerFiche} />
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
