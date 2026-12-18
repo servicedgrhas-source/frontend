@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, BellRing, Building2, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Building2, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
 import { createPortal } from "react-dom";
@@ -79,6 +79,8 @@ interface Paquet {
   listeClasses?: ClasseT[];
   /** L'organigramme sous une structure administrative (directions, services, bureaux), à confirmer sur place. */
   unites?: UniteT[];
+  /** Les unités qui manquent, déjà envoyées et pas encore créées par la DGRHAS (18/12/2026). */
+  unitesProposees?: { cle: string; nom: string; sigle: string | null; niveau: string; parent: string }[];
   /** L'emploi du temps à remplir sur place (une école seulement) : horaires et plages déjà notées. */
   edt?: EdtPaquet | null;
   /** Ce que proposent les formulaires de l'école (niveaux par cycle, types, états, année). */
@@ -106,6 +108,7 @@ interface UniteT {
 interface NouvelleUnite {
   cle: string;
   nom: string;
+  sigle?: string;
   niveau: string;
   parent: string;
   erreur?: string;
@@ -293,6 +296,10 @@ interface Etat {
   unitesVues?: Record<string, "FONCTIONNE" | "NEXISTE_PAS">;
   /** Les unités renommées sur place (id → nouveau nom), à envoyer. */
   unitesRenommees?: Record<string, string>;
+  /** Les sigles changés sur place (id → nouveau sigle ; vide : plus de sigle), à envoyer (18/12/2026). */
+  siglesRenommes?: Record<string, string>;
+  /** L'ordre des unités changé sur place (« Monter / Descendre ») : id de la structure du dessus → ses unités dans l'ordre. */
+  ordreUnites?: Record<string, number[]>;
   /** Les unités qui manquent dans l'organigramme, à envoyer (la DGRHAS les crée). */
   nouvellesUnites?: NouvelleUnite[];
   /** Ce que l'équipe note sur l'école (état, nom sur place, responsable, « terminée »), à envoyer. */
@@ -884,7 +891,7 @@ const apresPhotos = (e: Etat, r: { faites: Set<string>; refus: Map<string, strin
 });
 
 /** Ajouts sur l'école (bâtiments, salles, classes) en attente d'envoi. */
-const infraEnAttente = (e: Etat) => (e.infraChangements?.length ?? 0) + (e.nouveauxBatiments?.length ?? 0) + (e.nouvellesSalles?.length ?? 0) + (e.nouvellesClasses?.length ?? 0) + Object.keys(e.unitesVues ?? {}).length + Object.keys(e.unitesRenommees ?? {}).length + (e.nouvellesUnites?.filter((u) => !u.erreur).length ?? 0);
+const infraEnAttente = (e: Etat) => (e.infraChangements?.length ?? 0) + (e.nouveauxBatiments?.length ?? 0) + (e.nouvellesSalles?.length ?? 0) + (e.nouvellesClasses?.length ?? 0) + Object.keys(e.unitesVues ?? {}).length + Object.keys(e.unitesRenommees ?? {}).length + Object.keys(e.siglesRenommes ?? {}).length + Object.keys(e.ordreUnites ?? {}).length + (e.nouvellesUnites?.filter((u) => !u.erreur).length ?? 0);
 
 /**
  * L'organigramme vu sur place : les unités confirmées ou introuvables (constat sur chacune), puis
@@ -898,22 +905,43 @@ async function envoyerOrganigramme(e: Etat): Promise<Etat> {
     void _parti;
     etat = { ...etat, unitesVues: Object.keys(reste).length ? reste : undefined, paquet: { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, etat: x } : u)) } };
   }
-  // Le nouveau nom vaut tout de suite dans la base ; l'ancien est gardé (17/12/2026)
-  for (const [id, nom] of Object.entries(e.unitesRenommees ?? {})) {
-    await api.post(`/recensement/terrain/ecole/${id}/constat`, { nomSurPlace: nom, renommer: true });
-    const { [id]: _parti, ...reste } = etat.unitesRenommees ?? {};
+  // Le nouveau nom et le nouveau sigle valent tout de suite dans la base ; les anciens sont gardés (17-18/12/2026)
+  const sans = <T,>(r: Record<string, T> | undefined, id: string) => {
+    const { [id]: _parti, ...reste } = r ?? {};
     void _parti;
-    etat = { ...etat, unitesRenommees: Object.keys(reste).length ? reste : undefined, paquet: { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, nom } : u)) } };
+    return Object.keys(reste).length ? reste : undefined;
+  };
+  for (const id of new Set([...Object.keys(e.unitesRenommees ?? {}), ...Object.keys(e.siglesRenommes ?? {})])) {
+    const nom = e.unitesRenommees?.[id];
+    const sigle = e.siglesRenommes?.[id];
+    await api.post(`/recensement/terrain/ecole/${id}/constat`, { ...(nom ? { nomSurPlace: nom } : {}), ...(sigle !== undefined ? { sigleSurPlace: sigle } : {}), renommer: true });
+    etat = { ...etat, unitesRenommees: sans(etat.unitesRenommees, id), siglesRenommes: sans(etat.siglesRenommes, id), paquet: { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, ...(nom ? { nom } : {}), ...(sigle !== undefined ? { sigle: sigle || null } : {}) } : u)) } };
+  }
+  // L'ordre des unités (« Monter / Descendre », 18/12/2026) : vaut tout de suite
+  for (const [parent, ids] of Object.entries(e.ordreUnites ?? {})) {
+    await api.post(`/recensement/terrain/ecole/${parent}/ordre-unites`, { ids });
+    const rang = new Map(ids.map((x, k) => [x, k]));
+    const unites = [...(etat.paquet.unites ?? [])];
+    const places = unites.map((u, k) => (rang.has(u.id) ? k : -1)).filter((k) => k >= 0);
+    const ranges = places.map((k) => unites[k]).sort((a, b) => rang.get(a.id)! - rang.get(b.id)!);
+    places.forEach((k, i) => (unites[k] = ranges[i]));
+    etat = { ...etat, ordreUnites: sans(etat.ordreUnites, parent), paquet: { ...etat.paquet, unites } };
   }
   for (const u of e.nouvellesUnites ?? []) {
     try {
       await api.post("/recensement/terrain/ecoles-signalees", {
         cle: u.cle,
         nom: u.nom,
+        sigle: u.sigle || null,
         departementId: e.paquet.ecole.departementId,
         unite: { niveau: u.niveau, parentId: u.parent.startsWith("id:") ? Number(u.parent.slice(3)) : null, parentCle: u.parent.startsWith("cle:") ? u.parent.slice(4) : null },
       });
-      etat = { ...etat, nouvellesUnites: (etat.nouvellesUnites ?? []).filter((x) => x.cle !== u.cle) };
+      // (elle reste dans l'organigramme, « envoyée », jusqu'à ce que la DGRHAS la crée : 18/12/2026)
+      etat = {
+        ...etat,
+        nouvellesUnites: (etat.nouvellesUnites ?? []).filter((x) => x.cle !== u.cle),
+        paquet: { ...etat.paquet, unitesProposees: [...(etat.paquet.unitesProposees ?? []).filter((x) => x.cle !== u.cle), { cle: u.cle, nom: u.nom, sigle: u.sigle || null, niveau: u.niveau, parent: u.parent }] },
+      };
     } catch (err) {
       if (!refusParServeur(err)) throw err;
       etat = { ...etat, nouvellesUnites: (etat.nouvellesUnites ?? []).map((x) => (x.cle === u.cle ? { ...x, erreur: (err as Error).message } : x)) };
@@ -2523,22 +2551,37 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   const nouvelles = etat.nouvellesUnites ?? [];
   const vues = etat.unitesVues ?? {};
   const renommees = etat.unitesRenommees ?? {};
-  // « Renommer » : le nom tel qu'on le dit sur place (17/12/2026)
-  const [renommer, setRenommer] = useState<{ cle: string; nom: string } | null>(null);
+  const sigles = etat.siglesRenommes ?? {};
+  // Envoyées, pas encore créées par la DGRHAS : elles restent affichées (18/12/2026)
+  const envoyees = (p.unitesProposees ?? []).filter((x) => !nouvelles.some((n) => n.cle === x.cle));
+  // L'ordre des unités sous chaque structure, tel qu'on l'a rangé sur place (« Monter / Descendre »)
+  const ranger = (ordre: number[] | undefined, liste: UniteT[]) => {
+    if (!ordre) return liste;
+    const rang = (u: UniteT) => (ordre.includes(u.id) ? ordre.indexOf(u.id) : 1e9);
+    return [...liste].sort((a, b) => rang(a) - rang(b));
+  };
+  // « Renommer » : le nom et le sigle tels qu'on les dit sur place (17-18/12/2026)
+  const [renommer, setRenommer] = useState<{ cle: string; nom: string; sigle: string } | null>(null);
   const [erreurNom, setErreurNom] = useState<string | null>(null);
   const validerNom = () => {
     if (!renommer) return;
     const n = renommer.nom.replace(/\s+/g, " ").trim();
+    const sg = renommer.sigle.replace(/\s+/g, " ").trim();
     if (n.length < 3) return setErreurNom("Écrivez le nom tel qu’on le dit sur place.");
-    if (renommer.cle.startsWith("cle:")) setEtat((e) => ({ ...e, nouvellesUnites: (e.nouvellesUnites ?? []).map((u) => (u.cle === renommer.cle.slice(4) ? { ...u, nom: n } : u)) }));
+    if (sg.length > 30) return setErreurNom("Le sigle est trop long : 30 caractères au plus.");
+    if (renommer.cle.startsWith("cle:")) setEtat((e) => ({ ...e, nouvellesUnites: (e.nouvellesUnites ?? []).map((u) => (u.cle === renommer.cle.slice(4) ? { ...u, nom: n, sigle: sg || undefined } : u)) }));
     else {
       const id = renommer.cle.slice(3);
       setEtat((e) => {
-        const avant = (e.paquet.unites ?? []).find((u) => String(u.id) === id)?.nom ?? "";
+        const u = (e.paquet.unites ?? []).find((x) => String(x.id) === id);
         const { [id]: _a, ...reste } = e.unitesRenommees ?? {};
+        const { [id]: _b, ...resteSigles } = e.siglesRenommes ?? {};
         void _a;
-        const suite = avant.trim().toUpperCase() === n.toUpperCase() ? reste : { ...reste, [id]: n };
-        return { ...e, unitesRenommees: Object.keys(suite).length ? suite : undefined };
+        void _b;
+        // (de nouveau ce que dit la base : plus rien à envoyer)
+        const noms = (u?.nom ?? "").trim().toUpperCase() === n.toUpperCase() ? reste : { ...reste, [id]: n };
+        const sigs = (u?.sigle ?? "").trim().toUpperCase() === sg.toUpperCase() ? resteSigles : { ...resteSigles, [id]: sg };
+        return { ...e, unitesRenommees: Object.keys(noms).length ? noms : undefined, siglesRenommes: Object.keys(sigs).length ? sigs : undefined };
       });
     }
     setErreurNom(null);
@@ -2547,11 +2590,13 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   // « Ajouter une unité » s'ouvre dans une fenêtre : ce qu'elle est, son nom, de qui elle dépend (17/12/2026)
   const [ajout, setAjout] = useState(false);
   const [nom, setNom] = useState("");
+  const [sigleAjout, setSigleAjout] = useState("");
   const [niveau, setNiveau] = useState("SERVICE");
   const [parent, setParent] = useState(`id:${p.ecole.id}`);
   const [erreur, setErreur] = useState<string | null>(null);
   const ouvrirAjout = (sous?: string) => {
     setNom("");
+    setSigleAjout("");
     setErreur(null);
     setParent(sous ?? `id:${p.ecole.id}`);
     setAjout(true);
@@ -2560,16 +2605,45 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   const libelleNiveau = (c: string) => NIVEAUX_UNITE.find((x) => x.code === c)?.libelle ?? c;
   // L'arbre : les enfants de chaque unité (de la base, puis ajoutées ici)
   const enfants = (id: number | null, cle: string | null) => ({
-    base: id === null ? [] : unites.filter((u) => u.parentId === id),
+    base: id === null ? [] : ranger(etat.ordreUnites?.[String(id)], unites.filter((u) => u.parentId === id)),
     ajoutees: nouvelles.filter((n) => n.parent === (cle ? `cle:${cle}` : `id:${id}`)),
+    envoyees: envoyees.filter((n) => n.parent === (cle ? `cle:${cle}` : `id:${id}`)),
   });
+  // Monter ou descendre une unité parmi celles du même niveau (18/12/2026)
+  const deplacer = (cle: string, sens: -1 | 1) =>
+    setEtat((e) => {
+      if (cle.startsWith("cle:")) {
+        const l = [...(e.nouvellesUnites ?? [])];
+        const i = l.findIndex((x) => x.cle === cle.slice(4));
+        if (i < 0) return e;
+        const freres = l.map((x, k) => (x.parent === l[i].parent ? k : -1)).filter((k) => k >= 0);
+        const j = freres[freres.indexOf(i) + sens];
+        if (j === undefined) return e;
+        [l[i], l[j]] = [l[j], l[i]];
+        return { ...e, nouvellesUnites: l };
+      }
+      const id = Number(cle.slice(3));
+      const tout = e.paquet.unites ?? [];
+      const u = tout.find((x) => x.id === id);
+      if (!u) return e;
+      const serveur = tout.filter((x) => x.parentId === u.parentId).map((x) => x.id);
+      const ids = ranger(e.ordreUnites?.[String(u.parentId)], tout.filter((x) => x.parentId === u.parentId)).map((x) => x.id);
+      const i = ids.indexOf(id);
+      const j = i + sens;
+      if (j < 0 || j >= ids.length) return e;
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+      const { [String(u.parentId)]: _avant, ...reste } = e.ordreUnites ?? {};
+      void _avant;
+      const suite = ids.join() === serveur.join() ? reste : { ...reste, [String(u.parentId)]: ids };
+      return { ...e, ordreUnites: Object.keys(suite).length ? suite : undefined };
+    });
   const marquer = (id: number, x: "FONCTIONNE" | "NEXISTE_PAS") =>
     setEtat((e) => {
       const deja = (e.paquet.unites ?? []).find((u) => u.id === id)?.etat;
       const { [String(id)]: _avant, ...reste } = e.unitesVues ?? {};
       void _avant;
-      // (de nouveau ce qui est déjà envoyé : plus rien à envoyer)
-      const suite = deja === x ? reste : { ...reste, [String(id)]: x };
+      // (de nouveau ce qui est déjà envoyé, ou le même bouton touché une 2e fois : on annule)
+      const suite = deja === x || e.unitesVues?.[String(id)] === x ? reste : { ...reste, [String(id)]: x };
       return { ...e, unitesVues: Object.keys(suite).length ? suite : undefined };
     });
   const ajouter = () => {
@@ -2577,9 +2651,13 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
     if (n.length < 3) return setErreur("Écrivez le nom de l’unité tel qu’on le dit sur place.");
     const memeNom = (x: string) => x.trim().toUpperCase() === n.toUpperCase();
     if (unites.some((u) => memeNom(u.nom) || (u.sigle && memeNom(u.sigle))) || nouvelles.some((u) => memeNom(u.nom))) return setErreur(`« ${n} » est déjà dans la liste : confirmez-la au lieu de l’ajouter.`);
+    if (envoyees.some((u) => memeNom(u.nom))) return setErreur(`« ${n} » est déjà envoyée : la DGRHAS la crée au contrôle.`);
+    const sg = sigleAjout.replace(/\s+/g, " ").trim();
+    if (sg.length > 30) return setErreur("Le sigle est trop long : 30 caractères au plus.");
     setErreur(null);
-    setEtat((e) => ({ ...e, nouvellesUnites: [...(e.nouvellesUnites ?? []), { cle: `u${Date.now()}`, nom: n, niveau, parent }] }));
+    setEtat((e) => ({ ...e, nouvellesUnites: [...(e.nouvellesUnites ?? []), { cle: `u${Date.now()}`, nom: n, ...(sg ? { sigle: sg } : {}), niveau, parent }] }));
     setNom("");
+    setSigleAjout("");
     setAjout(false);
   };
   const retirer = (cle: string) =>
@@ -2596,10 +2674,10 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   const choixParents = [
     { valeur: `id:${p.ecole.id}`, libelle: `${p.ecole.sigle || p.ecole.nom} (la structure visitée)` },
     ...unites.filter((u) => (vues[u.id] ?? u.etat) !== "NEXISTE_PAS").map((u) => ({ valeur: `id:${u.id}`, libelle: `${"· ".repeat(u.niveau)}${nomDe(u)}` })),
-    ...nouvelles.map((u) => ({ valeur: `cle:${u.cle}`, libelle: `${u.nom} (ajoutée ici)` })),
+    ...nouvelles.map((u) => ({ valeur: `cle:${u.cle}`, libelle: `${u.sigle ? `${u.sigle} — ` : ""}${u.nom} (ajoutée ici)` })),
   ];
   // L'arbre dessiné (17/12/2026) : chaque unité avec ses agents (les siens et ceux de dessous)
-  type Noeud = { cle: string; id: number | null; nom: string; sigle: string | null; type: string; etat: string | null; aEnvoyer: boolean; nouvelle: boolean; erreur?: string; enfants: Noeud[]; agents: number; ids: number[] };
+  type Noeud = { cle: string; id: number | null; nom: string; sigle: string | null; type: string; etat: string | null; aEnvoyer: boolean; nouvelle: boolean; envoyee?: boolean; erreur?: string; enfants: Noeud[]; agents: number; ids: number[] };
   const directs = new Map<number | null, number>();
   const uniteDe = new Map(p.agents.map((a) => [a.id, a.uniteId ?? null]));
   for (const l of etat.lignes) if (!l.retire && !l.aussi) {
@@ -2608,13 +2686,14 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
     directs.set(u, (directs.get(u) ?? 0) + 1);
   }
   const construire = (id: number | null, cle: string | null): Noeud[] => {
-    const { base, ajoutees } = enfants(id, cle);
+    const { base, ajoutees, envoyees: parties } = enfants(id, cle);
     return [
       ...base.map((u) => {
         const sous = construire(u.id, null);
-        return { cle: `id:${u.id}`, id: u.id, nom: renommees[u.id] ?? u.nom, sigle: renommees[u.id] ? null : u.sigle, type: typeStructure(u.type ?? "").libelle, etat: vues[u.id] ?? u.etat ?? null, aEnvoyer: !!vues[u.id] || !!renommees[u.id], nouvelle: false, enfants: sous, agents: (directs.get(u.id) ?? 0) + sous.reduce((t, x) => t + x.agents, 0), ids: [u.id, ...sous.flatMap((x) => x.ids)] };
+        return { cle: `id:${u.id}`, id: u.id, nom: renommees[u.id] ?? u.nom, sigle: sigles[u.id] !== undefined ? sigles[u.id] || null : u.sigle, type: typeStructure(u.type ?? "").libelle, etat: vues[u.id] ?? u.etat ?? null, aEnvoyer: !!vues[u.id] || !!renommees[u.id] || sigles[u.id] !== undefined, nouvelle: false, enfants: sous, agents: (directs.get(u.id) ?? 0) + sous.reduce((t, x) => t + x.agents, 0), ids: [u.id, ...sous.flatMap((x) => x.ids)] };
       }),
-      ...ajoutees.map((u) => ({ cle: `cle:${u.cle}`, id: null, nom: u.nom, sigle: null, type: libelleNiveau(u.niveau), etat: null, aEnvoyer: true, nouvelle: true, erreur: u.erreur, enfants: construire(null, u.cle), agents: 0, ids: [] })),
+      ...ajoutees.map((u) => ({ cle: `cle:${u.cle}`, id: null, nom: u.nom, sigle: u.sigle || null, type: libelleNiveau(u.niveau), etat: null, aEnvoyer: true, nouvelle: true, erreur: u.erreur, enfants: construire(null, u.cle), agents: 0, ids: [] })),
+      ...parties.map((u) => ({ cle: `env:${u.cle}`, id: null, nom: u.nom, sigle: u.sigle, type: libelleNiveau(u.niveau), etat: null, aEnvoyer: false, nouvelle: true, envoyee: true, enfants: construire(null, u.cle), agents: 0, ids: [] })),
     ];
   };
   const sousRacine = construire(p.ecole.id, null);
@@ -2647,6 +2726,7 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
           <Users className="size-3.5" /> {n.agents}
         </span>
         {n.aEnvoyer && <span className="font-medium text-or-700">{n.nouvelle ? "nouvelle, à envoyer" : "à envoyer"}</span>}
+        {n.envoyee && <span className="font-medium text-or-700">envoyée, la DGRHAS la crée</span>}
         {!sommet && !n.nouvelle && !n.etat && <span>à confirmer</span>}
       </span>
     </button>
@@ -2673,7 +2753,7 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
     </ul>
   );
   return (
-    <Carte titre={`Organigramme (${unites.length + nouvelles.length} unité${unites.length + nouvelles.length > 1 ? "s" : ""})`}>
+    <Carte titre={`Organigramme (${unites.length + nouvelles.length + envoyees.length} unité${unites.length + nouvelles.length + envoyees.length > 1 ? "s" : ""})`}>
       <p className="mb-3 text-[13px] text-zinc-600">Avec le responsable : touchez chaque unité pour dire si elle existe vraiment ici, voir ses agents ou ajouter une unité dessous. N’inventez pas de niveau.</p>
       {/* Téléphone : l'arbre en colonne, chaque branche se déplie */}
       <div className="md:hidden">
@@ -2726,6 +2806,7 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
               {noeudChoisi.type} · {noeudChoisi.agents} agent{noeudChoisi.agents > 1 ? "s" : ""}{noeudChoisi.enfants.length ? ` · ${noeudChoisi.enfants.length} unité(s) dessous` : ""}
             </p>
             {noeudChoisi.erreur && <Alerte>{noeudChoisi.erreur}</Alerte>}
+            {noeudChoisi.envoyee && <p className="rounded-xl bg-or-50 p-3 text-[13px] text-or-800">Envoyée : la DGRHAS la crée au contrôle. Ensuite vous pourrez la renommer ou la déplacer.</p>}
             {noeudChoisi !== racine && !noeudChoisi.nouvelle && noeudChoisi.id !== null && (
               <div className="grid grid-cols-2 gap-2">
                 <button type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-semibold ring-1", noeudChoisi.etat === "FONCTIONNE" ? "bg-emerald-600 text-white ring-emerald-600" : "bg-white ring-zinc-200")} onClick={() => marquer(noeudChoisi.id!, "FONCTIONNE")}>
@@ -2734,6 +2815,11 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
                 <button type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-semibold ring-1", noeudChoisi.etat === "NEXISTE_PAS" ? "bg-rouge-600 text-white ring-rouge-600" : "bg-white ring-zinc-200")} onClick={() => marquer(noeudChoisi.id!, "NEXISTE_PAS")}>
                   N’existe pas ici
                 </button>
+                {noeudChoisi.etat === "NEXISTE_PAS" && (
+                  <p className="col-span-2 rounded-xl bg-rouge-50 p-3 text-[13px] text-rouge-700">
+                    Barrée ici. Après l’envoi, la DGRHAS la retire de l’organigramme au contrôle, quand plus aucun agent ni aucune unité n’y est rattaché.{vues[noeudChoisi.id!] ? " Touchez de nouveau le bouton rouge pour annuler." : ""}
+                  </p>
+                )}
               </div>
             )}
             <div className="grid gap-2">
@@ -2742,18 +2828,37 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
                   <Users /> {noeudChoisi === racine ? `Voir les ${noeudChoisi.agents} agents de toute la structure` : noeudChoisi.agents === 1 ? "Voir son agent" : `Voir ses ${noeudChoisi.agents} agents`}
                 </Bouton>
               )}
-              {noeudChoisi.etat !== "NEXISTE_PAS" && (
+              {noeudChoisi !== racine && !noeudChoisi.envoyee && (() => {
+                // (sa place parmi les unités du même niveau)
+                const freres = tous(racine).find((x) => x.enfants.some((y) => y.cle === noeudChoisi.cle))?.enfants.filter((y) => !y.envoyee && y.nouvelle === noeudChoisi.nouvelle) ?? [];
+                const i = freres.findIndex((y) => y.cle === noeudChoisi.cle);
+                if (freres.length < 2) return null;
+                return (
+                  <div>
+                    <p className="mb-1.5 text-[13px] text-zinc-600">Sa place dans l’organigramme : {i + 1}{i ? "e" : "re"} sur {freres.length}</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Bouton disabled={i === 0} onClick={() => deplacer(noeudChoisi.cle, -1)}>
+                        <ArrowUp /> Monter
+                      </Bouton>
+                      <Bouton disabled={i === freres.length - 1} onClick={() => deplacer(noeudChoisi.cle, 1)}>
+                        <ArrowDown /> Descendre
+                      </Bouton>
+                    </div>
+                  </div>
+                );
+              })()}
+              {noeudChoisi.etat !== "NEXISTE_PAS" && !noeudChoisi.envoyee && (
                 <Bouton onClick={() => (setChoisie(null), ouvrirAjout(noeudChoisi.cle))}>
                   <Plus /> Ajouter une unité dessous
                 </Bouton>
               )}
-              {noeudChoisi !== racine && noeudChoisi.etat !== "NEXISTE_PAS" && (
-                <Bouton onClick={() => (setChoisie(null), setErreurNom(null), setRenommer({ cle: noeudChoisi.cle, nom: noeudChoisi.nom }))}>
-                  <PenLine /> Renommer
+              {noeudChoisi !== racine && noeudChoisi.etat !== "NEXISTE_PAS" && !noeudChoisi.envoyee && (
+                <Bouton onClick={() => (setChoisie(null), setErreurNom(null), setRenommer({ cle: noeudChoisi.cle, nom: noeudChoisi.nom, sigle: noeudChoisi.sigle ?? "" }))}>
+                  <PenLine /> Renommer ou changer le sigle
                 </Bouton>
               )}
-              {noeudChoisi.nouvelle && (
-                <Bouton onClick={() => (setChoisie(null), retirer(noeudChoisi.cle.slice(4)))}>
+              {noeudChoisi.nouvelle && !noeudChoisi.envoyee && (
+                <Bouton variante="danger" onClick={() => (setChoisie(null), retirer(noeudChoisi.cle.slice(4)))}>
                   <X /> Retirer (pas encore envoyée)
                 </Bouton>
               )}
@@ -2768,7 +2873,11 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
             Son nom, tel qu’on le dit sur place
             <Saisie autoFocus className="mt-1 h-12 w-full text-[16px]" value={renommer?.nom ?? ""} onChange={(e) => setRenommer((r) => (r ? { ...r, nom: e.target.value } : r))} />
           </label>
-          <p className="text-[13px] text-zinc-500">Le nouveau nom vaut dès l’envoi ; l’ancien reste connu pour la recherche.</p>
+          <label className="block text-[13px] font-medium text-zinc-700">
+            Son sigle (laissez vide s’il n’en a pas)
+            <Saisie className="mt-1 h-12 w-full text-[16px] uppercase" value={renommer?.sigle ?? ""} onChange={(e) => setRenommer((r) => (r ? { ...r, sigle: e.target.value.toUpperCase() } : r))} placeholder="Ex. : SAF" />
+          </label>
+          <p className="text-[13px] text-zinc-500">Le nouveau nom et le sigle valent dès l’envoi ; les anciens restent connus pour la recherche.</p>
           <div className="grid grid-cols-2 gap-2">
             <Bouton onClick={() => setRenommer(null)}>Annuler</Bouton>
             <Bouton variante="principal" onClick={validerNom}>
@@ -2795,7 +2904,11 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
             <Saisie autoFocus className="mt-1 h-12 w-full text-[16px]" value={nom} onChange={(e) => setNom(e.target.value)} placeholder={niveau === "DIRECTION" ? "Ex. : Direction des examens" : niveau === "BUREAU" ? "Ex. : Bureau du courrier" : niveau === "SECRETARIAT" ? "Ex. : Secrétariat du directeur" : "Ex. : Service de la solde"} />
           </label>
           <label className="block text-[13px] font-medium text-zinc-700">
-            3. Elle dépend de
+            3. Son sigle (laissez vide s’il n’en a pas)
+            <Saisie className="mt-1 h-12 w-full text-[16px] uppercase" value={sigleAjout} onChange={(e) => setSigleAjout(e.target.value.toUpperCase())} placeholder={niveau === "DIRECTION" ? "Ex. : DEC" : niveau === "BUREAU" ? "Ex. : BC" : "Ex. : SS"} />
+          </label>
+          <label className="block text-[13px] font-medium text-zinc-700">
+            4. Elle dépend de
             <Liste className="mt-1 h-12 w-full text-[15px]" value={parent} onChange={(e) => setParent(e.target.value)} options={choixParents} />
           </label>
           <p className="text-[12px] text-zinc-500">Elle part au contrôle : la DGRHAS la crée. En attendant, recensez ses agents dans l’unité au-dessus et cochez « Unité à vérifier ».</p>
@@ -3063,9 +3176,9 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
         if (apres.refusChangements?.length) erreurs = [...erreurs, ...apres.refusChangements];
       }
-      if (etat.unitesVues || etat.unitesRenommees || etat.nouvellesUnites?.length) {
+      if (etat.unitesVues || etat.unitesRenommees || etat.siglesRenommes || etat.ordreUnites || etat.nouvellesUnites?.length) {
         const apres = await envoyerOrganigramme(etat);
-        setEtat((e) => ({ ...e, unitesVues: apres.unitesVues, unitesRenommees: apres.unitesRenommees, nouvellesUnites: apres.nouvellesUnites, paquet: { ...e.paquet, unites: apres.paquet.unites } }));
+        setEtat((e) => ({ ...e, unitesVues: apres.unitesVues, unitesRenommees: apres.unitesRenommees, siglesRenommes: apres.siglesRenommes, ordreUnites: apres.ordreUnites, nouvellesUnites: apres.nouvellesUnites, paquet: { ...e.paquet, unites: apres.paquet.unites, unitesProposees: apres.paquet.unitesProposees } }));
         const refus = (apres.nouvellesUnites ?? []).filter((x) => x.erreur);
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
       }
@@ -3341,7 +3454,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                     { code: "salles" as const, icone: <DoorOpen />, libelle: "Salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
                     { code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` },
                   ]
-                : [{ code: "organigramme" as const, icone: <Network />, libelle: "Organigramme", detail: `${(p.unites?.length ?? 0) + (etat.nouvellesUnites?.length ?? 0)} unité(s) : directions, services, bureaux` }]),
+                : [{ code: "organigramme" as const, icone: <Network />, libelle: "Organigramme", detail: `${(p.unites?.length ?? 0) + (etat.nouvellesUnites?.length ?? 0) + (p.unitesProposees?.filter((x) => !etat.nouvellesUnites?.some((n) => n.cle === x.cle)).length ?? 0)} unité(s) : directions, services, bureaux` }]),
               ...(p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: estEcole ? "Horaires de l’école" : "Jours et horaires de travail", detail: estEcole ? "heures de début et de fin" : "arrivée, départ, pause" }] : []),
               { code: "adresse" as const, icone: <MapPin />, libelle: "Quartier et adresse", detail: "pour la retrouver" },
               { code: "position" as const, icone: <MapPinned />, libelle: "Position sur la carte", detail: p.ecole.latitude !== null && p.ecole.latitude !== undefined ? "déjà prise" : etat.positions.ecole ? "prise, à envoyer" : "pas encore prise" },
@@ -4899,7 +5012,7 @@ function useServiceHorsLigne() {
 
 /* ------------------------------ Les enfants ------------------------------ */
 
-/** Un enfant : son nom, sa date ; le reste de sa ligne en base (père, mère) est gardé tel quel. */
+/** Un enfant : son nom, sa date ; le reste de sa ligne en base (père, mère, à charge) est gardé tel quel. */
 interface Enfant {
   nom: string;
   date: string;
@@ -5011,6 +5124,24 @@ function ListeEnfants({ valeur, maj, auto, actes }: { valeur: string; maj: (v: s
           <button type="button" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" aria-label={`Retirer l’enfant ${i + 1}`} onClick={() => enlever(i)}>
             <Trash2 className="size-4" />
           </button>
+          {/* Enfant à charge (utile à la solde, 18/12/2026) : la 3e case après le nom et la date */}
+          <div className="order-last col-span-2 col-start-2 flex items-center gap-2 sm:col-span-3">
+            <span className="text-[13px] text-zinc-600">Enfant à charge ?</span>
+            {(["OUI", "NON"] as const).map((x) => {
+              const choisi = (e.reste[2] ?? "").trim().toUpperCase() === x;
+              return (
+                <button
+                  key={x}
+                  type="button"
+                  aria-pressed={choisi}
+                  onClick={() => changer(i, { reste: [e.reste[0] ?? "", e.reste[1] ?? "", choisi ? "" : x, ...e.reste.slice(3)] })}
+                  className={cx("h-9 min-w-16 cursor-pointer rounded-lg px-3 text-[13px] font-medium ring-1", choisi ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-700 ring-zinc-200 active:bg-zinc-100")}
+                >
+                  {x === "OUI" ? "Oui" : "Non"}
+                </button>
+              );
+            })}
+          </div>
           {actes && e.nom.trim() && (
             <div className="order-last col-span-2 col-start-2 sm:col-span-3">
               {(() => {

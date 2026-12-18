@@ -26,7 +26,7 @@ interface EcoleVue {
   responsable: string | null;
   telephone: string | null;
   observation: string | null;
-  proposition: { nom?: string; nature?: string | null; cycle?: string | null; localite?: string | null; agentsSurPlace?: number | null; latitude?: number | null; longitude?: number | null; unite?: { niveau?: string; parentNom?: string } | null } | null;
+  proposition: { nom?: string; sigle?: string | null; nature?: string | null; cycle?: string | null; localite?: string | null; agentsSurPlace?: number | null; latitude?: number | null; longitude?: number | null; unite?: { niveau?: string; parentNom?: string } | null } | null;
   corrections: { code: string; libelle: string; avant: string; apres: string }[];
   distanceKm: number | null;
   positionEquipe: { latitude: number; longitude: number } | null;
@@ -124,7 +124,7 @@ export function EcolesAuControle() {
                     </Link>
                   ) : uniteProposee ? (
                     <span className="font-medium">
-                      Unité qui manque : {g.proposition?.nom} ({NIVEAUX_UNITE[g.proposition?.unite?.niveau ?? ""] ?? "unité"}), sous {g.proposition?.unite?.parentNom ?? "?"}
+                      Unité qui manque : {g.proposition?.sigle ? `${g.proposition.sigle} — ` : ""}{g.proposition?.nom} ({NIVEAUX_UNITE[g.proposition?.unite?.niveau ?? ""] ?? "unité"}), sous {g.proposition?.unite?.parentNom ?? "?"}
                     </span>
                   ) : (
                     <span className="font-medium">
