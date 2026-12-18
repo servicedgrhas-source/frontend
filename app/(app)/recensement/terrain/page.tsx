@@ -4462,6 +4462,9 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, actes }: { c:
         ))}
       </select>
     );
+  // Sur le téléphone, une date se choisit jour, mois, année, chacun dans sa fenêtre (18/12/2026) ;
+  // elle s'enregistre comme avant (AAAA-MM-JJ)
+  if (c.type === "DATE" && grande) return <ChoixDate valeur={v} maj={maj} titre={c.libelle} commun={commun} manque={manque} change={change} naissance={c.code === "DATE_NAISSANCE"} />;
   return (
     <input
       {...commun}
@@ -4480,6 +4483,112 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, actes }: { c:
 /** Le poste de chef de l'agent, écrit par sa nomination : on le voit, il n'y a rien à remplir. */
 function PosteDeChef({ poste }: { poste: string }) {
   return <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">Nommé : {poste} (vient de la nomination, rien à remplir)</span>;
+}
+
+const MOIS_ANNEE = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+/** Jours du mois (m de 1 à 12) ; sans année, février garde son 29. */
+const joursDuMois = (m: number | null, a: number | null) => (m ? new Date(a ?? 2000, m, 0).getDate() : 31);
+type MorceauxDate = { j: number | null; m: number | null; a: number | null };
+const lireDate = (v: string): MorceauxDate => {
+  const x = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || "");
+  return x ? { j: +x[3], m: +x[2], a: +x[1] } : { j: null, m: null, a: null };
+};
+
+/**
+ * Une date choisie comme sur un téléphone Android (18/12/2026) : trois cases Jour, Mois, Année ; chacune
+ * ouvre sa fenêtre (les jours du mois choisi, les 12 mois, les années). Seul l'affichage change : la
+ * date s'enregistre comme avant, AAAA-MM-JJ, dès que les trois sont choisis.
+ */
+function ChoixDate({ valeur, maj, titre, commun, manque, change, naissance, enfant }: { valeur: string; maj: (v: string) => void; titre: string; commun?: Record<string, unknown>; manque?: boolean; change?: boolean; naissance?: boolean; enfant?: boolean }) {
+  const [p, setP] = useState<MorceauxDate>(() => lireDate(valeur));
+  const [vu, setVu] = useState(valeur);
+  if (valeur !== vu) {
+    setVu(valeur);
+    setP(lireDate(valeur));
+  }
+  const [ouvert, setOuvert] = useState<"j" | "m" | "a" | null>(null);
+  const cette = new Date().getFullYear();
+  const annees = useMemo(() => Array.from({ length: cette + 1 - 1920 }, (_, i) => cette - i), [cette]);
+  const choisie = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (ouvert) choisie.current?.scrollIntoView({ block: "center" });
+  }, [ouvert]);
+  const poser = (n: Partial<MorceauxDate>) => {
+    const x = { ...p, ...n };
+    // Un 31 qui n'existe plus dans le mois choisi devient le dernier jour du mois
+    if (x.j && x.j > joursDuMois(x.m, x.a)) x.j = joursDuMois(x.m, x.a);
+    setP(x);
+    if (x.j && x.m && x.a) maj(`${x.a}-${String(x.m).padStart(2, "0")}-${String(x.j).padStart(2, "0")}`);
+    // La case suivante s'ouvre seule tant qu'il en manque une
+    setOuvert(!x.m ? "m" : !x.a ? "a" : !x.j ? "j" : null);
+  };
+  const vider = () => {
+    setP({ j: null, m: null, a: null });
+    setOuvert(null);
+    if (valeur) maj("");
+  };
+  // Pas d'année choisie : on montre d'abord celles d'un adulte en âge de travailler (ou d'un enfant)
+  const anneeVue = p.a ?? (naissance ? (enfant ? cette - 10 : cette - 35) : cette);
+  const bouton = (quoi: "j" | "m" | "a", libelle: string, texte: string | null) => (
+    <button
+      type="button"
+      onClick={() => setOuvert(quoi)}
+      aria-label={`${titre} : ${libelle.toLowerCase()}`}
+      className={cx(
+        "flex h-11 min-w-0 cursor-pointer flex-col justify-center rounded-md border px-2 text-left leading-tight",
+        change ? "border-or-300 bg-or-50" : manque && !texte ? "border-2 border-rouge-500 bg-rouge-50" : "border-zinc-200 bg-white",
+      )}
+    >
+      <span className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">{libelle}</span>
+      <span className={cx("truncate text-[15px]", texte ? "text-encre" : "text-zinc-400")}>{texte ?? "—"}</span>
+    </button>
+  );
+  const case_ = (actif: boolean) => cx("flex h-12 cursor-pointer items-center justify-center rounded-lg border text-[15px]", actif ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50");
+  return (
+    <div {...commun} className="grid w-full grid-cols-[1fr_1.7fr_1.2fr] gap-1.5">
+      {bouton("j", "Jour", p.j ? String(p.j) : null)}
+      {bouton("m", "Mois", p.m ? MOIS_ANNEE[p.m - 1] : null)}
+      {bouton("a", "Année", p.a ? String(p.a) : null)}
+      {ouvert && (
+        <FeuilleBas titre={`${titre} : ${ouvert === "j" ? "le jour" : ouvert === "m" ? "le mois" : "l’année"}`} fermer={() => setOuvert(null)}>
+          <div className="space-y-3">
+            {ouvert === "j" && (
+              <div className="grid grid-cols-7 gap-1.5">
+                {Array.from({ length: joursDuMois(p.m, p.a) }, (_, i) => i + 1).map((j) => (
+                  <button key={j} type="button" ref={p.j === j ? choisie : undefined} onClick={() => poser({ j })} className={case_(p.j === j)}>
+                    {j}
+                  </button>
+                ))}
+              </div>
+            )}
+            {ouvert === "m" && (
+              <div className="grid grid-cols-3 gap-1.5">
+                {MOIS_ANNEE.map((nom, i) => (
+                  <button key={nom} type="button" ref={p.m === i + 1 ? choisie : undefined} onClick={() => poser({ m: i + 1 })} className={case_(p.m === i + 1)}>
+                    {nom}
+                  </button>
+                ))}
+              </div>
+            )}
+            {ouvert === "a" && (
+              <div className="grid max-h-[55vh] grid-cols-4 gap-1.5 overflow-y-auto">
+                {annees.map((a) => (
+                  <button key={a} type="button" ref={a === anneeVue ? choisie : undefined} onClick={() => poser({ a })} className={case_(p.a === a)}>
+                    {a}
+                  </button>
+                ))}
+              </div>
+            )}
+            {(p.j || p.m || p.a) && (
+              <button type="button" className="cursor-pointer text-[13px] text-zinc-500 underline" onClick={vider}>
+                Effacer la date
+              </button>
+            )}
+          </div>
+        </FeuilleBas>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -4893,14 +5002,9 @@ function ListeEnfants({ valeur, maj, auto, actes }: { valeur: string; maj: (v: s
             onChange={(x) => changer(i, { nom: x.target.value.toUpperCase() })}
             onKeyDown={(x) => x.key === "Enter" && (x.preventDefault(), x.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]')?.focus())}
           />
-          <input
-            type="date"
-            className="order-last col-start-2 h-11 rounded-md border border-zinc-200 px-2 text-[14px] outline-none focus:border-marque-500 sm:order-none sm:col-start-auto"
-            value={e.date}
-            aria-label={`Enfant ${i + 1} : date de naissance`}
-            onChange={(x) => changer(i, { date: x.target.value })}
-            onKeyDown={(x) => x.key === "Enter" && (x.preventDefault(), ajouter())}
-          />
+          <div className="order-last col-start-2 sm:order-none sm:col-start-auto">
+            <ChoixDate valeur={e.date} maj={(d) => changer(i, { date: d })} titre={`Enfant ${i + 1} : date de naissance`} naissance enfant />
+          </div>
           <button type="button" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" aria-label={`Retirer l’enfant ${i + 1}`} onClick={() => enlever(i)}>
             <Trash2 className="size-4" />
           </button>
@@ -5036,6 +5140,10 @@ function ListeTableau({ c, valeur, maj }: { c: Colonne; valeur: string; maj: (v:
                       </option>
                     ))}
                   </select>
+                ) : k.type === "DATE" ? (
+                  <div className="mt-1">
+                    <ChoixDate valeur={versIso(x[m] ?? "")} maj={(d) => changer(i, m, d)} titre={k.libelle} />
+                  </div>
                 ) : (
                   <input
                     type={k.type === "DATE" ? "date" : "text"}
