@@ -2,6 +2,7 @@
 
 import { ArrowLeft, ArrowRight, BellRing, Building2, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
+import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
 import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
@@ -4444,7 +4445,9 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, actes }: { c:
   // Les autres tableaux (grades successifs, affectations successives, 18/12/2026) : une ligne chacun
   if (c.type === "TABLEAU") return <CaseTableau c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} />;
   // Grade, spécialité, fonction : choisis dans une liste qui monte du bas, avec une recherche
-  if (c.choix?.length)
+  // Nationalité, lieu de naissance : proposés par l'application même si l'école a été téléchargée avant
+  // le 18/12/2026 (sa fiche n'a pas ces listes) ; une autre valeur reste possible
+  if (c.choix?.length || (PROPOSITIONS_TERRAIN[c.code] && c.type === "TEXTE"))
     return (
       <>
         <CaseChoix c={c} valeur={v} maj={maj} classe={cls} grande={grande} commun={commun} manque={manque} />
@@ -4598,7 +4601,7 @@ function ChoixDate({ valeur, maj, titre, commun, manque, change, naissance, enfa
 function CaseChoix({ c, valeur, maj, classe, grande, commun, manque }: { c: Colonne; valeur: string; maj: (v: string) => void; classe: string; grande?: boolean; commun: Record<string, unknown>; manque: boolean }) {
   const [ouvert, setOuvert] = useState(false);
   const [q, setQ] = useState("");
-  const liste = useMemo(() => c.choix ?? [], [c.choix]);
+  const liste = useMemo(() => (c.choix?.length ? c.choix : (PROPOSITIONS_TERRAIN[c.code] ?? [])), [c.choix, c.code]);
   const index = useMemo(() => liste.map((o) => ({ item: o, prepare: preparer(`${o.libelle} ${o.detail ?? ""}`) })), [liste]);
   const trouves = q.trim().length >= 1 ? chercher(q, index, 60, false, 0.45).map((x) => x.item) : liste;
   const tape = q.replace(/\s+/g, " ").trim();
