@@ -50,6 +50,8 @@ export interface ChampFiche {
   terrain?: boolean | null;
 }
 /** Rubriques qui se remplissent toutes seules sur le terrain (structure, bureau, constat, nomination). */
+/** Demandées sur le terrain même si la fiche les dit facultatives (même liste que le serveur). */
+export const EXIGEES_TERRAIN = ["TELEPHONE_1", "FONCTION", "ENFANTS"];
 export const AUTOMATIQUES_TERRAIN = ["LIEU_SERVICE", "VILLE", "DIRECTION_GENERALE", "DIRECTION_CENTRALE", "SERVICE", "BUREAU", "DEPARTEMENT", "INSPECTION", "POSITION", "FONCTION_STRUCTURE"];
 /** Types que le formulaire du terrain sait faire remplir. */
 export const TYPES_TERRAIN = ["TEXTE", "NOMBRE", "DATE", "LISTE", "TELEPHONE", "EMAIL", "TABLEAU"];

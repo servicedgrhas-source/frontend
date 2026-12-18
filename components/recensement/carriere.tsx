@@ -405,7 +405,7 @@ export function Situation({ d }: { d: DossierCarriere }) {
       : ["FONCTIONNAIRE", "CONTRACTUEL"].includes(d.agent.statut)
         ? [{ l: "Départ à la retraite", v: <span className="text-zinc-500">à calculer : date de naissance ou âge de la catégorie manquant</span> }]
         : []),
-    { l: "Fonction", v: val("FONCTION") ?? "—" },
+    { l: "Profession (métier)", v: val("FONCTION") ?? "—" },
     { l: "Lieu de service", v: val("LIEU_SERVICE") ?? "—" },
     {
       l: "Position",

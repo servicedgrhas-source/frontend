@@ -13,7 +13,7 @@ import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, 
 import { api, APPAREIL_EFFACE, ErreurApi } from "@/lib/api";
 import { CYCLES } from "@/lib/ecoles";
 import { typeStructure } from "@/lib/structures";
-import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet } from "@/components/recensement/emploi-du-temps-terrain";
+import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noterServeur, surAvantEffacement } from "@/lib/coffre-terrain";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
@@ -644,11 +644,12 @@ async function envoyerConstatEcole(e: Etat): Promise<Etat> {
       ecole: {
         ...e.paquet.ecole,
         constat: {
-          etat: c.etat ?? avant?.etat ?? null,
-          nomSurPlace: vide(c.nomSurPlace) ?? avant?.nomSurPlace ?? null,
-          responsable: vide(c.responsable) ?? avant?.responsable ?? null,
-          telephone: vide(c.telephone) ?? avant?.telephone ?? null,
-          observation: vide(c.observation) ?? avant?.observation ?? null,
+          // (une case vidée reste vide : l'ancien texte ne revient pas, 18/12/2026)
+          etat: c.etat !== undefined ? c.etat || null : (avant?.etat ?? null),
+          nomSurPlace: c.nomSurPlace !== undefined ? vide(c.nomSurPlace) : (avant?.nomSurPlace ?? null),
+          responsable: c.responsable !== undefined ? vide(c.responsable) : (avant?.responsable ?? null),
+          telephone: c.telephone !== undefined ? vide(c.telephone) : (avant?.telephone ?? null),
+          observation: c.observation !== undefined ? vide(c.observation) : (avant?.observation ?? null),
           termineeLe: c.terminee === undefined ? (avant?.termineeLe ?? null) : c.terminee ? new Date().toISOString() : null,
           par: "vous",
           le: new Date().toISOString(),
@@ -696,7 +697,6 @@ interface ChangementInfra {
   id: number;
   nom?: string;
   supprimer?: boolean;
-  erreur?: string;
 }
 
 /**
@@ -717,14 +717,25 @@ function changerInfra(e: Etat, c: ChangementInfra): Etat {
     else if (c.quoi === "salle") paquet = { ...p, listeSalles: (p.listeSalles ?? []).map((x) => (x.id === c.id ? { ...x, nom } : x)) };
     else paquet = { ...p, listeClasses: (p.listeClasses ?? []).map((x) => (x.id === c.id ? { ...x, nom } : x)) };
   }
+  // Ce qui attend l'envoi et le désigne suit aussi (sinon le serveur le refuserait) : une salle notée
+  // dans ce bâtiment, une classe notée dans cette salle, les heures de cours dans cette classe
+  let suite: Etat = { ...e, paquet };
+  if (c.supprimer && c.quoi === "batiment") suite = { ...suite, nouvellesSalles: (e.nouvellesSalles ?? []).map((x) => (x.batiment === `id:${c.id}` ? { ...x, batiment: "" } : x)) };
+  if (c.supprimer && c.quoi === "salle") suite = { ...suite, nouvellesClasses: (e.nouvellesClasses ?? []).map((x) => (x.salle === `id:${c.id}` ? { ...x, salle: "" } : x)) };
+  if (c.supprimer && c.quoi === "classe") {
+    const sans = (pl?: Record<string, Plage[]>) => (pl ? Object.fromEntries(Object.entries(pl).map(([k, l]) => [k, l.filter((x) => x.classeId !== c.id)])) : pl);
+    if (paquet.edt) suite = { ...suite, paquet: { ...paquet, edt: { ...paquet.edt, plages: sans(paquet.edt.plages) ?? {} } } };
+    if (e.edt?.plages) suite = { ...suite, edt: { ...e.edt, plages: sans(e.edt.plages) } };
+  }
   // (un seul changement par élément : supprimer efface un renommage en attente)
   const autres = (e.infraChangements ?? []).filter((x) => !(x.quoi === c.quoi && x.id === c.id));
-  return { ...e, paquet, infraChangements: [...autres, { quoi: c.quoi, id: c.id, ...(c.supprimer ? { supprimer: true } : { nom: c.nom }) }] };
+  return { ...suite, infraChangements: [...autres, { quoi: c.quoi, id: c.id, ...(c.supprimer ? { supprimer: true } : { nom: c.nom }) }] };
 }
 
-async function envoyerChangementsInfra(e: Etat): Promise<{ etat: Etat; coupure: unknown }> {
+async function envoyerChangementsInfra(e: Etat): Promise<{ etat: Etat; coupure: unknown; refus: string[] }> {
   let etat = e;
   let coupure: unknown = null;
+  const refus: string[] = [];
   const liste = e.infraChangements ?? [];
   const r = await parSix(liste, (c) => api.post(`/recensement/terrain/ecole/${e.paquet.ecole.id}/${c.quoi}/${c.id}`, c.supprimer ? { supprimer: true } : { nom: c.nom }));
   liste.forEach((c, k) => {
@@ -732,13 +743,18 @@ async function envoyerChangementsInfra(e: Etat): Promise<{ etat: Etat; coupure: 
     const pareil = (y: ChangementInfra) => y.quoi === c.quoi && y.id === c.id;
     // (déjà supprimé par quelqu'un d'autre : rien à refaire)
     if (x.ok || (x.erreur instanceof ErreurApi && x.erreur.statut === 404)) etat = { ...etat, infraChangements: (etat.infraChangements ?? []).filter((y) => !pareil(y)) };
-    else if (refusParServeur(x.erreur)) etat = { ...etat, infraChangements: (etat.infraChangements ?? []).map((y) => (pareil(y) ? { ...y, erreur: (x.erreur as Error).message } : y)) };
-    else coupure ??= x.erreur;
+    // Refusé : le renvoyer toutes les 2 minutes n'y changerait rien. Il sort de la file, le motif est
+    // dit ; « Recharger » remet l'école comme le serveur la connaît.
+    else if (refusParServeur(x.erreur)) {
+      etat = { ...etat, infraChangements: (etat.infraChangements ?? []).filter((y) => !pareil(y)) };
+      const quoi = { batiment: "Bâtiment", salle: "Salle", classe: "Classe" }[c.quoi];
+      refus.push(`${quoi} ${c.supprimer ? "non supprimé(e)" : `non renommé(e) « ${c.nom} »`} : ${(x.erreur as Error).message} (touchez « Recharger » pour revoir l’école)`);
+    } else coupure ??= x.erreur;
   });
-  return { etat, coupure };
+  return { etat, coupure, refus };
 }
 
-async function envoyerBatiments(e: Etat): Promise<Etat> {
+async function envoyerBatiments(e: Etat): Promise<Etat & { refusChangements?: string[] }> {
   const ecole = e.paquet.ecole.id;
   // Une coupure du réseau : ce qui est parti est gardé ; le reste repartira (le serveur
   // reconnaît un renvoi : pas de doublon)
@@ -800,7 +816,7 @@ async function envoyerBatiments(e: Etat): Promise<Etat> {
     else coupure ??= y.erreur;
   });
   if (coupure) throw coupure;
-  return etat;
+  return { ...etat, refusChangements: ch.refus };
 }
 /** L'image gardée en texte (data:…;base64,…) redevient un fichier (sans fetch : la page l'interdit). */
 function enOctets(image: string): Uint8Array<ArrayBuffer> {
@@ -983,7 +999,15 @@ function rangerPaquet(brut: PaquetBase, dansMission: boolean): boolean {
   const presents = new Set(p.agents.map((a) => a.id));
   const lignes = [...attente.filter((l) => l.agentId === null || !presents.has(l.agentId)), ...p.agents.map((a) => parAgent.get(a.id) ?? nouvelleLigne(p, a))];
   // (tout ce qui attend l'envoi est gardé : positions, infrastructure, constat, adresse, emploi du temps…)
-  ecrire(`ecole:${id}`, { ...deja, paquet: p, lignes } satisfies Etat);
+  // Ce qui attend et se voit dans l'école elle-même est remis sur la version reprise (18/12/2026) :
+  // les heures notées, les bâtiments, salles, classes renommés ou supprimés
+  const heures = deja.edt?.plages;
+  const avant = deja.paquet.edt;
+  const reglages = deja.edt?.reglages && avant ? { jours: avant.jours, creneaux: avant.creneaux, horaires: avant.horaires, heuresEnseignant: avant.heuresEnseignant, propres: true } : {};
+  const paquet = (heures || deja.edt?.reglages) && p.edt ? { ...p, edt: { ...p.edt, ...reglages, plages: { ...p.edt.plages, ...heures } } } : p;
+  let suite: Etat = { ...deja, paquet, lignes, infraChangements: undefined };
+  for (const c of deja.infraChangements ?? []) suite = changerInfra(suite, c);
+  ecrire(`ecole:${id}`, suite satisfies Etat);
   return true;
 }
 
@@ -2167,6 +2191,8 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
   const choixBatiments = [...p.batiments.map((b) => ({ valeur: `id:${b.id}`, libelle: b.nom })), ...nb.map((b) => ({ valeur: `cle:${b.cle}`, libelle: `${b.nom} (ajouté ici)` }))];
   const choixSalles = [...salles.map((x) => ({ valeur: `id:${x.id}`, libelle: x.nom })), ...ns.map((x) => ({ valeur: `cle:${x.cle}`, libelle: `${x.nom} (ajoutée ici)` }))];
   const nomBatiment = (id: number | null) => p.batiments.find((b) => b.id === id)?.nom;
+  // Les noms déjà pris, par sorte (renommer : pas deux fois le même nom)
+  const noms = { batiment: [...p.batiments, ...nb].map((x) => x.nom), salle: [...salles, ...ns].map((x) => x.nom), classe: [...classes, ...nc].map((x) => x.nom) };
   const nomSalle = (id: number | null) => salles.find((x) => x.id === id)?.nom;
   const eleves = classes.reduce((n, c) => n + (c.effectif ?? 0), 0) + nc.reduce((n, c) => n + (Number(c.effectif) || 0), 0);
   const filles = classes.reduce((n, c) => n + (c.effectifFilles ?? 0), 0) + nc.reduce((n, c) => n + (Number(c.effectifFilles) || 0), 0);
@@ -2204,7 +2230,16 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
     setClasse((x) => ({ ...x, nom: "", effectif: "", effectifFilles: "", autresNiveaux: [] }));
     setMultigrade(false);
   };
-  const retirer = (cle: string) => setEtat((e) => ({ ...e, nouveauxBatiments: (e.nouveauxBatiments ?? []).filter((x) => x.cle !== cle), nouvellesSalles: (e.nouvellesSalles ?? []).filter((x) => x.cle !== cle), nouvellesClasses: (e.nouvellesClasses ?? []).filter((x) => x.cle !== cle) }));
+  // Retirer ce qui n'est pas encore parti (18/12/2026) : les salles notées dans ce bâtiment restent,
+  // sans bâtiment, les classes notées dans cette salle restent, sans salle (sinon elles attendraient
+  // pour toujours un bâtiment, une salle qui ne partira jamais)
+  const retirer = (cle: string) =>
+    setEtat((e) => ({
+      ...e,
+      nouveauxBatiments: (e.nouveauxBatiments ?? []).filter((x) => x.cle !== cle),
+      nouvellesSalles: (e.nouvellesSalles ?? []).filter((x) => x.cle !== cle).map((x) => (x.batiment === `cle:${cle}` ? { ...x, batiment: "" } : x)),
+      nouvellesClasses: (e.nouvellesClasses ?? []).filter((x) => x.cle !== cle).map((x) => (x.salle === `cle:${cle}` ? { ...x, salle: "" } : x)),
+    }));
   const champ = "mt-1 h-11 w-full text-[15px]";
   const changer = (quoi: QuoiInfra, id: number) => (c: { nom?: string; supprimer?: boolean }) => setEtat((e) => changerInfra(e, { quoi, id, ...c }));
   // (pas encore envoyé : on change seulement la ligne gardée sur l'appareil)
@@ -2231,7 +2266,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[b.type, libelleEtat(b.etat ?? "BON"), b.position ? `${b.position.latitude?.toFixed(5)}, ${b.position.longitude?.toFixed(5)}` : "sans position"].filter(Boolean).join(" · ")}</span>
                 {b.erreur && <span className="w-full text-[12px] text-rouge-700">{b.erreur}</span>}
-                <ChangerElement quoi="batiment" nom={b.nom} changer={renommerNouveau(b.cle)} />
+                <ChangerElement quoi="batiment" nom={b.nom} autres={noms.batiment} changer={renommerNouveau(b.cle)} />
               </li>
             ))}
           </ul>
@@ -2247,7 +2282,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                     {b.nom}
                     <span className="ml-2 text-[12px] font-normal text-zinc-500">{[b.type, b.etat ? libelleEtat(b.etat) : null].filter(Boolean).join(" · ")}</span>
                   </div>
-                  <ChangerElement quoi="batiment" nom={b.nom} changer={changer("batiment", b.id)} />
+                  <ChangerElement quoi="batiment" nom={b.nom} autres={noms.batiment} changer={changer("batiment", b.id)} />
                 </div>
                 <BlocLocalisation compact position={b} enregistrer={enregistrerPosition(b.id)} />
               </li>
@@ -2301,7 +2336,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[choixBatiments.find((b) => b.valeur === x.batiment)?.libelle, x.type || "Salle de classe", x.capacite ? `${x.capacite} places` : null, libelleEtat(x.etat)].filter(Boolean).join(" · ")}</span>
                 {x.erreur && <span className="w-full text-[12px] text-rouge-700">{x.erreur}</span>}
-                <ChangerElement quoi="salle" nom={x.nom} changer={renommerNouveau(x.cle)} />
+                <ChangerElement quoi="salle" nom={x.nom} autres={noms.salle} changer={renommerNouveau(x.cle)} />
               </li>
             ))}
             {salles.map((x) => (
@@ -2309,7 +2344,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <span className="min-w-0 flex-1">
                   <span className="font-medium">{x.nom}</span> <span className="text-zinc-500">{[nomBatiment(x.batimentId), x.type || "Salle de classe", x.capacite ? `${x.capacite} places` : null, libelleEtat(x.etat)].filter(Boolean).join(" · ")}</span>
                 </span>
-                <ChangerElement quoi="salle" nom={x.nom} changer={changer("salle", x.id)} />
+                <ChangerElement quoi="salle" nom={x.nom} autres={noms.salle} changer={changer("salle", x.id)} />
               </li>
             ))}
           </ul>
@@ -2380,7 +2415,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[niveauxDe(c), c.effectif ? `${c.effectif} élèves${c.effectifFilles ? ` dont ${c.effectifFilles} filles` : ""}` : null, choixSalles.find((x) => x.valeur === c.salle)?.libelle].filter(Boolean).join(" · ")}</span>
                 {c.erreur && <span className="w-full text-[12px] text-rouge-700">{c.erreur}</span>}
-                <ChangerElement quoi="classe" nom={c.nom} changer={renommerNouveau(c.cle)} />
+                <ChangerElement quoi="classe" nom={c.nom} autres={noms.classe} changer={renommerNouveau(c.cle)} />
               </li>
             ))}
             {classes.map((c) => (
@@ -2388,7 +2423,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <span className="min-w-0 flex-1">
                   <span className="font-medium">{c.nom}</span> <span className="text-zinc-500">{[niveauxDe(c), c.effectif !== null ? `${c.effectif} élèves${c.effectifFilles !== null ? ` dont ${c.effectifFilles} filles` : ""}` : null, nomSalle(c.salleId)].filter(Boolean).join(" · ")}</span>
                 </span>
-                <ChangerElement quoi="classe" nom={c.nom} changer={changer("classe", c.id)} />
+                <ChangerElement quoi="classe" nom={c.nom} autres={noms.classe} changer={changer("classe", c.id)} />
               </li>
             ))}
           </ul>
@@ -2400,9 +2435,11 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
 }
 
 /** Renommer ou supprimer un bâtiment, une salle, une classe : deux petits boutons, une fenêtre chacun. */
-function ChangerElement({ quoi, nom, changer }: { quoi: QuoiInfra; nom: string; changer: (c: { nom?: string; supprimer?: boolean }) => void }) {
+function ChangerElement({ quoi, nom, changer, autres = [] }: { quoi: QuoiInfra; nom: string; changer: (c: { nom?: string; supprimer?: boolean }) => void; autres?: string[] }) {
   const [fenetre, setFenetre] = useState<"renommer" | "supprimer" | null>(null);
   const [nouveau, setNouveau] = useState(nom);
+  // (deux salles, deux classes du même nom : on ne saurait plus laquelle est laquelle)
+  const pris = (n: string) => autres.some((x) => x !== nom && x.trim().toLowerCase() === n.trim().toLowerCase());
   const le = { batiment: "le bâtiment", salle: "la salle", classe: "la classe" }[quoi];
   const suite = { batiment: "Ses salles restent, sans bâtiment.", salle: "Ses classes restent, sans salle.", classe: "Ses heures sortent des emplois du temps des enseignants." }[quoi];
   const bouton = "cursor-pointer rounded-lg p-2 text-zinc-500 hover:bg-zinc-100";
@@ -2420,15 +2457,17 @@ function ChangerElement({ quoi, nom, changer }: { quoi: QuoiInfra; nom: string; 
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
-              const n = nouveau.trim();
+              const n = nouveau.replace(/\s+/g, " ").trim();
+              if (pris(n)) return;
               if (n && n !== nom) changer({ nom: n });
               setFenetre(null);
             }}
           >
             <Saisie autoFocus className="h-11 w-full text-[15px]" value={nouveau} onChange={(e) => setNouveau(e.target.value)} aria-label="Nouveau nom" />
+            {pris(nouveau) && <p className="text-[13px] text-rouge-700">« {nouveau.trim()} » existe déjà ici : choisissez un autre nom.</p>}
             <div className="flex justify-end gap-2">
               <Bouton onClick={() => setFenetre(null)}>Annuler</Bouton>
-              <Bouton type="submit" variante="principal" disabled={!nouveau.trim()}>
+              <Bouton type="submit" variante="principal" disabled={!nouveau.trim() || pris(nouveau)}>
                 Renommer
               </Bouton>
             </div>
@@ -3021,8 +3060,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         }));
         const refus = [...(apres.nouveauxBatiments ?? []), ...(apres.nouvellesSalles ?? []), ...(apres.nouvellesClasses ?? [])].filter((x) => x.erreur);
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
-        const refusChangements = (apres.infraChangements ?? []).filter((x) => x.erreur);
-        if (refusChangements.length) erreurs = [...erreurs, ...refusChangements.map((x) => `${x.nom ?? (x.supprimer ? "Suppression" : "Changement")} : ${x.erreur}`)];
+        if (apres.refusChangements?.length) erreurs = [...erreurs, ...apres.refusChangements];
       }
       if (etat.unitesVues || etat.unitesRenommees || etat.nouvellesUnites?.length) {
         const apres = await envoyerOrganigramme(etat);
@@ -3872,7 +3910,13 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
   const serveur = etat.paquet.ecole.constat;
   const saisi = etat.constatEcole;
   const v = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation") => saisi?.[k] ?? serveur?.[k] ?? "";
-  const changer = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation", x: string) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, [k]: x } }));
+  // Revenu au texte déjà envoyé (ou à rien) : plus rien à envoyer pour cette case (18/12/2026)
+  const changer = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation", x: string) =>
+    setEtat((e) => {
+      const c: Record<string, unknown> = { ...e.constatEcole, [k]: x };
+      if (x.trim() === (e.paquet.ecole.constat?.[k] ?? "").trim()) delete c[k];
+      return { ...e, constatEcole: Object.keys(c).length ? (c as Etat["constatEcole"]) : undefined };
+    });
   const ecole = (etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
   return (
     <Carte titre={ecole ? "Ce que vous constatez sur l’école" : "Ce que vous constatez sur la structure"} actions={saisi ? <Badge ton="jaune">à envoyer</Badge> : serveur ? <Badge ton="vert">envoyé</Badge> : undefined}>
@@ -3886,7 +3930,7 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
           <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("nomSurPlace")} onChange={(e) => changer("nomSurPlace", e.target.value)} placeholder={ecole ? "Ex. : EPP Moukondo II" : "Ex. : Service du personnel"} />
         </label>
         {/* Le chef est un agent : son téléphone est dans sa fiche, plus de case à part (18/12/2026) */}
-        <ChoixResponsable etat={etat} poste={etat.paquet.ecole.posteResponsable} valeur={v("responsable")} choisir={(nom, tel) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, responsable: nom, ...(tel ? { telephone: tel } : {}) } }))} creerFiche={creerFiche} />
+        <ChoixResponsable etat={etat} poste={etat.paquet.ecole.posteResponsable} valeur={v("responsable")} taper={(x) => changer("responsable", x)} choisir={(nom, tel) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, responsable: nom, ...(tel ? { telephone: tel } : {}) } }))} creerFiche={creerFiche} />
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           Observation
           <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("observation")} onChange={(e) => changer("observation", e.target.value)} placeholder={ecole ? "Ex. : les cours ont lieu dans l’église ; deux salles effondrées…" : "Ex. : bureaux déménagés ; toiture à refaire…"} />
@@ -3903,7 +3947,7 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
  * un. Personne ne ressemble : « Créer sa fiche » ouvre une fiche d'agent à son nom, comme « Ajouter un
  * agent ».
  */
-function ChoixResponsable({ etat, poste, valeur, choisir, creerFiche }: { etat: Etat; poste: string; valeur: string; choisir: (nom: string, tel: string | null) => void; creerFiche: (nom: string) => void }) {
+function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: { etat: Etat; poste: string; valeur: string; taper: (x: string) => void; choisir: (nom: string, tel: string | null) => void; creerFiche: (nom: string) => void }) {
   const [q, setQ] = useState<string | null>(null);
   const agents = useMemo(
     () => etat.lignes.filter((l) => !l.retire && l.valeurs.NOMS_PRENOMS?.trim()).map((l) => ({ item: l, prepare: preparer(l.valeurs.NOMS_PRENOMS) })),
@@ -3941,7 +3985,8 @@ function ChoixResponsable({ etat, poste, valeur, choisir, creerFiche }: { etat: 
         id="responsable-sur-place"
         className="mt-1 h-11 w-full text-[15px]"
         value={texte}
-        onChange={(e) => setQ(e.target.value)}
+        // Ce qui est tapé (ou effacé) est gardé tout de suite : en revenant, la case est comme on l'a laissée (18/12/2026)
+        onChange={(e) => (setQ(e.target.value), taper(e.target.value))}
         placeholder={etat.paquet.ecole.responsable ? `Dans la base : ${etat.paquet.ecole.responsable}` : "Tapez quelques lettres de son nom"}
       />
       {assez && (

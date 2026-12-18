@@ -2,7 +2,7 @@
 
 import { CheckCircle2, Save, Smartphone } from "lucide-react";
 import { useState } from "react";
-import { AUTOMATIQUES_TERRAIN, type ChampFiche, type ConfigRecensement, TYPES_TERRAIN, useConfigRecensement } from "@/components/recensement/commun";
+import { AUTOMATIQUES_TERRAIN, EXIGEES_TERRAIN, type ChampFiche, type ConfigRecensement, TYPES_TERRAIN, useConfigRecensement } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Chargement, EnTete, cx } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -15,6 +15,20 @@ import { peut } from "@/lib/libelles";
  * qui se remplissent toutes seules (lieu, rattachements, position, poste de chef) ne se choisissent pas.
  * Le choix est gardé dans la configuration de la fiche (champ « terrain »).
  */
+
+/** D'où vient une rubrique qui ne se demande pas sur le terrain (18/12/2026) : dit pour chacune. */
+const SOURCE_AUTOMATIQUE: Record<string, string> = {
+  LIEU_SERVICE: "vient de la structure où l’agent est recensé",
+  VILLE: "vient de la structure où l’agent est recensé",
+  DEPARTEMENT: "vient de la structure où l’agent est recensé",
+  INSPECTION: "vient de la structure où l’agent est recensé",
+  DIRECTION_GENERALE: "vient du bureau choisi sur le téléphone (« Son bureau »)",
+  DIRECTION_CENTRALE: "vient du bureau choisi sur le téléphone (« Son bureau »)",
+  SERVICE: "vient du bureau choisi sur le téléphone (« Son bureau »)",
+  BUREAU: "vient du bureau choisi sur le téléphone (« Son bureau »)",
+  POSITION: "suit les actes de carrière (détachement, disponibilité, retraite…) ; sans acte : en activité",
+  FONCTION_STRUCTURE: "écrite seulement quand la DGRHAS nomme l’agent chef d’une structure (Structures › Responsable) ; vide pour les autres agents, c’est normal",
+};
 
 const possible = (ch: ChampFiche) => !AUTOMATIQUES_TERRAIN.includes(ch.code) && TYPES_TERRAIN.includes(ch.type);
 const demandee = (ch: ChampFiche) => ch.actif && possible(ch) && ch.terrain !== false;
@@ -38,7 +52,7 @@ export default function RubriquesRecensees() {
   const nDemandees = actifs.filter(demandee).length;
   const libelleStatut = (code: string) => c.statuts.find((s) => s.code === code)?.libelle.toLowerCase() ?? code;
   const obligation = (ch: ChampFiche) =>
-    !ch.obligatoirePour.length ? "facultative" : ch.obligatoirePour.length >= c.statuts.filter((s) => s.actif).length ? "obligatoire pour tous" : `obligatoire : ${ch.obligatoirePour.map(libelleStatut).join(", ")}`;
+    !ch.obligatoirePour.length ? (EXIGEES_TERRAIN.includes(ch.code) ? "exigée sur le terrain" : "facultative") : ch.obligatoirePour.length >= c.statuts.filter((s) => s.actif).length ? "obligatoire pour tous" : `obligatoire : ${ch.obligatoirePour.map(libelleStatut).join(", ")}`;
 
   const poser = (codes: string[], oui: boolean) => {
     setMessage(null);
@@ -131,7 +145,7 @@ export default function RubriquesRecensees() {
                       <span className="min-w-0 flex-1">
                         <span className={cx("block text-[14px]", oui || auto ? "text-encre" : "text-zinc-500")}>{ch.libelle}</span>
                         <span className="block text-[12px] text-zinc-400">
-                          {auto ? "se remplit toute seule (structure, bureau, constat ou désignation du chef)" : typeNon ? "se remplit au bureau (ne se saisit pas sur téléphone)" : toujours ? "toujours demandée" : obligation(ch)}
+                          {auto ? (SOURCE_AUTOMATIQUE[ch.code] ?? "ne se demande pas sur le terrain") : typeNon ? "se remplit au bureau (ne se saisit pas sur téléphone)" : toujours ? "toujours demandée" : obligation(ch)}
                         </span>
                       </span>
                     </label>

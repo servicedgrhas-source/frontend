@@ -341,7 +341,7 @@ export function VueAgents() {
                   <th>Date de naissance</th>
                   <th>Lieu de naissance</th>
                   <th>Lieu de service</th>
-                  <th>Fonction</th>
+                  <th>Profession</th>
                   <th>Département</th>
                   <th>{enAnomalies ? "Problèmes et où corriger" : "Fiche"}</th>
                 </tr>

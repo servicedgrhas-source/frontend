@@ -196,7 +196,7 @@ function construire(d: DossierCarriere) {
             )}
           {/* Juste sous les promotions attendues (DG, 17/11/2026) */}
           {d.situation.retraite && ligne("Départ à la retraite", retraiteEnClair(d.situation.retraite))}
-          {ligne("Fonction", val("FONCTION"))}
+          {ligne("Profession (métier)", val("FONCTION"))}
           {ligne("Lieu de service", val("LIEU_SERVICE"))}
           {position && ligne("Position", position)}
         </div>

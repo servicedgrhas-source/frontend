@@ -424,7 +424,7 @@ function Formulaire({
       {a && fiche?.typePersonnel && (
         <p className="-mt-3 text-[12px] text-zinc-500">
           Type de personnel : <strong className="text-encre">{fiche.typePersonnel.libelle}</strong>
-          {fiche.typePersonnel.source ? `, d’après ${fiche.typePersonnel.source}` : " : remplissez « Fonction / profession » et le type se mettra tout seul"}.
+          {fiche.typePersonnel.source ? `, d’après ${fiche.typePersonnel.source}` : " : remplissez « Profession (métier) » et le type se mettra tout seul"}.
         </p>
       )}
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
