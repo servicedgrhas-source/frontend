@@ -43,6 +43,9 @@
   --animate-apparition: apparition 260ms var(--ease-doux) both;
   --animate-fenetre: fenetre 200ms var(--ease-doux) both;
   --animate-voile: voile 180ms ease-out both;
+  /* La fiche du terrain par étapes (18/12/2026) : l'étape glisse depuis la droite (Suivant) ou la gauche (Précédent) */
+  --animate-etape-suivante: etape-suivante 240ms var(--ease-doux) both;
+  --animate-etape-precedente: etape-precedente 240ms var(--ease-doux) both;
 
   @keyframes apparition {
     from { opacity: 0; transform: translateY(6px); }
@@ -55,6 +58,14 @@
   @keyframes voile {
     from { opacity: 0; }
     to { opacity: 1; }
+  }
+  @keyframes etape-suivante {
+    from { opacity: 0; transform: translateX(28px); }
+    to { opacity: 1; transform: none; }
+  }
+  @keyframes etape-precedente {
+    from { opacity: 0; transform: translateX(-28px); }
+    to { opacity: 1; transform: none; }
   }
 }
 

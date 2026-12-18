@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Building2, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcase, Building2, Check, ChevronLeft, ChevronRight, GraduationCap, IdCard, Link2, Phone, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
 import { createPortal } from "react-dom";
@@ -5490,45 +5490,44 @@ const PARTIES_FICHE: Record<string, string> = {
   SITUATION: "Position et activité",
 };
 
+/** L'icône de chaque étape de la fiche. */
+const ICONES_ETAPES: Record<string, React.ReactNode> = {
+  PRESENCE: <ClipboardCheck />,
+  "S:IDENTITE": <IdCard />,
+  "S:FAMILLE": <Users />,
+  "S:CONTACTS": <Phone />,
+  "S:CARRIERE": <Briefcase />,
+  "S:FORMATION": <GraduationCap />,
+  "S:POSTE": <Building2 />,
+  "S:RATTACHEMENT": <Link2 />,
+  "S:SITUATION": <Activity />,
+  PIECES: <Camera />,
+  FIN: <CheckCircle2 />,
+};
+
+type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number };
+
+const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
+
 /**
- * La fiche sur téléphone, en parties repliables (18/12/2026) : Identité, Famille, Contacts… Chaque
- * partie dit combien de rubriques restent à remplir ; dedans, les rubriques se suivent comme avant.
- * Une fiche venue d'une ancienne version (sans parties) reste d'un seul tenant.
+ * La fiche sur téléphone, étape par étape (18/12/2026, à la place des parties repliables) : d'abord
+ * la présence et le statut, puis une étape par partie (Identité, Famille, Contacts…), les photos des
+ * papiers, et « Vérifier et enregistrer ». Chaque étape dit combien de rubriques restent à remplir.
+ * Une fiche venue d'une ancienne version (sans parties) tient en une étape « Renseignements ».
  */
-function PartiesFiche({ colonnes, ligne, rubrique }: { colonnes: Colonne[]; ligne: Ligne; rubrique: (c: Colonne) => React.ReactNode }) {
-  const parties: { code: string; colonnes: Colonne[] }[] = [];
-  for (const c of colonnes) {
-    const code = c.section ?? "";
-    const derniere = parties.find((x) => x.code === code);
-    if (derniere) derniere.colonnes.push(c);
-    else parties.push({ code, colonnes: [c] });
+function etapesFiche(p: Paquet, l: Ligne): EtapeFiche[] {
+  const vide = (c: Colonne) => obligatoire(c, l) && !l.valeurs[c.code];
+  const etapes: EtapeFiche[] = [{ code: "PRESENCE", titre: l.nouveau ? "Statut" : "Présence et statut", colonnes: [], vides: (!l.nouveau && !vu(l) ? 1 : 0) + (l.statut ? 0 : 1) }];
+  for (const c of p.colonnes.filter((x) => !horsSujet(x, l))) {
+    const code = `S:${c.section ?? ""}`;
+    const e = etapes.find((x) => x.code === code);
+    if (e) e.colonnes.push(c);
+    else etapes.push({ code, titre: PARTIES_FICHE[c.section ?? ""] ?? (c.section || "Renseignements"), colonnes: [c], vides: 0 });
   }
-  // (la première partie ouverte : on commence par l'identité)
-  const [ouvertes, setOuvertes] = useState<Set<string>>(() => new Set(parties.length ? [parties[0].code] : []));
-  if (parties.length <= 1) return <>{colonnes.map(rubrique)}</>;
-  return (
-    <div className="space-y-2">
-      {parties.map((x) => {
-        const ouverte = ouvertes.has(x.code);
-        const vides = x.colonnes.filter((c) => obligatoire(c, ligne) && !ligne.valeurs[c.code]).length;
-        return (
-          <section key={x.code} className="overflow-hidden rounded-xl ring-1 ring-zinc-200">
-            <button
-              type="button"
-              aria-expanded={ouverte}
-              onClick={() => setOuvertes((o) => (o.has(x.code) ? new Set([...o].filter((k) => k !== x.code)) : new Set([...o, x.code])))}
-              className={cx("flex min-h-12 w-full cursor-pointer items-center gap-2 px-3 py-2 text-left", ouverte ? "bg-zinc-100" : "bg-zinc-50 active:bg-zinc-100")}
-            >
-              <span className="min-w-0 flex-1 text-[15px] font-semibold text-encre">{PARTIES_FICHE[x.code] ?? x.code}</span>
-              {vides ? <span className="shrink-0 rounded-full bg-or-100 px-2 py-0.5 text-[12px] font-medium text-or-800">{vides} à remplir</span> : <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700"><CheckCircle2 className="size-4" /> rempli</span>}
-              <ChevronDown className={cx("size-5 shrink-0 text-zinc-500 transition-transform", ouverte && "rotate-180")} />
-            </button>
-            {ouverte && <div className="space-y-3 bg-white p-3">{x.colonnes.map(rubrique)}</div>}
-          </section>
-        );
-      })}
-    </div>
-  );
+  for (const e of etapes) if (e.colonnes.length) e.vides = e.colonnes.filter(vide).length;
+  if (piecesDe(p).length) etapes.push({ code: "PIECES", titre: "Photos des papiers", colonnes: [], vides: 0 });
+  etapes.push({ code: "FIN", titre: "Vérifier et enregistrer", colonnes: [], vides: 0 });
+  return etapes;
 }
 
 const ceQuiManque = (p: Paquet, l: Ligne) =>
@@ -5844,7 +5843,15 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
   // L'unité de chaque agent (un bureau de la DGRHAS…), montrée sous son nom
   const uniteDe = new Map(p.agents.map((a) => [a.id, a.unite]));
   const [filtre, setFiltre] = useState<"afaire" | "faits" | "tous">("tous");
-  const [ouverte, setOuverte] = useState<string | null>(null);
+  const [ouverte, setOuvertePur] = useState<string | null>(null);
+  // L'étape de la fiche ouverte (et le sens du glissement) : chaque agent commence à la première
+  const [etape, setEtape] = useState(0);
+  const [sens, setSens] = useState<"suivante" | "precedente">("suivante");
+  const setOuverte = (cle: string | null) => {
+    setOuvertePur(cle);
+    setEtape(0);
+    setSens("suivante");
+  };
   const [fait, setFait] = useState<string | null>(null);
   // Ses heures de cours, depuis sa fiche (18/12/2026 : plus d'onglet « Heures » à part)
   const [heuresDe, setHeuresDe] = useState<number | null>(null);
@@ -5862,7 +5869,9 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
     if (brouillon && brouillon !== dernierBrouillon.current) {
       // Le nouvel agent n'est pas « à voir » : la liste repasse à « Tous » pour qu'on le retrouve en tête
       setFiltre("tous");
-      setOuverte(brouillon);
+      setOuvertePur(brouillon);
+      setEtape(0);
+      setSens("suivante");
     }
     dernierBrouillon.current = brouillon;
   }, [brouillon]);
@@ -5881,6 +5890,13 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
   const ordre = figee ?? liste.map((x) => x.cle);
   const n = ouverte ? ordre.indexOf(ouverte) : -1;
   const l = ouverte ? (etat.lignes.find((x) => x.cle === ouverte) ?? null) : null;
+  const etapes = l ? etapesFiche(p, l) : [];
+  // (une étape peut disparaître en cours de saisie : on reste sur la dernière)
+  const nEtape = Math.min(etape, Math.max(etapes.length - 1, 0));
+  const allerA = (i: number) => {
+    setSens(i >= nEtape ? "suivante" : "precedente");
+    setEtape(i);
+  };
   const fermer = (texte?: string) => {
     setOuverte(null);
     setFigee(null);
@@ -5964,8 +5980,9 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
           suivant={n >= 0 && n < ordre.length - 1 && !l.brouillon ? () => setOuverte(ordre[n + 1]) : undefined}
           enregistrer={enregistrer}
           heures={avecHeures && l.agentId !== null && !l.nouveau ? () => setHeuresDe(l.agentId) : undefined}
+          etapes={{ liste: etapes, n: nEtape, aller: allerA }}
         >
-          <CorpsFiche l={l} etat={etat} setEtat={setEtat} manques={manques} enLigne={enLigne} />
+          <CorpsFiche l={l} etat={etat} setEtat={setEtat} manques={manques} enLigne={enLigne} etapes={etapes} n={nEtape} aller={allerA} sens={sens} />
         </EcranFiche>
       )}
       {heuresDe !== null && p.edt && <HeuresAgent agentId={heuresDe} etat={etat} setEtat={setEtat} edt={p.edt} fermer={() => setHeuresDe(null)} />}
@@ -6047,16 +6064,86 @@ function HeuresAgent({ agentId, etat, setEtat, edt, fermer }: { agentId: number;
   );
 }
 
-/** La fiche d'un agent en plein écran : barre du haut (retour), la fiche, barre du bas sous le pouce. */
-function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, heures, children, retour = "Liste" }: { titre: string; position: string; retour?: string; fermer: () => void; precedent?: () => void; suivant?: () => void; enregistrer: () => void; heures?: () => void; children: React.ReactNode }) {
+/**
+ * La fiche d'un agent en plein écran : barre du haut (retour), la fiche, barre du bas sous le pouce.
+ * Avec `etapes` (la fiche d'un agent, 18/12/2026) : une barre d'avancement sous le haut (chaque trait
+ * mène à son étape), ◀ ▶ des agents en haut à droite, et en bas « Précédent » / « Suivant », puis
+ * « Enregistrer » à la dernière étape.
+ */
+function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, heures, children, retour = "Liste", etapes }: { titre: string; position: string; retour?: string; fermer: () => void; precedent?: () => void; suivant?: () => void; enregistrer: () => void; heures?: () => void; children: React.ReactNode; etapes?: { liste: EtapeFiche[]; n: number; aller: (i: number) => void } }) {
   const corps = useRef<HTMLDivElement>(null);
   // Le retour du téléphone ferme la fiche (il ne quitte plus l'application)
   useRetourTelephone(true, fermer);
-  // (la page derrière ne défile plus ; chaque nouvelle fiche commence en haut)
+  // (la page derrière ne défile plus ; chaque nouvelle fiche, chaque étape, commence en haut)
   useBloquerDefilement();
+  const nEtape = etapes?.n;
   useEffect(() => {
     corps.current?.scrollTo({ top: 0 });
-  }, [titre, position]);
+  }, [titre, position, nEtape]);
+  if (etapes) {
+    const { liste, n, aller } = etapes;
+    const derniere = n >= liste.length - 1;
+    return createPortal(
+      <div className="fixed inset-0 z-40 flex flex-col bg-zinc-50" role="dialog" aria-modal="true" aria-label={titre}>
+        <div className="bg-nuit text-white">
+          <div className="flex items-center gap-1 px-1.5 pt-2 pb-1">
+            <button type="button" onClick={fermer} aria-label="Revenir à la liste (tout est gardé)" className="flex h-10 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[14px] active:bg-white/15">
+              <ArrowLeft className="size-5" /> {retour}
+            </button>
+            <div className="min-w-0 flex-1 text-center">
+              <div className="truncate text-[15px] font-semibold">{titre}</div>
+              {position && <div className="text-[12px] text-zinc-300">Agent {position}</div>}
+            </div>
+            <button type="button" disabled={!precedent} onClick={precedent} aria-label="Agent précédent" className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full active:bg-white/15 disabled:cursor-not-allowed disabled:opacity-30">
+              <ChevronLeft className="size-6" />
+            </button>
+            <button type="button" disabled={!suivant} onClick={suivant} aria-label="Agent suivant" className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full active:bg-white/15 disabled:cursor-not-allowed disabled:opacity-30">
+              <ChevronRight className="size-6" />
+            </button>
+          </div>
+          {/* L'avancement : un trait par étape (vert = passée, jaune = passée avec des rubriques vides) */}
+          <div className="flex gap-1 px-3 pb-2.5" role="tablist" aria-label="Étapes de la fiche">
+            {liste.map((x, i) => (
+              <button key={x.code} type="button" role="tab" aria-selected={i === n} aria-label={`Étape ${i + 1} : ${x.titre}${x.vides ? `, ${x.vides} à remplir` : ""}`} onClick={() => aller(i)} className="flex h-5 min-w-0 flex-1 cursor-pointer items-center">
+                <span className={cx("h-1.5 w-full rounded-full transition-colors", i === n ? "bg-white" : i < n ? (x.vides ? "bg-or-400" : "bg-marque-400") : "bg-white/25")} />
+              </button>
+            ))}
+          </div>
+        </div>
+        <div ref={corps} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
+          <div className="mx-auto min-h-full max-w-xl bg-white">{children}</div>
+        </div>
+        <div className="border-t border-zinc-200 bg-white p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+          {heures && (
+            <div className="mb-2 flex justify-end">
+              <button type="button" onClick={heures} className="flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-marque-50 px-3 text-[14px] font-semibold text-marque-800 ring-1 ring-marque-200 active:bg-marque-100">
+                <CalendarDays className="size-4" /> Les heures de cet enseignant
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-[2fr_3fr] gap-2">
+            <button type="button" disabled={n === 0} onClick={() => aller(n - 1)} className="flex h-13 cursor-pointer items-center justify-center gap-1.5 rounded-2xl bg-zinc-100 text-[16px] font-semibold text-zinc-800 active:bg-zinc-200 disabled:cursor-not-allowed disabled:opacity-40">
+              <ChevronLeft className="size-5" /> Précédent
+            </button>
+            {derniere ? (
+              <button type="button" onClick={enregistrer} className="flex h-13 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-marque-600 text-[16px] font-semibold text-white shadow-sm active:bg-marque-700">
+                <Check className="size-5" /> Enregistrer
+              </button>
+            ) : (
+              <button type="button" onClick={() => aller(n + 1)} className="flex h-13 min-w-0 cursor-pointer items-center justify-center gap-2 rounded-2xl bg-nuit px-3 text-white shadow-sm active:bg-nuit/90">
+                <span className="min-w-0 text-left leading-tight">
+                  <span className="block text-[16px] font-semibold">Suivant</span>
+                  <span className="block truncate text-[11px] text-zinc-300">{liste[n + 1]?.titre}</span>
+                </span>
+                <ChevronRight className="size-5 shrink-0" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>,
+      document.body,
+    );
+  }
   return createPortal(
     <div className="fixed inset-0 z-40 flex flex-col bg-zinc-50" role="dialog" aria-modal="true" aria-label={titre}>
       <div className="flex items-center gap-2 bg-nuit px-2 py-2 text-white">
@@ -6100,13 +6187,104 @@ function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, 
   );
 }
 
-/** Le contenu de la fiche d'un agent (présence, statut, colonnes, photos des papiers). */
-function CorpsFiche({ l, etat, setEtat, manques, enLigne }: { l: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
+/**
+ * Le contenu de la fiche d'un agent, une étape à la fois (18/12/2026) : présence et statut, chaque
+ * partie de la fiche, les photos des papiers, puis « Vérifier et enregistrer » (ce qui reste vide,
+ * annuler la saisie, retirer la ligne).
+ */
+function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens }: { l: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean; etapes: EtapeFiche[]; n: number; aller: (i: number) => void; sens: "suivante" | "precedente" }) {
   const p = etat.paquet;
   const m = manquantes(p, l);
   const memes = homonymes(etat.lignes);
+  const etape = etapes[n];
+  if (!etape) return null;
+  const rubrique = (c: Colonne) => {
+    const aRemplir = manques && !l.valeurs[c.code] && obligatoire(c, l);
+    return (
+      <label key={c.code} className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
+        {c.libelle}
+        {aRemplir && " · à remplir"}
+        {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
+        <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} actes={c.code === "ENFANTS" ? actesDe(l, setEtat, piecesDe(p)) : undefined} />
+        {l.brouillon && c.code === "NOMS_PRENOMS" && (
+          <span className="mt-2 block font-normal">
+            <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
+          </span>
+        )}
+      </label>
+    );
+  };
+  const sousTitre =
+    etape.code === "FIN" ? (m ? `${m} rubrique${m > 1 ? "s" : ""} encore vide${m > 1 ? "s" : ""}` : "Fiche complète") : etape.code === "PIECES" ? "Facultatif : les papiers que l’agent a sur lui" : etape.vides ? `${etape.vides} à remplir` : "Tout est rempli";
   return (
-      <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("space-y-3 p-4", l.brouillon ? "bg-marque-50/40" : "bg-white")}>
+    <div key={l.cle} data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("min-h-full", l.brouillon && "bg-marque-50/40")}>
+      <div key={etape.code} className={cx("space-y-4 p-4 pb-8 motion-reduce:animate-none", sens === "suivante" ? "animate-etape-suivante" : "animate-etape-precedente")}>
+        {/* L'en-tête de l'étape : son icône, « Étape 2 sur 9 », son nom, ce qui reste */}
+        <div className="flex items-center gap-3">
+          <span className={cx("flex size-12 shrink-0 items-center justify-center rounded-2xl [&>svg]:size-6", etape.code === "FIN" && !m ? "bg-marque-600 text-white" : "bg-marque-50 text-marque-700")}>{ICONES_ETAPES[etape.code] ?? <UserRound />}</span>
+          <div className="min-w-0 flex-1">
+            <div className="text-[12px] font-medium tracking-wide text-zinc-500 uppercase">
+              Étape {n + 1} sur {etapes.length}
+            </div>
+            <h2 className="text-[20px] leading-tight font-semibold text-encre">{etape.titre}</h2>
+            <div className={cx("text-[13px]", etape.code !== "PIECES" && (etape.code === "FIN" ? m : etape.vides) ? "text-or-700" : "text-marque-700")}>{sousTitre}</div>
+          </div>
+        </div>
+        {etape.code === "PRESENCE" && <EtapePresence l={l} p={p} setEtat={setEtat} homonyme={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))} />}
+        {etape.colonnes.length > 0 && <div className="space-y-4">{etape.colonnes.map(rubrique)}</div>}
+        {etape.code === "PIECES" && <PhotosPieces ligne={l} setEtat={setEtat} pieces={piecesDe(p)} />}
+        {etape.code === "FIN" && (
+          <>
+            {l.erreur && !l.semblables?.length && <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[14px] text-rouge-800">{l.erreur}</p>}
+            {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
+            {/* Chaque étape, ce qui y reste : on y retourne d'un geste */}
+            <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl ring-1 ring-zinc-200">
+              {etapes.slice(0, -1).map((x, i) => (
+                <li key={x.code}>
+                  <button type="button" onClick={() => aller(i)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 px-3 py-2 text-left active:bg-zinc-100 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-zinc-500">
+                    {ICONES_ETAPES[x.code] ?? <UserRound />}
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-encre">{x.titre}</span>
+                    {x.code === "PIECES" ? (
+                      <span className="shrink-0 text-[12px] text-zinc-500">{(l.photos?.length ?? 0) + (l.piecesPrises?.length ?? 0) ? `${(l.photos?.length ?? 0) + (l.piecesPrises?.length ?? 0)} photo(s)` : "aucune"}</span>
+                    ) : x.vides ? (
+                      <span className="shrink-0 rounded-full bg-or-100 px-2 py-0.5 text-[12px] font-medium text-or-800">{x.vides} à remplir</span>
+                    ) : (
+                      <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
+                        <CheckCircle2 className="size-4" /> rempli
+                      </span>
+                    )}
+                    <ChevronRight className="size-4 shrink-0 text-zinc-300" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {m > 0 && m <= 5 && <p className="text-[13px] text-or-800">Il manque : {ceQuiManque(p, l)}.</p>}
+            <p className="flex items-start gap-1.5 text-[13px] text-zinc-500">
+              <Smartphone className="mt-0.5 size-4 shrink-0" /> Tout est déjà gardé sur l’appareil. « Enregistrer » ferme la fiche ; elle partira avec « Envoyer ».
+            </p>
+            <div className="flex flex-wrap gap-4">
+              {modifiee(l) && (
+                <button type="button" className="cursor-pointer text-[13px] text-zinc-600 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
+                  Annuler ce que j’ai saisi pour cet agent
+                </button>
+              )}
+              {(l.nouveau || l.rattacher) && (
+                <button type="button" className="cursor-pointer text-[13px] text-rouge-600 hover:underline" onClick={() => retirer(setEtat, l.cle)}>
+                  Retirer cette ligne
+                </button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** La première étape de la fiche : les marques de l'agent, sa présence aujourd'hui, son statut. */
+function EtapePresence({ l, p, setEtat, homonyme }: { l: Ligne; p: Paquet; setEtat: (f: (e: Etat) => Etat) => void; homonyme: boolean }) {
+  return (
+    <>
         {l.brouillon && (
           <div className="flex items-center gap-2">
             <span className="flex-1 text-[15px] font-semibold text-marque-800">Nouvel agent</span>
@@ -6121,24 +6299,24 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne }: { l: Ligne; etat: Et
           <BadgeRang ligne={l} />
           <BadgeVu ligne={l} />
         </div>
-        {/* Ce qu'il faut savoir sur cette fiche, en une phrase */}
-        <p className={cx("text-[13px]", m ? "text-or-800" : "text-marque-700")}>{!m ? "Fiche complète." : m <= 5 ? `Il manque : ${ceQuiManque(p, l)}.` : `Il manque ${m} rubriques : ouvrez chaque partie ci-dessous, le nombre à remplir y est marqué.`}</p>
-        {memes.has(nomCle(l.valeurs.NOMS_PRENOMS)) && (
-          <p className="rounded-lg bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">Une autre personne de cette école a le même nom. Si c’est la même, choisissez « Même personne qu’une autre ligne ».</p>
+        {homonyme && (
+          <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">Une autre personne de cette école a le même nom. Si c’est la même, choisissez « Même personne qu’une autre ligne ».</p>
         )}
-        {l.erreur && !l.semblables?.length && <p className="text-[13px] text-rouge-700">{l.erreur}</p>}
+        {l.erreur && !l.semblables?.length && <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">{l.erreur}</p>}
         {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
         {!l.nouveau && (
-          <div className="space-y-1">
-            <div className="text-[12px] font-medium text-zinc-600">Aujourd’hui ici</div>
+          <div className="space-y-2">
+            <div className="text-[13px] font-medium text-zinc-700">Aujourd’hui ici</div>
             <div className="grid grid-cols-2 gap-2">
               {(l.aussi ? [AUSSI_ICI, ...PRESENCES.filter((x) => x.code === "ABSENT")] : PRESENCES).map((x) => (
                 <button
                   key={x.code}
                   type="button"
+                  aria-pressed={l.presence === x.code}
                   onClick={() => ecrirePresence(setEtat, l.cle, l.presence === x.code ? "" : x.code)}
-                  className={cx("h-11 cursor-pointer rounded-lg border text-[14px] font-medium", l.presence === x.code ? "border-marque-600 bg-marque-600 text-white" : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50")}
+                  className={cx("flex min-h-14 cursor-pointer items-center justify-center gap-1.5 rounded-2xl px-2 text-[15px] font-semibold transition-colors", l.presence === x.code ? "bg-marque-600 text-white shadow-sm" : "bg-zinc-100 text-zinc-800 active:bg-zinc-200")}
                 >
+                  {l.presence === x.code && <Check className="size-5 shrink-0" />}
                   {x.libelle}
                 </button>
               ))}
@@ -6147,40 +6325,10 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne }: { l: Ligne; etat: Et
             <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />
           </div>
         )}
-        <label className="block text-[12px] font-medium text-zinc-600">
-          Statut
-          <Liste className={cx("mt-1 h-11 w-full text-[15px]", !l.statut && "ring-2 ring-rouge-500")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} options={[...(l.statut ? [] : [{ valeur: "", libelle: "— Choisir le statut —" }]), ...p.statuts.map((s) => ({ valeur: s.code, libelle: s.libelle }))]} />
+        <label className={cx("block text-[13px] font-medium", l.statut ? "text-zinc-700" : "text-rouge-700")}>
+          Statut{!l.statut && " · à choisir"}
+          <Liste className={cx("mt-1 h-12 w-full text-[15px]", !l.statut && "ring-2 ring-rouge-500")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} options={[...(l.statut ? [] : [{ valeur: "", libelle: "— Choisir le statut —" }]), ...p.statuts.map((s) => ({ valeur: s.code, libelle: s.libelle }))]} />
         </label>
-        <PartiesFiche
-          colonnes={p.colonnes.filter((c) => !horsSujet(c, l))}
-          ligne={l}
-          rubrique={(c) => (
-            <label key={c.code} className={cx("block text-[12px] font-medium", manques && !l.valeurs[c.code] && obligatoire(c, l) ? "text-rouge-700" : "text-zinc-600")}>
-              {c.libelle}
-              {manques && !l.valeurs[c.code] && obligatoire(c, l) && " · à remplir"}
-              {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
-              <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} actes={c.code === "ENFANTS" ? actesDe(l, setEtat, p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? []) : undefined} />
-              {l.brouillon && c.code === "NOMS_PRENOMS" && (
-                <span className="mt-2 block font-normal">
-                  <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
-                </span>
-              )}
-            </label>
-          )}
-        />
-        <PhotosPieces ligne={l} setEtat={setEtat} pieces={p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? []} />
-        <div className="flex flex-wrap gap-4">
-          {modifiee(l) && (
-            <button type="button" className="cursor-pointer text-[13px] text-zinc-600 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
-              Annuler ce que j’ai saisi pour cet agent
-            </button>
-          )}
-          {(l.nouveau || l.rattacher) && (
-            <button type="button" className="cursor-pointer text-[13px] text-rouge-600 hover:underline" onClick={() => retirer(setEtat, l.cle)}>
-              Retirer cette ligne
-            </button>
-          )}
-        </div>
-      </div>
+    </>
   );
 }
