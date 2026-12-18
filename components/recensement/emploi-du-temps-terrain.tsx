@@ -309,14 +309,18 @@ export function PlagesEnseignants({
   classes,
   agents,
   changer,
+  seul,
 }: {
   edt: EdtPaquet;
   attente?: EdtEnAttente;
   classes: { id: number; nom: string }[];
   agents: { id: number; nom: string; rang?: number }[];
   changer: (edt: EdtPaquet, attente: EdtEnAttente) => void;
+  /** Ouvert depuis la fiche d'un enseignant (18/12/2026) : lui seul, pas de choix de l'enseignant. */
+  seul?: number;
 }) {
-  const [prof, setProf] = useState<number | null>(null);
+  const [choisi, setProf] = useState<number | null>(null);
+  const prof = seul ?? choisi;
   const [classe, setClasse] = useState<number | null>(classes[0]?.id ?? null);
   const [message, setMessage] = useState<string | null>(null);
   const nomClasse = (id: number) => classes.find((c) => c.id === id)?.nom ?? "classe fermée";
@@ -355,17 +359,19 @@ export function PlagesEnseignants({
   const avecPlages = agents.filter((a) => edt.plages[String(a.id)]?.length);
   const enAttente = (id: number) => attente?.plages && String(id) in attente.plages;
   return (
-    <Carte titre="Emploi du temps des enseignants">
+    <Carte titre={seul !== undefined ? "Sa semaine" : "Emploi du temps des enseignants"}>
       <div className="space-y-3 text-[13px]">
         {!classes.length ? (
           <Alerte ton="jaune">Aucune classe enregistrée pour cette année : notez d’abord les classes (et envoyez-les), puis revenez ici.</Alerte>
         ) : (
           <>
+            {seul === undefined && (
             <div>
               <div className="mb-1 text-[12px] font-medium text-zinc-600">1. L’enseignant</div>
               <ChoixEnseignant agents={agents} plages={edt.plages} choisi={prof} choisir={(id) => (setProf(id), setMessage(null))} />
             </div>
-            {!!avecPlages.length && prof === null && (
+            )}
+            {seul === undefined && !!avecPlages.length && prof === null && (
               <div className="flex flex-wrap gap-1.5">
                 {avecPlages.map((a) => (
                   <button key={a.id} type="button" onClick={() => setProf(a.id)} className="cursor-pointer rounded-full bg-marque-50 px-3 py-1 text-[12px] text-marque-800 ring-1 ring-marque-100 hover:bg-marque-100">
@@ -378,7 +384,7 @@ export function PlagesEnseignants({
             {prof !== null && (
               <>
                 <div>
-                  <div className="mb-1.5 text-[12px] font-medium text-zinc-600">2. La classe, puis 3. touchez ses heures dans la semaine</div>
+                  <div className="mb-1.5 text-[12px] font-medium text-zinc-600">{seul !== undefined ? "1. La classe, puis 2. touchez ses heures dans la semaine" : "2. La classe, puis 3. touchez ses heures dans la semaine"}</div>
                   <div className="flex flex-wrap gap-1.5">
                     {classes.map((c) => (
                       <button key={c.id} type="button" onClick={() => setClasse(c.id)} className={cx("cursor-pointer rounded-xl px-3 py-2 text-[14px] ring-1", classe === c.id ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200 hover:bg-zinc-50")}>
@@ -451,7 +457,7 @@ export function PlagesEnseignants({
                   <Bouton variante="discret" disabled={!siennes.length} onClick={effacer}>
                     <Eraser /> Effacer ses plages
                   </Bouton>
-                  <Bouton onClick={() => setProf(null)}>Enseignant suivant</Bouton>
+                  {seul === undefined && <Bouton onClick={() => setProf(null)}>Enseignant suivant</Bouton>}
                 </div>
               </>
             )}

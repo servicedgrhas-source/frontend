@@ -286,6 +286,8 @@ interface Etat {
   nouveauxBatiments?: { cle: string; nom: string; type?: string; etat?: string; position?: Position; erreur?: string }[];
   nouvellesSalles?: NouvelleSalle[];
   nouvellesClasses?: NouvelleClasse[];
+  /** Bâtiments, salles, classes déjà enregistrés, renommés ou supprimés sur place (18/12/2026). */
+  infraChangements?: ChangementInfra[];
   /** Les unités de l'organigramme confirmées (FONCTIONNE) ou introuvables (NEXISTE_PAS) sur place, à envoyer. */
   unitesVues?: Record<string, "FONCTIONNE" | "NEXISTE_PAS">;
   /** Les unités renommées sur place (id → nouveau nom), à envoyer. */
@@ -688,12 +690,61 @@ async function parSix<T, R>(liste: T[], f: (x: T) => Promise<R>): Promise<({ ok:
   return res;
 }
 
-async function envoyerBatiments(e: Etat): Promise<Etat> {
+type QuoiInfra = "batiment" | "salle" | "classe";
+interface ChangementInfra {
+  quoi: QuoiInfra;
+  id: number;
+  nom?: string;
+  supprimer?: boolean;
+  erreur?: string;
+}
+
+/**
+ * Renommer ou supprimer sur place (18/12/2026) : l'appareil change tout de suite (même sans réseau),
+ * le serveur à « Envoyer ». Ce qui en dépend suit : les salles d'un bâtiment supprimé restent sans
+ * bâtiment, les classes d'une salle supprimée sans salle.
+ */
+function changerInfra(e: Etat, c: ChangementInfra): Etat {
+  const p = e.paquet;
+  let paquet = p;
+  if (c.supprimer) {
+    if (c.quoi === "batiment") paquet = { ...p, batiments: p.batiments.filter((b) => b.id !== c.id), listeSalles: (p.listeSalles ?? []).map((x) => (x.batimentId === c.id ? { ...x, batimentId: null } : x)) };
+    else if (c.quoi === "salle") paquet = { ...p, listeSalles: (p.listeSalles ?? []).filter((x) => x.id !== c.id), listeClasses: (p.listeClasses ?? []).map((x) => (x.salleId === c.id ? { ...x, salleId: null } : x)) };
+    else paquet = { ...p, listeClasses: (p.listeClasses ?? []).filter((x) => x.id !== c.id) };
+  } else if (c.nom) {
+    const nom = c.nom;
+    if (c.quoi === "batiment") paquet = { ...p, batiments: p.batiments.map((b) => (b.id === c.id ? { ...b, nom } : b)) };
+    else if (c.quoi === "salle") paquet = { ...p, listeSalles: (p.listeSalles ?? []).map((x) => (x.id === c.id ? { ...x, nom } : x)) };
+    else paquet = { ...p, listeClasses: (p.listeClasses ?? []).map((x) => (x.id === c.id ? { ...x, nom } : x)) };
+  }
+  // (un seul changement par élément : supprimer efface un renommage en attente)
+  const autres = (e.infraChangements ?? []).filter((x) => !(x.quoi === c.quoi && x.id === c.id));
+  return { ...e, paquet, infraChangements: [...autres, { quoi: c.quoi, id: c.id, ...(c.supprimer ? { supprimer: true } : { nom: c.nom }) }] };
+}
+
+async function envoyerChangementsInfra(e: Etat): Promise<{ etat: Etat; coupure: unknown }> {
   let etat = e;
+  let coupure: unknown = null;
+  const liste = e.infraChangements ?? [];
+  const r = await parSix(liste, (c) => api.post(`/recensement/terrain/ecole/${e.paquet.ecole.id}/${c.quoi}/${c.id}`, c.supprimer ? { supprimer: true } : { nom: c.nom }));
+  liste.forEach((c, k) => {
+    const x = r[k];
+    const pareil = (y: ChangementInfra) => y.quoi === c.quoi && y.id === c.id;
+    // (déjà supprimé par quelqu'un d'autre : rien à refaire)
+    if (x.ok || (x.erreur instanceof ErreurApi && x.erreur.statut === 404)) etat = { ...etat, infraChangements: (etat.infraChangements ?? []).filter((y) => !pareil(y)) };
+    else if (refusParServeur(x.erreur)) etat = { ...etat, infraChangements: (etat.infraChangements ?? []).map((y) => (pareil(y) ? { ...y, erreur: (x.erreur as Error).message } : y)) };
+    else coupure ??= x.erreur;
+  });
+  return { etat, coupure };
+}
+
+async function envoyerBatiments(e: Etat): Promise<Etat> {
   const ecole = e.paquet.ecole.id;
   // Une coupure du réseau : ce qui est parti est gardé ; le reste repartira (le serveur
   // reconnaît un renvoi : pas de doublon)
-  let coupure: unknown = null;
+  const ch = await envoyerChangementsInfra(e);
+  let etat = ch.etat;
+  let coupure: unknown = ch.coupure;
   const batiments = e.nouveauxBatiments ?? [];
   const rb = await parSix(batiments, (b) =>
     api.post<{ id: number; nom: string }>(`/recensement/terrain/ecole/${ecole}/batiments`, {
@@ -816,7 +867,7 @@ const apresPhotos = (e: Etat, r: { faites: Set<string>; refus: Map<string, strin
 });
 
 /** Ajouts sur l'école (bâtiments, salles, classes) en attente d'envoi. */
-const infraEnAttente = (e: Etat) => (e.nouveauxBatiments?.length ?? 0) + (e.nouvellesSalles?.length ?? 0) + (e.nouvellesClasses?.length ?? 0) + Object.keys(e.unitesVues ?? {}).length + Object.keys(e.unitesRenommees ?? {}).length + (e.nouvellesUnites?.filter((u) => !u.erreur).length ?? 0);
+const infraEnAttente = (e: Etat) => (e.infraChangements?.length ?? 0) + (e.nouveauxBatiments?.length ?? 0) + (e.nouvellesSalles?.length ?? 0) + (e.nouvellesClasses?.length ?? 0) + Object.keys(e.unitesVues ?? {}).length + Object.keys(e.unitesRenommees ?? {}).length + (e.nouvellesUnites?.filter((u) => !u.erreur).length ?? 0);
 
 /**
  * L'organigramme vu sur place : les unités confirmées ou introuvables (constat sur chacune), puis
@@ -2154,12 +2205,18 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
     setMultigrade(false);
   };
   const retirer = (cle: string) => setEtat((e) => ({ ...e, nouveauxBatiments: (e.nouveauxBatiments ?? []).filter((x) => x.cle !== cle), nouvellesSalles: (e.nouvellesSalles ?? []).filter((x) => x.cle !== cle), nouvellesClasses: (e.nouvellesClasses ?? []).filter((x) => x.cle !== cle) }));
-  const Retirer = ({ cle }: { cle: string }) => (
-    <button type="button" title="Retirer (pas encore envoyé)" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" onClick={() => retirer(cle)}>
-      <Trash2 className="size-4" />
-    </button>
-  );
   const champ = "mt-1 h-11 w-full text-[15px]";
+  const changer = (quoi: QuoiInfra, id: number) => (c: { nom?: string; supprimer?: boolean }) => setEtat((e) => changerInfra(e, { quoi, id, ...c }));
+  // (pas encore envoyé : on change seulement la ligne gardée sur l'appareil)
+  const renommerNouveau = (cle: string) => (c: { nom?: string; supprimer?: boolean }) =>
+    c.supprimer
+      ? retirer(cle)
+      : setEtat((e) => ({
+          ...e,
+          nouveauxBatiments: (e.nouveauxBatiments ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom } : x)),
+          nouvellesSalles: (e.nouvellesSalles ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom } : x)),
+          nouvellesClasses: (e.nouvellesClasses ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom } : x)),
+        }));
 
   return (
     <>
@@ -2174,7 +2231,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[b.type, libelleEtat(b.etat ?? "BON"), b.position ? `${b.position.latitude?.toFixed(5)}, ${b.position.longitude?.toFixed(5)}` : "sans position"].filter(Boolean).join(" · ")}</span>
                 {b.erreur && <span className="w-full text-[12px] text-rouge-700">{b.erreur}</span>}
-                <Retirer cle={b.cle} />
+                <ChangerElement quoi="batiment" nom={b.nom} changer={renommerNouveau(b.cle)} />
               </li>
             ))}
           </ul>
@@ -2185,9 +2242,12 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
           <ul className="divide-y divide-zinc-100">
             {p.batiments.map((b) => (
               <li key={b.id} className="space-y-1 py-2.5">
-                <div className="text-[14px] font-medium">
-                  {b.nom}
-                  <span className="ml-2 text-[12px] font-normal text-zinc-500">{[b.type, b.etat ? libelleEtat(b.etat) : null].filter(Boolean).join(" · ")}</span>
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1 text-[14px] font-medium">
+                    {b.nom}
+                    <span className="ml-2 text-[12px] font-normal text-zinc-500">{[b.type, b.etat ? libelleEtat(b.etat) : null].filter(Boolean).join(" · ")}</span>
+                  </div>
+                  <ChangerElement quoi="batiment" nom={b.nom} changer={changer("batiment", b.id)} />
                 </div>
                 <BlocLocalisation compact position={b} enregistrer={enregistrerPosition(b.id)} />
               </li>
@@ -2241,13 +2301,15 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[choixBatiments.find((b) => b.valeur === x.batiment)?.libelle, x.type || "Salle de classe", x.capacite ? `${x.capacite} places` : null, libelleEtat(x.etat)].filter(Boolean).join(" · ")}</span>
                 {x.erreur && <span className="w-full text-[12px] text-rouge-700">{x.erreur}</span>}
-                <Retirer cle={x.cle} />
+                <ChangerElement quoi="salle" nom={x.nom} changer={renommerNouveau(x.cle)} />
               </li>
             ))}
             {salles.map((x) => (
-              <li key={x.id} className="flex flex-wrap items-center gap-2 py-2">
-                <span className="font-medium">{x.nom}</span>
-                <span className="text-zinc-500">{[nomBatiment(x.batimentId), x.type || "Salle de classe", x.capacite ? `${x.capacite} places` : null, libelleEtat(x.etat)].filter(Boolean).join(" · ")}</span>
+              <li key={x.id} className="flex items-center gap-2 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{x.nom}</span> <span className="text-zinc-500">{[nomBatiment(x.batimentId), x.type || "Salle de classe", x.capacite ? `${x.capacite} places` : null, libelleEtat(x.etat)].filter(Boolean).join(" · ")}</span>
+                </span>
+                <ChangerElement quoi="salle" nom={x.nom} changer={changer("salle", x.id)} />
               </li>
             ))}
           </ul>
@@ -2318,13 +2380,15 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[niveauxDe(c), c.effectif ? `${c.effectif} élèves${c.effectifFilles ? ` dont ${c.effectifFilles} filles` : ""}` : null, choixSalles.find((x) => x.valeur === c.salle)?.libelle].filter(Boolean).join(" · ")}</span>
                 {c.erreur && <span className="w-full text-[12px] text-rouge-700">{c.erreur}</span>}
-                <Retirer cle={c.cle} />
+                <ChangerElement quoi="classe" nom={c.nom} changer={renommerNouveau(c.cle)} />
               </li>
             ))}
             {classes.map((c) => (
-              <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
-                <span className="font-medium">{c.nom}</span>
-                <span className="text-zinc-500">{[niveauxDe(c), c.effectif !== null ? `${c.effectif} élèves${c.effectifFilles !== null ? ` dont ${c.effectifFilles} filles` : ""}` : null, nomSalle(c.salleId)].filter(Boolean).join(" · ")}</span>
+              <li key={c.id} className="flex items-center gap-2 py-2">
+                <span className="min-w-0 flex-1">
+                  <span className="font-medium">{c.nom}</span> <span className="text-zinc-500">{[niveauxDe(c), c.effectif !== null ? `${c.effectif} élèves${c.effectifFilles !== null ? ` dont ${c.effectifFilles} filles` : ""}` : null, nomSalle(c.salleId)].filter(Boolean).join(" · ")}</span>
+                </span>
+                <ChangerElement quoi="classe" nom={c.nom} changer={changer("classe", c.id)} />
               </li>
             ))}
           </ul>
@@ -2332,6 +2396,59 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
       </Carte>
       )}
     </>
+  );
+}
+
+/** Renommer ou supprimer un bâtiment, une salle, une classe : deux petits boutons, une fenêtre chacun. */
+function ChangerElement({ quoi, nom, changer }: { quoi: QuoiInfra; nom: string; changer: (c: { nom?: string; supprimer?: boolean }) => void }) {
+  const [fenetre, setFenetre] = useState<"renommer" | "supprimer" | null>(null);
+  const [nouveau, setNouveau] = useState(nom);
+  const le = { batiment: "le bâtiment", salle: "la salle", classe: "la classe" }[quoi];
+  const suite = { batiment: "Ses salles restent, sans bâtiment.", salle: "Ses classes restent, sans salle.", classe: "Ses heures sortent des emplois du temps des enseignants." }[quoi];
+  const bouton = "cursor-pointer rounded-lg p-2 text-zinc-500 hover:bg-zinc-100";
+  return (
+    <span className="flex shrink-0 items-center">
+      <button type="button" className={cx(bouton, "hover:text-marque-700")} aria-label={`Renommer ${le} ${nom}`} onClick={() => (setNouveau(nom), setFenetre("renommer"))}>
+        <PenLine className="size-4" />
+      </button>
+      <button type="button" className={cx(bouton, "hover:text-rouge-600")} aria-label={`Supprimer ${le} ${nom}`} onClick={() => setFenetre("supprimer")}>
+        <Trash2 className="size-4" />
+      </button>
+      {fenetre === "renommer" && (
+        <Modale titre={`Renommer ${le}`} ouverte fermer={() => setFenetre(null)}>
+          <form
+            className="space-y-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const n = nouveau.trim();
+              if (n && n !== nom) changer({ nom: n });
+              setFenetre(null);
+            }}
+          >
+            <Saisie autoFocus className="h-11 w-full text-[15px]" value={nouveau} onChange={(e) => setNouveau(e.target.value)} aria-label="Nouveau nom" />
+            <div className="flex justify-end gap-2">
+              <Bouton onClick={() => setFenetre(null)}>Annuler</Bouton>
+              <Bouton type="submit" variante="principal" disabled={!nouveau.trim()}>
+                Renommer
+              </Bouton>
+            </div>
+          </form>
+        </Modale>
+      )}
+      {fenetre === "supprimer" && (
+        <Modale titre={`Supprimer ${le} « ${nom} » ?`} ouverte fermer={() => setFenetre(null)}>
+          <div className="space-y-3 text-[14px]">
+            <p className="text-zinc-700">{suite}</p>
+            <div className="flex justify-end gap-2">
+              <Bouton onClick={() => setFenetre(null)}>Annuler</Bouton>
+              <Bouton variante="danger" onClick={() => (changer({ supprimer: true }), setFenetre(null))}>
+                <Trash2 /> Supprimer
+              </Bouton>
+            </div>
+          </div>
+        </Modale>
+      )}
+    </span>
   );
 }
 
@@ -2899,10 +3016,13 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           nouveauxBatiments: apres.nouveauxBatiments,
           nouvellesSalles: apres.nouvellesSalles,
           nouvellesClasses: apres.nouvellesClasses,
+          infraChangements: apres.infraChangements,
           paquet: { ...e.paquet, batiments: apres.paquet.batiments, listeSalles: apres.paquet.listeSalles, listeClasses: apres.paquet.listeClasses },
         }));
         const refus = [...(apres.nouveauxBatiments ?? []), ...(apres.nouvellesSalles ?? []), ...(apres.nouvellesClasses ?? [])].filter((x) => x.erreur);
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
+        const refusChangements = (apres.infraChangements ?? []).filter((x) => x.erreur);
+        if (refusChangements.length) erreurs = [...erreurs, ...refusChangements.map((x) => `${x.nom ?? (x.supprimer ? "Suppression" : "Changement")} : ${x.erreur}`)];
       }
       if (etat.unitesVues || etat.unitesRenommees || etat.nouvellesUnites?.length) {
         const apres = await envoyerOrganigramme(etat);
@@ -3282,7 +3402,6 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             {[
               { code: "personnel" as const, icone: <Users />, libelle: "Personnel", nombre: agentsEcole.length - nVus },
               { code: "ecole" as const, icone: estEcole ? <Building2 /> : <Network />, libelle: estEcole ? "L’école" : "Structures", nombre: 0 },
-              ...(etapeEdt ? [{ code: "edt" as const, icone: <CalendarDays />, libelle: "Heures", nombre: 0 }] : []),
             ].map((o) => (
               <button
                 key={o.code}
@@ -5407,6 +5526,9 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
   const [filtre, setFiltre] = useState<"afaire" | "faits" | "tous">("tous");
   const [ouverte, setOuverte] = useState<string | null>(null);
   const [fait, setFait] = useState<string | null>(null);
+  // Ses heures de cours, depuis sa fiche (18/12/2026 : plus d'onglet « Heures » à part)
+  const [heuresDe, setHeuresDe] = useState<number | null>(null);
+  const avecHeures = (p.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" && !!p.edt?.parMatiere;
   // Une seule file de travail (17/12/2026) : « à faire » = présence pas encore dite, ou rubriques vides
   const aFaire = (l: Ligne) => !!l.brouillon || (!vu(l) && !l.nouveau) || manquantes(p, l) > 0;
   const nAFaire = lignes.filter(aFaire).length;
@@ -5521,10 +5643,12 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
           precedent={n > 0 ? () => setOuverte(ordre[n - 1]) : undefined}
           suivant={n >= 0 && n < ordre.length - 1 && !l.brouillon ? () => setOuverte(ordre[n + 1]) : undefined}
           enregistrer={enregistrer}
+          heures={avecHeures && l.agentId !== null && !l.nouveau ? () => setHeuresDe(l.agentId) : undefined}
         >
           <CorpsFiche l={l} etat={etat} setEtat={setEtat} manques={manques} enLigne={enLigne} />
         </EcranFiche>
       )}
+      {heuresDe !== null && p.edt && <HeuresAgent agentId={heuresDe} etat={etat} setEtat={setEtat} edt={p.edt} fermer={() => setHeuresDe(null)} />}
     </div>
   );
 }
@@ -5566,8 +5690,45 @@ function FenetreActions({ fermer, gestes }: { fermer: () => void; gestes: { icon
   );
 }
 
+/**
+ * Les heures de cours d'un enseignant, ouvertes depuis sa fiche (18/12/2026) : ses classes et sa
+ * semaine, d'après les horaires et les classes de l'école notés avant. Gardé sur l'appareil, envoyé
+ * avec « Envoyer ».
+ */
+function HeuresAgent({ agentId, etat, setEtat, edt, fermer }: { agentId: number; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; edt: EdtPaquet; fermer: () => void }) {
+  useRetourTelephone(true, fermer);
+  const changer = (n: EdtPaquet, attente: EdtEnAttente) => setEtat((e) => ({ ...e, edt: attente, paquet: { ...e.paquet, edt: n } }));
+  const agents = etat.lignes.filter((l) => l.agentId !== null && !l.nouveau).map((l) => ({ id: l.agentId as number, nom: l.valeurs.NOMS_PRENOMS || "?", rang: l.rang }));
+  const nom = agents.find((a) => a.id === agentId)?.nom ?? "Enseignant";
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex flex-col bg-zinc-50" role="dialog" aria-modal="true" aria-label={`Heures de ${nom}`}>
+      <div className="flex items-center gap-2 bg-nuit px-2 py-2 text-white">
+        <button type="button" onClick={fermer} aria-label="Revenir à sa fiche" className="flex cursor-pointer items-center gap-1 rounded-lg px-2 py-2 text-[14px] hover:bg-white/10">
+          <ArrowLeft className="size-5" /> Fiche
+        </button>
+        <div className="min-w-0 flex-1 text-center">
+          <div className="truncate text-[15px] font-semibold">{nom}</div>
+          <div className="text-[12px] text-zinc-300">Ses heures de cours</div>
+        </div>
+        <span className="w-16" />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        <div className="mx-auto max-w-3xl">
+          <PlagesEnseignants edt={edt} attente={etat.edt} classes={(etat.paquet.listeClasses ?? []).map((c) => ({ id: c.id, nom: c.nom }))} agents={agents} changer={changer} seul={agentId} />
+        </div>
+      </div>
+      <div className="border-t border-zinc-200 bg-white p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+        <button type="button" onClick={fermer} className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-marque-600 text-[16px] font-semibold text-white active:bg-marque-700">
+          <CheckCircle2 className="size-5" /> Terminé
+        </button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 /** La fiche d'un agent en plein écran : barre du haut (retour), la fiche, barre du bas sous le pouce. */
-function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, children, retour = "Liste" }: { titre: string; position: string; retour?: string; fermer: () => void; precedent?: () => void; suivant?: () => void; enregistrer: () => void; children: React.ReactNode }) {
+function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, heures, children, retour = "Liste" }: { titre: string; position: string; retour?: string; fermer: () => void; precedent?: () => void; suivant?: () => void; enregistrer: () => void; heures?: () => void; children: React.ReactNode }) {
   const corps = useRef<HTMLDivElement>(null);
   // Le retour du téléphone ferme la fiche (il ne quitte plus l'application)
   useRetourTelephone(true, fermer);
@@ -5597,6 +5758,14 @@ function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, 
       <div ref={corps} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto max-w-xl">{children}</div>
       </div>
+      {/* Ses heures de cours : juste au-dessus d'« Enregistrer », à droite */}
+      {heures && (
+        <div className="flex justify-end border-t border-zinc-200 bg-white px-2.5 pt-2">
+          <button type="button" onClick={heures} className="flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-marque-50 px-3 text-[14px] font-semibold text-marque-800 ring-1 ring-marque-200 active:bg-marque-100">
+            <CalendarDays className="size-4" /> Les heures de cet enseignant
+          </button>
+        </div>
+      )}
       <div className={cx("grid gap-2 border-t border-zinc-200 bg-white p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]", precedent || suivant ? "grid-cols-[3.5rem_1fr_3.5rem]" : "grid-cols-1")}>
         {(precedent || suivant) && (
         <button type="button" disabled={!precedent} onClick={precedent} aria-label="Agent précédent" className="flex h-12 cursor-pointer items-center justify-center rounded-xl border-2 border-zinc-200 text-zinc-700 disabled:cursor-not-allowed disabled:opacity-30">
