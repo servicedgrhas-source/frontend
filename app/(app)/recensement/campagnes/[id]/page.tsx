@@ -20,7 +20,7 @@ import { accesDonne, ESPACES, rubriquesVisibles } from "@/lib/espaces";
 
 const nf = new Intl.NumberFormat("fr-FR");
 // Les pages d'un recensement, dans cet ordre (libellé, icône et explication : ceux du menu)
-const PAGES = ["/recensement/terrain", "/recensement/recenseurs", "/recensement/recenseurs/suivi", "/personnel/import"];
+const PAGES = ["/recensement/terrain", "/recensement/recenseurs", "/recensement/recenseurs/suivi", "/recensement/rubriques", "/personnel/import"];
 
 export default function Page() {
   return (

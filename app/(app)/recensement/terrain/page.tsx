@@ -2726,7 +2726,16 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   // Téléphone : en descendant dans la liste, l'en-tête se réduit au nom sur une ligne (18/12/2026)
   const [replie, setReplie] = useState(false);
   useEffect(() => {
-    const voir = () => setReplie(window.scrollY > 60);
+    // Deux seuils écartés (18/12/2026) : en se réduisant, l'en-tête fait remonter la page de quelques
+    // dizaines de pixels ; avec un seul seuil il repassait dessous, se rouvrait, et tremblait sans fin.
+    // On réduit au-delà de 120 px, on rouvre seulement tout en haut ; une page trop courte ne réduit pas.
+    const voir = () =>
+      setReplie((r) => {
+        const y = window.scrollY;
+        const marge = document.documentElement.scrollHeight - window.innerHeight;
+        if (r) return y > 8;
+        return y > 120 && marge > 240;
+      });
     voir();
     window.addEventListener("scroll", voir, { passive: true });
     return () => window.removeEventListener("scroll", voir);
