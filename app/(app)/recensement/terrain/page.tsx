@@ -21,6 +21,7 @@ import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
 import { garderScanner } from "@/lib/scanner";
 import { useRetourTelephone } from "@/lib/retour-telephone";
+import { useBloquerDefilement } from "@/lib/bloquer-defilement";
 import { SignatureChef } from "@/components/recensement/signature-chef";
 
 /*
@@ -897,35 +898,58 @@ const infraEnAttente = (e: Etat) => (e.infraChangements?.length ?? 0) + (e.nouve
  * L'organigramme vu sur place : les unités confirmées ou introuvables (constat sur chacune), puis
  * les unités qui manquent (propositions que la DGRHAS crée), dans l'ordre (le haut d'abord).
  */
-async function envoyerOrganigramme(e: Etat): Promise<Etat> {
+async function envoyerOrganigramme(e: Etat): Promise<{ etat: Etat; refus: string[] }> {
   let etat = e;
-  for (const [id, x] of Object.entries(e.unitesVues ?? {})) {
-    await api.post(`/recensement/terrain/ecole/${id}/constat`, { etat: x });
-    const { [id]: _parti, ...reste } = etat.unitesVues ?? {};
-    void _parti;
-    etat = { ...etat, unitesVues: Object.keys(reste).length ? reste : undefined, paquet: { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, etat: x } : u)) } };
-  }
-  // Le nouveau nom et le nouveau sigle valent tout de suite dans la base ; les anciens sont gardés (17-18/12/2026)
+  // Un refus du serveur (une unité retirée entre-temps…) ne bloque plus le reste, ni la
+  // synchronisation de l'appareil (18/12/2026) : il est retiré et dit. Une coupure, une session
+  // expirée, une panne du serveur (5xx) gardent tout pour le prochain envoi.
+  const refus: string[] = [];
+  const definitif = (err: unknown) => err instanceof ErreurApi && [400, 403, 404, 409, 422].includes(err.statut);
+  const essayer = async (quoi: string, envoi: () => Promise<unknown>) => {
+    try {
+      await envoi();
+      return true;
+    } catch (err) {
+      if (!definitif(err)) throw err;
+      refus.push(`${quoi} : ${(err as Error).message}`);
+      return false;
+    }
+  };
+  const nomDe = (id: string) => {
+    const u = String(e.paquet.ecole.id) === id ? e.paquet.ecole : (e.paquet.unites ?? []).find((x) => String(x.id) === id);
+    return u ? u.sigle || u.nom : "Une unité";
+  };
   const sans = <T,>(r: Record<string, T> | undefined, id: string) => {
     const { [id]: _parti, ...reste } = r ?? {};
     void _parti;
     return Object.keys(reste).length ? reste : undefined;
   };
+  for (const [id, x] of Object.entries(e.unitesVues ?? {})) {
+    const ok = await essayer(nomDe(id), () => api.post(`/recensement/terrain/ecole/${id}/constat`, { etat: x }));
+    etat = { ...etat, unitesVues: sans(etat.unitesVues, id), paquet: ok ? { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, etat: x } : u)) } : etat.paquet };
+  }
+  // Le nouveau nom et le nouveau sigle valent tout de suite dans la base ; les anciens sont gardés (17-18/12/2026)
   for (const id of new Set([...Object.keys(e.unitesRenommees ?? {}), ...Object.keys(e.siglesRenommes ?? {})])) {
     const nom = e.unitesRenommees?.[id];
     const sigle = e.siglesRenommes?.[id];
-    await api.post(`/recensement/terrain/ecole/${id}/constat`, { ...(nom ? { nomSurPlace: nom } : {}), ...(sigle !== undefined ? { sigleSurPlace: sigle } : {}), renommer: true });
-    etat = { ...etat, unitesRenommees: sans(etat.unitesRenommees, id), siglesRenommes: sans(etat.siglesRenommes, id), paquet: { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, ...(nom ? { nom } : {}), ...(sigle !== undefined ? { sigle: sigle || null } : {}) } : u)) } };
+    const ok = await essayer(nomDe(id), () => api.post(`/recensement/terrain/ecole/${id}/constat`, { ...(nom ? { nomSurPlace: nom } : {}), ...(sigle !== undefined ? { sigleSurPlace: sigle } : {}), renommer: true }));
+    etat = { ...etat, unitesRenommees: sans(etat.unitesRenommees, id), siglesRenommes: sans(etat.siglesRenommes, id), paquet: ok ? { ...etat.paquet, unites: (etat.paquet.unites ?? []).map((u) => (String(u.id) === id ? { ...u, ...(nom ? { nom } : {}), ...(sigle !== undefined ? { sigle: sigle || null } : {}) } : u)) } : etat.paquet };
   }
-  // L'ordre des unités (« Monter / Descendre », 18/12/2026) : vaut tout de suite
-  for (const [parent, ids] of Object.entries(e.ordreUnites ?? {})) {
-    await api.post(`/recensement/terrain/ecole/${parent}/ordre-unites`, { ids });
-    const rang = new Map(ids.map((x, k) => [x, k]));
-    const unites = [...(etat.paquet.unites ?? [])];
-    const places = unites.map((u, k) => (rang.has(u.id) ? k : -1)).filter((k) => k >= 0);
-    const ranges = places.map((k) => unites[k]).sort((a, b) => rang.get(a.id)! - rang.get(b.id)!);
-    places.forEach((k, i) => (unites[k] = ranges[i]));
-    etat = { ...etat, ordreUnites: sans(etat.ordreUnites, parent), paquet: { ...etat.paquet, unites } };
+  // L'ordre des unités (« Monter / Descendre », 18/12/2026) : vaut tout de suite. Seules les unités
+  // encore sous cette structure partent (une unité retirée par la DGRHAS depuis est laissée)
+  for (const [parent, tous] of Object.entries(e.ordreUnites ?? {})) {
+    const freres = new Set((etat.paquet.unites ?? []).filter((u) => String(u.parentId) === parent).map((u) => u.id));
+    const ids = tous.filter((x) => freres.has(x));
+    const ok = ids.length > 1 && (await essayer(`L’ordre sous ${nomDe(parent)}`, () => api.post(`/recensement/terrain/ecole/${parent}/ordre-unites`, { ids })));
+    if (ok) {
+      const rang = new Map(ids.map((x, k) => [x, k]));
+      const unites = [...(etat.paquet.unites ?? [])];
+      const places = unites.map((u, k) => (rang.has(u.id) ? k : -1)).filter((k) => k >= 0);
+      const ranges = places.map((k) => unites[k]).sort((a, b) => rang.get(a.id)! - rang.get(b.id)!);
+      places.forEach((k, i) => (unites[k] = ranges[i]));
+      etat = { ...etat, paquet: { ...etat.paquet, unites } };
+    }
+    etat = { ...etat, ordreUnites: sans(etat.ordreUnites, parent) };
   }
   for (const u of e.nouvellesUnites ?? []) {
     try {
@@ -943,11 +967,11 @@ async function envoyerOrganigramme(e: Etat): Promise<Etat> {
         paquet: { ...etat.paquet, unitesProposees: [...(etat.paquet.unitesProposees ?? []).filter((x) => x.cle !== u.cle), { cle: u.cle, nom: u.nom, sigle: u.sigle || null, niveau: u.niveau, parent: u.parent }] },
       };
     } catch (err) {
-      if (!refusParServeur(err)) throw err;
+      if (!definitif(err)) throw err;
       etat = { ...etat, nouvellesUnites: (etat.nouvellesUnites ?? []).map((x) => (x.cle === u.cle ? { ...x, erreur: (err as Error).message } : x)) };
     }
   }
-  return etat;
+  return { etat, refus };
 }
 /** Une école trouvée sur place mais absente de la liste : gardée sur l'appareil jusqu'à l'envoi. */
 interface PropositionEcole {
@@ -1156,7 +1180,7 @@ async function envoyerEtat(e: Etat): Promise<{ etat: Etat; faites: number; refus
   }
   if (e.edt) etat = { ...etat, edt: (await envoyerEdt(id, e.edt)).reste };
   etat = await envoyerBatiments(etat);
-  etat = await envoyerOrganigramme(etat);
+  etat = (await envoyerOrganigramme(etat)).etat;
   if (photosEnAttente(etat)) {
     const r = await envoyerPhotos(etat);
     etat = apresPhotos(etat, r);
@@ -2601,12 +2625,15 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
     setParent(sous ?? `id:${p.ecole.id}`);
     setAjout(true);
   };
-  const nomDe = (u: { nom: string; sigle: string | null }) => (u.sigle ? `${u.sigle} — ${u.nom}` : u.nom);
   const libelleNiveau = (c: string) => NIVEAUX_UNITE.find((x) => x.code === c)?.libelle ?? c;
+  // Une unité ajoutée ici sous une unité que la DGRHAS a retirée entre-temps : montrée sous la
+  // structure, avec le refus, pour la retirer ou la refaire ailleurs (sinon perdue de vue, 18/12/2026)
+  const connues = new Set([`id:${p.ecole.id}`, ...unites.map((u) => `id:${u.id}`), ...nouvelles.map((n) => `cle:${n.cle}`), ...envoyees.map((n) => `cle:${n.cle}`)]);
+  const perdues = nouvelles.filter((n) => !connues.has(n.parent));
   // L'arbre : les enfants de chaque unité (de la base, puis ajoutées ici)
   const enfants = (id: number | null, cle: string | null) => ({
     base: id === null ? [] : ranger(etat.ordreUnites?.[String(id)], unites.filter((u) => u.parentId === id)),
-    ajoutees: nouvelles.filter((n) => n.parent === (cle ? `cle:${cle}` : `id:${id}`)),
+    ajoutees: [...nouvelles.filter((n) => n.parent === (cle ? `cle:${cle}` : `id:${id}`)), ...(!cle && id === p.ecole.id ? perdues : [])],
     envoyees: envoyees.filter((n) => n.parent === (cle ? `cle:${cle}` : `id:${id}`)),
   });
   // Monter ou descendre une unité parmi celles du même niveau (18/12/2026)
@@ -2671,11 +2698,6 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   // Une DDEPPSA, un service départemental, une inspection n'ont pas de directions sous eux
   const sansDirection = ["DDEPPSA", "SERVICE_DEPARTEMENTAL", "INSPECTION"].includes(p.ecole.type ?? "");
   const niveauxPossibles = NIVEAUX_UNITE.filter((n) => !sansDirection || n.code !== "DIRECTION");
-  const choixParents = [
-    { valeur: `id:${p.ecole.id}`, libelle: `${p.ecole.sigle || p.ecole.nom} (la structure visitée)` },
-    ...unites.filter((u) => (vues[u.id] ?? u.etat) !== "NEXISTE_PAS").map((u) => ({ valeur: `id:${u.id}`, libelle: `${"· ".repeat(u.niveau)}${nomDe(u)}` })),
-    ...nouvelles.map((u) => ({ valeur: `cle:${u.cle}`, libelle: `${u.sigle ? `${u.sigle} — ` : ""}${u.nom} (ajoutée ici)` })),
-  ];
   // L'arbre dessiné (17/12/2026) : chaque unité avec ses agents (les siens et ceux de dessous)
   type Noeud = { cle: string; id: number | null; nom: string; sigle: string | null; type: string; etat: string | null; aEnvoyer: boolean; nouvelle: boolean; envoyee?: boolean; erreur?: string; enfants: Noeud[]; agents: number; ids: number[] };
   const directs = new Map<number | null, number>();
@@ -2699,6 +2721,17 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   const sousRacine = construire(p.ecole.id, null);
   const racine: Noeud = { cle: `id:${p.ecole.id}`, id: p.ecole.id, nom: p.ecole.nom, sigle: p.ecole.sigle ?? null, type: typeStructure(p.ecole.type ?? "").libelle, etat: "FONCTIONNE", aEnvoyer: false, nouvelle: false, enfants: sousRacine, agents: etat.lignes.filter((l) => !l.retire && !l.aussi).length, ids: [] };
   const tous = (n: Noeud): Noeud[] => [n, ...n.enfants.flatMap(tous)];
+  // « Elle dépend de » : dans l'ordre de l'arbre, avec le nom et le sigle tels qu'on les dit ici
+  // (18/12/2026) ; ni une unité barrée, ni une unité envoyée que la DGRHAS n'a pas encore créée
+  const choixParents: { valeur: string; libelle: string }[] = [{ valeur: `id:${p.ecole.id}`, libelle: `${p.ecole.sigle || p.ecole.nom} (la structure visitée)` }];
+  const listerParents = (n: Noeud, k: number) => {
+    for (const x of n.enfants) {
+      if (x.envoyee) continue;
+      if (x.etat !== "NEXISTE_PAS") choixParents.push({ valeur: x.cle, libelle: `${"· ".repeat(k)}${x.sigle ? `${x.sigle} — ` : ""}${x.nom}${x.nouvelle ? " (ajoutée ici)" : ""}` });
+      listerParents(x, k + 1);
+    }
+  };
+  listerParents(racine, 1);
   const [choisie, setChoisie] = useState<string | null>(null);
   const noeudChoisi = choisie ? (tous(racine).find((n) => n.cle === choisie) ?? null) : null;
   // Téléphone : les directions d'abord, chacune se déplie (sur grand écran, tout est déplié)
@@ -2725,7 +2758,7 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
         <span className="inline-flex items-center gap-1">
           <Users className="size-3.5" /> {n.agents}
         </span>
-        {n.aEnvoyer && <span className="font-medium text-or-700">{n.nouvelle ? "nouvelle, à envoyer" : "à envoyer"}</span>}
+        {n.erreur ? <span className="font-medium text-rouge-700">refusée : touchez pour voir pourquoi</span> : n.aEnvoyer && <span className="font-medium text-or-700">{n.nouvelle ? "nouvelle, à envoyer" : "à envoyer"}</span>}
         {n.envoyee && <span className="font-medium text-or-700">envoyée, la DGRHAS la crée</span>}
         {!sommet && !n.nouvelle && !n.etat && <span>à confirmer</span>}
       </span>
@@ -3116,6 +3149,8 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
     try {
       let faites = 0;
       let erreurs: string[] = [];
+      // (les agents refusés sont en rouge dans la liste ; un refus sur l'organigramme est seulement dit ici)
+      let lignesRouges = 0;
       // (le numéro d'un agent créé à cet envoi : ses photos partent ensuite dans sa fiche)
       const nouveauxIds = new Map<string, number>();
       // Ce que l'équipe a noté sur l'école (état, « terminée », ce que la base a de faux) : d'abord
@@ -3134,6 +3169,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         // (compté ici, sur la réponse : le message dit ce qui est vraiment parti)
         faites = resultats.filter((r) => r.ok).length;
         erreurs = resultats.filter((r) => !r.ok).map((r) => `${parties.get(r.cle)?.nom || "Ligne"} : ${r.erreur}`);
+        lignesRouges = erreurs.length;
         setEtat((e) => ({
           ...e,
           lignes: e.lignes.map((l) => {
@@ -3177,10 +3213,11 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         if (apres.refusChangements?.length) erreurs = [...erreurs, ...apres.refusChangements];
       }
       if (etat.unitesVues || etat.unitesRenommees || etat.siglesRenommes || etat.ordreUnites || etat.nouvellesUnites?.length) {
-        const apres = await envoyerOrganigramme(etat);
+        const { etat: apres, refus: refusUnites } = await envoyerOrganigramme(etat);
         setEtat((e) => ({ ...e, unitesVues: apres.unitesVues, unitesRenommees: apres.unitesRenommees, siglesRenommes: apres.siglesRenommes, ordreUnites: apres.ordreUnites, nouvellesUnites: apres.nouvellesUnites, paquet: { ...e.paquet, unites: apres.paquet.unites, unitesProposees: apres.paquet.unitesProposees } }));
         const refus = (apres.nouvellesUnites ?? []).filter((x) => x.erreur);
         if (refus.length) erreurs = [...erreurs, ...refus.map((x) => `${x.nom} : ${x.erreur}`)];
+        erreurs = [...erreurs, ...refusUnites];
       }
       // Les photos des pièces, dans la fiche de chaque agent
       if (photosEnAttente(etat)) {
@@ -3199,7 +3236,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       ].filter(Boolean);
       setMessage(
         erreurs.length
-          ? { ton: "jaune", texte: `${faites} ligne(s) envoyée(s). ${erreurs.length} à corriger (en rouge) : ${erreurs.slice(0, 3).join(" ; ")}${erreurs.length > 3 ? "…" : ""}` }
+          ? { ton: "jaune", texte: `${faites ? `${faites} ligne(s) envoyée(s). ` : ""}${erreurs.length} à corriger${lignesRouges ? " (en rouge)" : ""} : ${erreurs.slice(0, 3).join(" ; ")}${erreurs.length > 3 ? "…" : ""}` }
           : { ton: "vert", texte: `Envoyé : ${recu.join(", ") || "rien de nouveau"}. C’est pris en compte tout de suite ; la DGRHAS contrôle ensuite et peut annuler.` },
       );
     } catch (e) {
@@ -3993,15 +4030,11 @@ function ChoixInspection({ inspections, departement, cycleEcole, actuelle, chois
 /** Une fenêtre qui monte du bas de l'écran, comme dans une application de téléphone (centrée sur un grand écran). */
 function FeuilleBas({ titre, fermer, children }: { titre: string; fermer: () => void; children: React.ReactNode }) {
   useRetourTelephone(true, fermer);
+  useBloquerDefilement();
   useEffect(() => {
-    const avant = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
     const echap = (e: KeyboardEvent) => e.key === "Escape" && fermer();
     window.addEventListener("keydown", echap);
-    return () => {
-      document.body.style.overflow = avant;
-      window.removeEventListener("keydown", echap);
-    };
+    return () => window.removeEventListener("keydown", echap);
   }, [fermer]);
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-6" onClick={fermer}>
@@ -6020,13 +6053,7 @@ function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, 
   // Le retour du téléphone ferme la fiche (il ne quitte plus l'application)
   useRetourTelephone(true, fermer);
   // (la page derrière ne défile plus ; chaque nouvelle fiche commence en haut)
-  useEffect(() => {
-    const avant = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = avant;
-    };
-  }, []);
+  useBloquerDefilement();
   useEffect(() => {
     corps.current?.scrollTo({ top: 0 });
   }, [titre, position]);

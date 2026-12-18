@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bouton } from "@/components/ui";
 import { useRetourTelephone } from "@/lib/retour-telephone";
+import { useBloquerDefilement } from "@/lib/bloquer-defilement";
 
 type Point = { x: number; y: number };
 
@@ -22,13 +23,7 @@ export function SignatureChef({ structure, poste, nomPropose, fermer, valider }:
   useRetourTelephone(true, fermer);
 
   // (la page derrière ne bouge plus pendant la signature)
-  useEffect(() => {
-    const avant = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = avant;
-    };
-  }, []);
+  useBloquerDefilement();
 
   const dessiner = (liste: Point[][]) => {
     const c = zone.current;
