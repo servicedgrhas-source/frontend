@@ -26,7 +26,7 @@ interface EcoleVue {
   responsable: string | null;
   telephone: string | null;
   observation: string | null;
-  proposition: { nom?: string; cycle?: string | null; localite?: string | null; agentsSurPlace?: number | null; latitude?: number | null; longitude?: number | null; unite?: { niveau?: string; parentNom?: string } | null } | null;
+  proposition: { nom?: string; nature?: string | null; cycle?: string | null; localite?: string | null; agentsSurPlace?: number | null; latitude?: number | null; longitude?: number | null; unite?: { niveau?: string; parentNom?: string } | null } | null;
   corrections: { code: string; libelle: string; avant: string; apres: string }[];
   distanceKm: number | null;
   positionEquipe: { latitude: number; longitude: number } | null;
@@ -129,7 +129,7 @@ export function EcolesAuControle() {
                   ) : (
                     <span className="font-medium">
                       Absente de la liste : {g.proposition?.nom}
-                      {g.proposition?.cycle ? ` (${CYCLES[g.proposition.cycle as keyof typeof CYCLES] ?? g.proposition.cycle})` : ""}
+                      {g.proposition?.nature === "ADMINISTRATION" ? " (structure administrative)" : g.proposition?.cycle ? ` (${CYCLES[g.proposition.cycle as keyof typeof CYCLES] ?? g.proposition.cycle})` : g.proposition?.nature === "ECOLE" ? " (école)" : ""}
                     </span>
                   )}
                   {g.etatLibelle && <Badge ton={g.etat === "FONCTIONNE" ? "vert" : "rouge"}>{g.etatLibelle}</Badge>}
