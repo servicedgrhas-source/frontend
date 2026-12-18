@@ -3705,6 +3705,15 @@ const ETATS_ECOLE: { code: string; libelle: string }[] = [
   { code: "DEMENAGEE", libelle: "A déménagé" },
   { code: "AUTRE", libelle: "Autre (dites-le ci-dessous)" },
 ];
+/** La même liste pour une direction, un service, une inspection (18/12/2026 : pas « L’école fonctionne »). */
+const ETATS_STRUCTURE: { code: string; libelle: string }[] = [
+  { code: "FONCTIONNE", libelle: "La structure fonctionne" },
+  { code: "FERMEE", libelle: "Fermée (n’existe plus)" },
+  { code: "INTROUVABLE", libelle: "Introuvable à cet endroit" },
+  { code: "DEMENAGEE", libelle: "A déménagé" },
+  { code: "AUTRE", libelle: "Autre (dites-le ci-dessous)" },
+];
+const etatsDe = (type: string | null | undefined) => ((type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? ETATS_ECOLE : ETATS_STRUCTURE);
 
 /** Ce que l'équipe constate sur l'école elle-même : la DGRHAS vérifie et corrige la fiche de l'école. */
 /** Les départements du pays (copie des référentiels gardée par la coquille). */
@@ -3794,15 +3803,20 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
       const reste = c.localite !== undefined || c.departementId !== undefined || c.inspectionId !== undefined || c.inspectionNouvelle !== undefined || c.cycle !== undefined;
       return { ...s, constatEcole: { ...s.constatEcole, correction: reste ? c : undefined } };
     });
-  const lignes: [string, string][] = [
-    ["Localité", e.localite || "non notée"],
-    ["Département", e.departementId !== null && e.departementId !== undefined ? nomDepartement(e.departementId) : "non noté"],
-    ...(estEcole
-      ? ([
-          ["Cycle", e.cycle ? (CYCLES[e.cycle as keyof typeof CYCLES] ?? e.cycle) : "non noté"],
-        ] as [string, string][])
-      : ([["Rattachée à", e.inspection || "non noté"]] as [string, string][])),
-  ];
+  // Une direction, un service, une inspection (18/12/2026) : son nom, son sigle, son type et ce à quoi
+  // elle est rattachée ; ni localité ni département, qui ne disent rien pour la centrale
+  const lignes: [string, string][] = estEcole
+    ? [
+        ["Localité", e.localite || "non notée"],
+        ["Département", e.departementId !== null && e.departementId !== undefined ? nomDepartement(e.departementId) : "non noté"],
+        ["Cycle", e.cycle ? (CYCLES[e.cycle as keyof typeof CYCLES] ?? e.cycle) : "non noté"],
+      ]
+    : [
+        ["Nom", e.nom],
+        ...(e.sigle && e.sigle !== e.nom ? ([["Sigle", e.sigle]] as [string, string][]) : []),
+        ["Type", typeStructure(e.type ?? "").libelle],
+        ["Rattachée à", e.inspection || "rien au-dessus dans le système"],
+      ];
   return (
     <Carte titre={estEcole ? "Les informations sur l’école sont-elles exactes ?" : "Les informations sur la structure sont-elles exactes ?"}>
       <div className="space-y-3 text-[14px]">
@@ -3845,11 +3859,24 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
             </button>
           </p>
         )}
-        {mode === "corriger" && (
+        {mode === "corriger" && !estEcole && (
+          <div className="space-y-2 rounded-xl bg-or-50 px-3 py-2.5 text-[13px] text-or-900 ring-1 ring-or-200">
+            <p>Notez l’erreur juste en dessous, dans « Ce que vous constatez sur la structure » :</p>
+            <ul className="list-disc space-y-0.5 pl-5">
+              <li>un autre nom : dans « Nom écrit sur place » ;</li>
+              <li>un autre sigle, un autre rattachement ou autre chose : dans « Observation ».</li>
+            </ul>
+            <p>Les unités du dedans (services, bureaux) se corrigent dans l’organigramme. La DGRHAS vérifie, puis corrige la base.</p>
+            <button type="button" className="cursor-pointer text-zinc-600 underline" onClick={() => setMode("juste")}>
+              Finalement, tout est exact
+            </button>
+          </div>
+        )}
+        {mode === "corriger" && estEcole && (
           <div className="space-y-3">
             <p className="text-[13px] text-zinc-600">Changez seulement ce qui est faux. La DGRHAS vérifiera, puis corrigera la base.</p>
             <label className="block text-[13px] font-medium text-zinc-700">
-              {estEcole ? "Dans quelle localité est l’école ?" : "Dans quelle localité est la structure ?"}
+              Dans quelle localité est l’école ?
               <TypeAvecAutre className="mt-1 h-11 w-full text-[15px]" valeur={corr?.localite ?? e.localite ?? ""} changer={(v) => maj("localite", v.trim())} types={localites} vide="— Choisir —" nom="Localité" />
             </label>
             <label className="block text-[13px] font-medium text-zinc-700">
@@ -4070,7 +4097,7 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
       <div className="grid gap-3 sm:grid-cols-2">
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
-          <Liste className="mt-1 h-11 w-full text-[15px]" value={v("etat")} onChange={(e) => changer("etat", e.target.value)} options={[{ valeur: "", libelle: "— Choisir —" }, ...ETATS_ECOLE.map((x) => ({ valeur: x.code, libelle: x.libelle }))]} />
+          <Liste className="mt-1 h-11 w-full text-[15px]" value={v("etat")} onChange={(e) => changer("etat", e.target.value)} options={[{ valeur: "", libelle: "— Choisir —" }, ...etatsDe(etat.paquet.ecole.type).map((x) => ({ valeur: x.code, libelle: x.libelle }))]} />
         </label>
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           Nom écrit sur place (seulement s’il est différent de « {etat.paquet.ecole.nom} »)
@@ -4083,7 +4110,7 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
           <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("observation")} onChange={(e) => changer("observation", e.target.value)} placeholder={ecole ? "Ex. : les cours ont lieu dans l’église ; deux salles effondrées…" : "Ex. : bureaux déménagés ; toiture à refaire…"} />
         </label>
       </div>
-      <p className="mt-2 text-[12px] text-zinc-500">Tout part avec « Envoyer ». La DGRHAS vérifie, puis corrige la fiche de l’école.</p>
+      <p className="mt-2 text-[12px] text-zinc-500">Tout part avec « Envoyer ». La DGRHAS vérifie, puis corrige la fiche {ecole ? "de l’école" : "de la structure"}.</p>
     </Carte>
   );
 }
@@ -4208,7 +4235,7 @@ function FinEcole({ etat, fermer, voirNonVus, terminer }: { etat: Etat; fermer: 
         {!!aCorriger && <p className="text-[13px] text-rouge-700">{aCorriger} ligne(s) en rouge sont à corriger.</p>}
         <label className="block text-[12px] font-medium text-zinc-600">
           {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
-          <Liste className="mt-1 h-11 w-full text-[15px]" value={etatEcole} onChange={(e) => setEtatEcole(e.target.value)} options={ETATS_ECOLE.map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
+          <Liste className="mt-1 h-11 w-full text-[15px]" value={etatEcole} onChange={(e) => setEtatEcole(e.target.value)} options={etatsDe(etat.paquet.ecole.type).map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
         </label>
         <div className="flex flex-wrap justify-end gap-2 pt-1">
           <Bouton onClick={fermer}>Revenir compléter</Bouton>
@@ -5466,10 +5493,13 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
     lignes: e.lignes.map((l) => {
       if (l.cle !== cle) return l;
       const valeurs = { ...l.valeurs, [code]: v };
-      // Le nombre d'enfants suit la liste : rien à compter ni à taper
+      // Le nombre d'enfants suit la liste, sans jamais écraser un nombre tapé plus grand (18/12/2026 :
+      // « 5 » tapé, un seul enfant écrit, on voyait 1). Il ne redescend que s'il suivait déjà la liste.
       if (code === "ENFANTS" && "NOMBRE_ENFANTS" in valeurs) {
-        const n = lireEnfants(v).filter((x) => x.nom || x.date).length;
-        if (n) valeurs.NOMBRE_ENFANTS = String(n);
+        const compter = (t: string | undefined) => lireEnfants(t ?? "").filter((x) => x.nom || x.date).length;
+        const n = compter(v);
+        const tape = Number(l.valeurs.NOMBRE_ENFANTS) || 0;
+        if (n && (n > tape || tape === compter(l.valeurs.ENFANTS))) valeurs.NOMBRE_ENFANTS = String(n);
       }
       return { ...l, erreur: undefined, valeurs };
     }),
