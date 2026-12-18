@@ -8,6 +8,7 @@ import { CarteOsm, type PointCarte } from "@/components/recensement/carte-osm";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, Bouton, Carte, Chargement, EnTete, Saisie, Tableau, Vide, cx, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
+import { accesDonne, niveauPage } from "@/lib/espaces";
 
 /*
  * Suivi des recenseurs depuis Brazzaville (DG, 22/11/2026), réservé au DG et à l'administrateur :
@@ -58,6 +59,8 @@ const tonSignal = (s: Signal) => (s === "RECENT" ? "vert" : s === "ANCIEN" ? "ja
 
 export default function PageSuivi() {
   const { profil } = useSession();
+  // Bloquer, débloquer, effacer : seulement si les comptes des recenseurs lui sont ouverts en modification
+  const peutAgir = profil.role === "DG" || profil.role === "ADMIN" || niveauPage("/recensement/recenseurs", profil) === "MODIFICATION";
   const aujourdhui = new Date().toLocaleDateString("fr-CA", { timeZone: "Africa/Brazzaville" });
   const [jour, setJour] = useState(aujourdhui);
   const r = useApi<Suivi>(`/recensement/recenseurs/suivi?jour=${jour}`);
@@ -83,7 +86,9 @@ export default function PageSuivi() {
   );
   const trajet = useMemo<[number, number][]>(() => (choisi ? (lignes.find((l) => l.id === choisi)?.trajet ?? []).map((p) => [p[0], p[1]]) : []), [lignes, choisi]);
 
-  if (profil.role !== "DG" && profil.role !== "ADMIN") return <Alerte>Le suivi des recenseurs est réservé au DG et à l’administrateur.</Alerte>;
+  // Le DG, l'administrateur, et un compte à qui le DG ouvre cette page (Contrôleur du recensement,
+  // 18/12/2026) : lui la voit sans bloquer ni effacer
+  if (profil.role !== "DG" && profil.role !== "ADMIN" && !accesDonne(profil)) return <Alerte>Le suivi des recenseurs est réservé au DG et à l’administrateur.</Alerte>;
 
   const agir = async (question: string, oui: string, chemin: string, fait: string) => {
     if (!(await demander(question, oui))) return;
@@ -230,6 +235,7 @@ export default function PageSuivi() {
                     </td>
                     <td className="whitespace-nowrap tabular-nums">{l.envoisJour ? `${l.envoisJour} envoi(s), ${l.lignesJour} ligne(s)` : "—"}</td>
                     <td>
+                      {peutAgir && (
                       <div className="flex flex-wrap justify-end gap-1">
                         {l.bloqueLe && !l.effacerLe ? (
                           <Bouton variante="discret" onClick={() => void agir(`Débloquer ${l.code} (${l.nom}) ?`, "Oui, débloquer", `/recensement/recenseurs/${l.id}/debloquer`, `${l.code} : débloqué.`)}>
@@ -259,6 +265,7 @@ export default function PageSuivi() {
                           </Bouton>
                         )}
                       </div>
+                      )}
                     </td>
                   </tr>
                 ))}

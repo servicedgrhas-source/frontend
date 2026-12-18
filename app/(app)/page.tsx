@@ -2,7 +2,8 @@
 
 import { ArrowRight, Building2, HandHeart, Network, School, UserRound, UsersRound } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { type TableauBord } from "@/components/accueil/blocs-rubriques";
 import { RechercheGlobale } from "@/components/recherche-globale";
 import { TableauDeBordCircuit } from "@/components/tableau-circuit";
@@ -310,6 +311,15 @@ function AccueilVisiteur() {
     e,
     rubriques: rubriquesVisibles(e, profil).filter((r) => !vues.has(r.href) && !!vues.add(r.href)),
   })).filter((d) => d.rubriques.length);
+  // Un compte vide qui n'a qu'une rubrique et les pages qui la suivent (« Contrôleur du recensement »,
+  // 18/12/2026) commence sur cette rubrique : rien à choisir
+  const toutes = domaines.flatMap((d) => d.rubriques);
+  const depart = profil.compteVide ? toutes.find((r) => !r.dans && toutes.every((x) => x === r || x.dans === r.href)) : undefined;
+  const router = useRouter();
+  useEffect(() => {
+    if (depart) router.replace(depart.href);
+  }, [depart, router]);
+  if (depart) return null;
   return (
     <div className="max-w-3xl space-y-6">
       <div>
