@@ -235,6 +235,8 @@ interface PhotoPiece {
   /** La ligne que la pièce concerne (1 = le premier enfant, la première affectation). */
   ligne?: number;
   le: string;
+  /** Reprise d'un papier déjà envoyé : la nouvelle remplace celle prise avant (19/12/2026). */
+  remplace?: boolean;
   /** Refusée par le serveur : le motif. */
   erreur?: string;
 }
@@ -973,6 +975,7 @@ async function envoyerPhotos(e: Etat) {
     fd.append("cle", ph.cle);
     fd.append("ecoleId", String(e.paquet.ecole.id));
     if (ph.ligne) fd.append("ligne", String(ph.ligne));
+    if (ph.remplace) fd.append("remplace", "1");
     fd.append("fichier", ph.pdf ? new File([enOctets(ph.pdf)], `piece-${ph.cle}.pdf`, { type: "application/pdf" }) : new File([enOctets(ph.image)], `piece-${ph.cle}.jpg`, { type: "image/jpeg" }));
     return api.post(`/recensement/terrain/agent/${id}/piece`, fd);
   });
@@ -3045,15 +3048,30 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
       const suite = ids.join() === serveur.join() ? reste : { ...reste, [String(u.parentId)]: ids };
       return { ...e, ordreUnites: Object.keys(suite).length ? suite : undefined };
     });
-  const marquer = (id: number, x: "FONCTIONNE" | "NEXISTE_PAS") =>
+  // x vide : « Annuler ma réponse »
+  const repondre = (id: number, x: "FONCTIONNE" | "NEXISTE_PAS" | null) =>
     setEtat((e) => {
       const deja = (e.paquet.unites ?? []).find((u) => u.id === id)?.etat;
       const { [String(id)]: _avant, ...reste } = e.unitesVues ?? {};
       void _avant;
-      // (de nouveau ce qui est déjà envoyé, ou le même bouton touché une 2e fois : on annule)
-      const suite = deja === x || e.unitesVues?.[String(id)] === x ? reste : { ...reste, [String(id)]: x };
+      // (de nouveau ce qui est déjà envoyé : plus rien à envoyer)
+      const suite = !x || deja === x ? reste : { ...reste, [String(id)]: x };
       return { ...e, unitesVues: Object.keys(suite).length ? suite : undefined };
     });
+  // La fenêtre se ferme sur la réponse (19/12/2026) : on voit l'unité barrée ou cochée dans l'arbre, et
+  // un message le confirme quelques secondes, avec « Annuler »
+  const [note, setNote] = useState<{ texte: string; barree: boolean; annuler?: () => void } | null>(null);
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), 6000);
+    return () => clearTimeout(t);
+  }, [note]);
+  const marquer = (u: { id: number; nom: string }, x: "FONCTIONNE" | "NEXISTE_PAS") => {
+    const avant = vues[u.id] ?? null;
+    repondre(u.id, x);
+    setChoisie(null);
+    setNote({ texte: x === "NEXISTE_PAS" ? `${u.nom} : n’existe pas ici. C’est noté.` : `${u.nom} : existe ici. C’est noté.`, barree: x === "NEXISTE_PAS", annuler: avant === x ? undefined : () => (repondre(u.id, avant), setNote(null)) });
+  };
   const ajouter = () => {
     const n = nom.replace(/\s+/g, " ").trim();
     if (n.length < 3) return setErreur("Écrivez le nom de l’unité tel qu’on le dit sur place.");
@@ -3171,6 +3189,9 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   return (
     <Carte titre={`Organigramme (${unites.length + nouvelles.length + envoyees.length} unité${unites.length + nouvelles.length + envoyees.length > 1 ? "s" : ""})`}>
       <p className="mb-3 text-[13px] text-zinc-600">Avec le responsable : touchez chaque unité pour dire si elle existe vraiment ici, voir ses agents ou ajouter une unité dessous. N’inventez pas de niveau.</p>
+      <p className="mb-3 flex items-start gap-1.5 text-[13px] text-zinc-600">
+        <Smartphone className="mt-0.5 size-4 shrink-0" /> Chaque changement est gardé aussitôt sur l’appareil, même sans « Enregistrer ». Il part avec « Envoyer », ou tout seul dès qu’il y a du réseau.
+      </p>
       {/* Téléphone : l'arbre en colonne, chaque branche se déplie */}
       <div className="md:hidden">
         <div className="max-w-sm">{boite(racine, true)}</div>
@@ -3225,16 +3246,31 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
             {noeudChoisi.envoyee && <p className="rounded-xl bg-or-50 p-3 text-[13px] text-or-800">Envoyée : la DGRHAS la crée au contrôle. Ensuite vous pourrez la renommer ou la déplacer.</p>}
             {noeudChoisi !== racine && !noeudChoisi.nouvelle && noeudChoisi.id !== null && (
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-semibold ring-1", noeudChoisi.etat === "FONCTIONNE" ? "bg-emerald-600 text-white ring-emerald-600" : "bg-white ring-zinc-200")} onClick={() => marquer(noeudChoisi.id!, "FONCTIONNE")}>
-                  Existe
-                </button>
-                <button type="button" className={cx("h-12 cursor-pointer rounded-xl text-[15px] font-semibold ring-1", noeudChoisi.etat === "NEXISTE_PAS" ? "bg-rouge-600 text-white ring-rouge-600" : "bg-white ring-zinc-200")} onClick={() => marquer(noeudChoisi.id!, "NEXISTE_PAS")}>
-                  N’existe pas ici
-                </button>
+                {/* (la coche dit laquelle des deux réponses est donnée, 19/12/2026) */}
+                {(["FONCTIONNE", "NEXISTE_PAS"] as const).map((x) => {
+                  const active = noeudChoisi.etat === x;
+                  return (
+                    <button
+                      key={x}
+                      type="button"
+                      aria-pressed={active}
+                      className={cx("flex h-12 cursor-pointer items-center justify-center gap-1.5 rounded-xl text-[15px] font-semibold ring-1", !active ? "bg-white ring-zinc-200" : x === "FONCTIONNE" ? "bg-emerald-600 text-white ring-emerald-600" : "bg-rouge-600 text-white ring-rouge-600")}
+                      onClick={() => marquer({ id: noeudChoisi.id!, nom: noeudChoisi.sigle || noeudChoisi.nom }, x)}
+                    >
+                      {active && <CheckCircle2 className="size-5 shrink-0" />}
+                      {x === "FONCTIONNE" ? "Existe ici" : "N’existe pas ici"}
+                    </button>
+                  );
+                })}
                 {noeudChoisi.etat === "NEXISTE_PAS" && (
                   <p className="col-span-2 rounded-xl bg-rouge-50 p-3 text-[13px] text-rouge-700">
-                    Barrée ici. Après l’envoi, la DGRHAS la retire de l’organigramme au contrôle, quand plus aucun agent ni aucune unité n’y est rattaché.{vues[noeudChoisi.id!] ? " Touchez de nouveau le bouton rouge pour annuler." : ""}
+                    Barrée ici. Après l’envoi, la DGRHAS la retire de l’organigramme au contrôle, quand plus aucun agent ni aucune unité n’y est rattaché.
                   </p>
+                )}
+                {vues[noeudChoisi.id!] && (
+                  <button type="button" className="col-span-2 min-h-9 cursor-pointer text-[13px] text-zinc-600 underline" onClick={() => (repondre(noeudChoisi.id!, null), setChoisie(null), setNote({ texte: `${noeudChoisi.sigle || noeudChoisi.nom} : réponse annulée.`, barree: false }))}>
+                    Annuler ma réponse
+                  </button>
                 )}
               </div>
             )}
@@ -3282,6 +3318,21 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
           </div>
         </FeuilleBas>
       )}
+      {note &&
+        createPortal(
+          <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-3 bottom-[calc(5.5rem+env(safe-area-inset-bottom))] z-[60] flex justify-center">
+            <div className="pointer-events-auto flex max-w-md items-center gap-2.5 rounded-2xl bg-nuit px-4 py-3 text-[15px] text-white shadow-xl">
+              {note.barree ? <X className="size-5 shrink-0 text-rouge-300" /> : <CheckCircle2 className="size-5 shrink-0 text-marque-300" />}
+              <span className="min-w-0 flex-1">{note.texte}</span>
+              {note.annuler && (
+                <button type="button" onClick={note.annuler} className="min-h-9 shrink-0 cursor-pointer px-1 font-semibold underline">
+                  Annuler
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
       <Modale titre="Renommer l’unité" ouverte={!!renommer} fermer={() => setRenommer(null)}>
         <div className="space-y-4 text-[14px]">
           <label className="block text-[13px] font-medium text-zinc-700">
@@ -5061,9 +5112,20 @@ function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void):
 
 /** Rubriques à plusieurs boutons : leur titre n'est pas une étiquette (la toucher n'ouvre rien). */
 const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || c.code === "SITUATION_MATRIMONIALE";
+/** Ce qu'il faut écrire, dit sous la case, pour les rubriques que l'on confond (19/12/2026). */
+const AIDES_CASES: Record<string, string> = {
+  FONCTION: "Son métier : enseignant, secrétaire, gardien…",
+  CYCLE: "Le niveau où il enseigne : préscolaire, primaire, collège, lycée, alphabétisation. « Administration » s’il n’enseigne pas.",
+  SPECIALITE: "Ce qu’il enseigne : maths, français, primaire… S’il n’enseigne pas : son domaine de travail (administration, secrétariat…). Ce n’est pas son diplôme.",
+};
+/** Les rubriques dont le nom seul ne suffit pas (un nom changé par la DGRHAS reste le sien). */
+const NOMS_CASES: Record<string, { defaut: string; nom: string }> = {
+  SPECIALITE: { defaut: "Spécialité", nom: "Spécialité d’enseignement ou de service" },
+  CYCLE: { defaut: "Cycle", nom: "Cycle où il travaille" },
+};
 /** Le nom de la rubrique, pour cet agent : « Série du baccalauréat » ou « Spécialité du diplôme » ; jamais confondues avec ce qu'il enseigne. */
 const libelleCase = (c: Colonne, l: Ligne) =>
-  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : c.code === "SPECIALITE" && c.libelle === "Spécialité" ? "Spécialité d’enseignement ou de service" : c.libelle;
+  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : NOMS_CASES[c.code]?.defaut === c.libelle ? NOMS_CASES[c.code].nom : c.libelle;
 
 function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; manques: boolean; grande?: boolean; idCase?: string; auClavier?: (e: React.KeyboardEvent<HTMLElement>) => void; outils: OutilsCase }) {
   const v = ligne.valeurs[c.code] ?? "";
@@ -5670,7 +5732,7 @@ function actesDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, t
     garder: (n, d) =>
       changer((x) => ({
         ...x,
-        photos: [...(x.photos ?? []).filter((ph) => !celle(ph, n)), { cle: `ph${Date.now()}`, type, ...(n ? { ligne: n } : {}), image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }],
+        photos: [...(x.photos ?? []).filter((ph) => !celle(ph, n)), { cle: `ph${Date.now()}`, type, ...(n ? { ligne: n } : (x.piecesPrises ?? []).includes(type) || (x.photos ?? []).some((ph) => celle(ph, n)) ? { remplace: true } : {}), image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }],
       })),
     // La ligne s'en va : sa pièce pas encore partie aussi, et celles d'après remontent d'un rang
     retirer: (n) =>
@@ -6219,8 +6281,10 @@ const ICONES_ETAPES: Record<string, React.ReactNode> = {
   FIN: <CheckCircle2 />,
 };
 
-/** Le parcours de l'agent d'abord (son diplôme, sa série ou spécialité, l'école, l'année), puis ce qu'il enseigne. */
-const ORDRE_FORMATION = ["DIPLOME_PRO", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES", "SPECIALITE", "CYCLE"];
+/** Le parcours de l'agent : son diplôme, sa série ou spécialité, l'école, l'année. */
+const ORDRE_FORMATION = ["DIPLOME_PRO", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES"];
+/** Ce qu'il enseigne va avec son poste, en premier, pas au bout de la formation (19/12/2026). */
+const AVEC_LE_POSTE = ["CYCLE", "SPECIALITE"];
 type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number };
 
 const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
@@ -6234,15 +6298,19 @@ const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base
 function etapesFiche(p: Paquet, l: Ligne): EtapeFiche[] {
   const vide = (c: Colonne) => obligatoire(c, l) && !l.valeurs[c.code];
   const etapes: EtapeFiche[] = [{ code: "PRESENCE", titre: l.nouveau ? "Statut" : "Présence et statut", colonnes: [], vides: (!l.nouveau && !vu(l) ? 1 : 0) + (l.statut ? 0 : 1) }];
+  const avecPoste = p.colonnes.some((c) => c.section === "POSTE" && !horsSujet(c, l));
   for (const c of p.colonnes.filter((x) => !horsSujet(x, l))) {
-    const code = `S:${c.section ?? ""}`;
+    const section = avecPoste && AVEC_LE_POSTE.includes(c.code) ? "POSTE" : (c.section ?? "");
+    const code = `S:${section}`;
     const e = etapes.find((x) => x.code === code);
     if (e) e.colonnes.push(c);
-    else etapes.push({ code, titre: PARTIES_FICHE[c.section ?? ""] ?? (c.section || "Renseignements"), colonnes: [c], vides: 0 });
+    else etapes.push({ code, titre: PARTIES_FICHE[section] ?? (section || "Renseignements"), colonnes: [c], vides: 0 });
   }
   for (const e of etapes) if (e.colonnes.length) e.vides = e.colonnes.filter(vide).length;
   const rang = (c: Colonne) => (ORDRE_FORMATION.includes(c.code) ? ORDRE_FORMATION.indexOf(c.code) : ORDRE_FORMATION.length);
   etapes.find((e) => e.code === "S:FORMATION")?.colonnes.sort((a, b) => rang(a) - rang(b));
+  const rangPoste = (c: Colonne) => (AVEC_LE_POSTE.includes(c.code) ? AVEC_LE_POSTE.indexOf(c.code) : AVEC_LE_POSTE.length);
+  etapes.find((e) => e.code === "S:POSTE")?.colonnes.sort((a, b) => rangPoste(a) - rangPoste(b));
   if (piecesDe(p).length) etapes.push({ code: "PIECES", titre: "Photos des papiers", colonnes: [], vides: 0 });
   etapes.push({ code: "FIN", titre: "Vérifier et enregistrer", colonnes: [], vides: 0 });
   return etapes;
@@ -6405,8 +6473,9 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
 
 /**
  * Les papiers de l'agent : on touche une pièce, une question (« Continuer vers la photo ? »), puis
- * l'appareil photo s'ouvre dans l'application (19/12/2026). Gardé chiffré sur l'appareil, envoyé
- * avec la fiche.
+ * l'appareil photo s'ouvre dans l'application (19/12/2026). Un papier déjà pris se reprend : on le
+ * touche, la nouvelle photo remplace l'ancienne, même déjà envoyée. Gardé chiffré sur l'appareil,
+ * envoyé avec la fiche.
  */
 function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[] }) {
   // La pièce touchée : d'abord la question, puis la photo
@@ -6440,9 +6509,13 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
   const choix = [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO" && utile(x))];
   const libres = choix.filter((x) => !dejaEnvoyee(x.code) && !enAttente(x.code));
   const plein = photos.filter((x) => !x.ligne).length >= 6;
+  // Ce papier est-il déjà pris ? Sa photo, si elle attend encore sur l'appareil
+  const prise = vue && !vue.photo && (dejaEnvoyee(vue.type) || enAttente(vue.type)) ? vue.type : null;
+  const attendue = prise ? photos.filter((x) => x.type === prise && !x.erreur).at(-1) : undefined;
   return (
     <div className="space-y-3">
       <p className="text-[15px] font-semibold text-encre">Touchez le papier à prendre en photo</p>
+      {libres.length < choix.length && <p className="text-[13px] text-zinc-600">Photo floue ou mauvais papier ? Touchez un papier déjà pris pour le reprendre.</p>}
       <ul className="space-y-1.5">
         {choix.map((x) => {
           const fait = dejaEnvoyee(x.code) || enAttente(x.code);
@@ -6450,25 +6523,24 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
             <li key={x.code}>
               <button
                 type="button"
-                disabled={fait || plein || encours}
+                disabled={encours || (plein && !enAttente(x.code))}
                 onClick={() => setVue({ type: x.code, photo: false })}
-                className={cx("flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left text-[14px] disabled:cursor-default", fait ? "border-zinc-100 bg-zinc-50 text-zinc-500" : "border-zinc-200 bg-white active:bg-marque-50 disabled:opacity-60")}
+                className={cx("flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left text-[14px] active:bg-marque-50 disabled:cursor-default disabled:opacity-60", fait ? "border-zinc-100 bg-zinc-50 text-zinc-600" : "border-zinc-200 bg-white")}
               >
                 {x.code === "PHOTO" ? <UserRound className="size-5 shrink-0" /> : <Camera className="size-5 shrink-0" />}
                 <span className="min-w-0 flex-1">{libelle(x.code)}</span>
-                {dejaEnvoyee(x.code) ? (
-                  <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
-                    <CheckCircle2 className="size-4" /> Déjà prise
-                  </span>
-                ) : enAttente(x.code) ? (
+                {enAttente(x.code) ? (
                   <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-or-700">
                     <CheckCircle2 className="size-4" /> Prise, à envoyer
                   </span>
                 ) : refusee(x.code) ? (
                   <span className="shrink-0 text-[12px] font-medium text-rouge-700">Refusée : à reprendre</span>
-                ) : (
-                  <ChevronRight className="size-5 shrink-0 text-zinc-300" />
-                )}
+                ) : dejaEnvoyee(x.code) ? (
+                  <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
+                    <CheckCircle2 className="size-4" /> Déjà prise
+                  </span>
+                ) : null}
+                <ChevronRight className="size-5 shrink-0 text-zinc-300" />
               </button>
             </li>
           );
@@ -6476,7 +6548,27 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
       </ul>
       {!libres.length && <p className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800">Tous les papiers sont déjà pris.</p>}
       {encours && <p className="text-[14px] text-zinc-600">La photo se prépare…</p>}
-      {vue && !vue.photo && (
+      {vue && prise && (
+        <FeuilleBas titre={libelle(vue.type)} fermer={() => setVue(null)}>
+          <div className="space-y-4">
+            {attendue && (
+              // (photo gardée sur l'appareil, pas une image du site : la balise simple suffit)
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={attendue.image} alt={libelle(vue.type)} className="mx-auto max-h-64 rounded-xl object-contain ring-1 ring-zinc-200" />
+            )}
+            <p className="text-[16px] text-encre">{attendue ? "Déjà pris, pas encore envoyé." : "Déjà pris et envoyé."} Si vous le reprenez, la nouvelle photo remplace celle-ci.</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Bouton className="h-12 w-full text-[16px]" onClick={() => setVue(null)}>
+                Garder
+              </Bouton>
+              <Bouton variante="principal" className="h-12 w-full text-[16px]" onClick={() => setVue({ ...vue, photo: true })}>
+                <Camera /> Reprendre
+              </Bouton>
+            </div>
+          </div>
+        </FeuilleBas>
+      )}
+      {vue && !vue.photo && !prise && (
         <FeuilleBas titre={libelle(vue.type)} fermer={() => setVue(null)}>
           <div className="space-y-4">
             <p className="text-[17px] font-medium text-encre">Continuer vers la photo ?</p>
@@ -6497,7 +6589,18 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
           titre={libelle(vue.type)}
           fermer={() => setVue(null)}
           termine={(d) => {
-            majPhotos((l) => [...l.filter((y) => !(y.type === vue.type && y.erreur)), { cle: `ph${Date.now()}`, type: vue.type, image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }]);
+            // (reprise : elle remplace celle qui attendait ; si celle-ci est partie entre-temps, par
+            // l'envoi automatique, le serveur la remplace aussi)
+            const papier = vue.type;
+            setEtat((e) => ({
+              ...e,
+              lignes: e.lignes.map((l) => {
+                if (l.cle !== ligne.cle) return l;
+                const avant = l.photos ?? [];
+                const remplace = (l.piecesPrises ?? []).includes(papier) || avant.some((y) => y.type === papier);
+                return { ...l, photos: [...avant.filter((y) => y.type !== papier || !!y.ligne), { cle: `ph${Date.now()}`, type: papier, ...(remplace ? { remplace } : {}), image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }] };
+              }),
+            }));
             setVue(null);
           }}
         />
@@ -6916,6 +7019,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
         {aRemplir && " · à remplir"}
         {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
         <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} outils={outils} />
+        {AIDES_CASES[c.code] && <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">{AIDES_CASES[c.code]}</span>}
         {l.brouillon && c.code === "NOMS_PRENOMS" && (
           <span className="mt-2 block font-normal">
             <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
@@ -6941,6 +7045,14 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
           </div>
         </div>
         {etape.code === "PRESENCE" && <EtapePresence l={l} etat={etat} setEtat={setEtat} homonyme={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))} />}
+        {/* Sa fonction : elle vient de la nomination ; on la lit, on ne la tape pas (19/12/2026) */}
+        {etape.code === "S:POSTE" && (
+          <div className="rounded-xl bg-zinc-50 px-3 py-2.5 ring-1 ring-zinc-200">
+            <div className="text-[13px] font-medium text-zinc-700">Fonction dans la structure</div>
+            <div className="text-[15px] font-semibold text-encre">{l.chef ?? "Pas de nomination connue"}</div>
+            <div className="text-[12px] text-zinc-500">Elle vient de la nomination : rien à remplir ici.</div>
+          </div>
+        )}
         {etape.colonnes.length > 0 && <div className="space-y-4">{etape.colonnes.map(rubrique)}</div>}
         {etape.code === "PIECES" && <PhotosPieces ligne={l} setEtat={setEtat} pieces={piecesDe(p)} />}
         {etape.code === "FIN" && (
