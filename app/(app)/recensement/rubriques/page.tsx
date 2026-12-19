@@ -12,7 +12,7 @@ import { peut } from "@/lib/libelles";
 /*
  * Rubriques recensées sur le terrain (18/12/2026) : la fiche a beaucoup de rubriques ; ici, le DG
  * choisit celles que les recenseurs demandent sur place. Les autres se remplissent au bureau. Celles
- * qui se remplissent toutes seules (lieu, rattachements, position, poste de chef) ne se choisissent pas.
+ * qui se remplissent toutes seules (lieu, rattachements, position) ne se choisissent pas.
  * Le choix est gardé dans la configuration de la fiche (champ « terrain »).
  */
 
@@ -27,7 +27,6 @@ const SOURCE_AUTOMATIQUE: Record<string, string> = {
   SERVICE: "vient du bureau choisi sur le téléphone (« Son bureau »)",
   BUREAU: "vient du bureau choisi sur le téléphone (« Son bureau »)",
   POSITION: "suit les actes de carrière (détachement, disponibilité, retraite…) ; sans acte : en activité",
-  FONCTION_STRUCTURE: "écrite seulement quand la DGRHAS nomme l’agent chef d’une structure (Structures › Responsable) ; vide pour les autres agents, c’est normal",
 };
 
 const possible = (ch: ChampFiche) => !AUTOMATIQUES_TERRAIN.includes(ch.code) && TYPES_TERRAIN.includes(ch.type);

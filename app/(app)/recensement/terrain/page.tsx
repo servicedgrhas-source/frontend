@@ -4,6 +4,7 @@ import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcas
 import Link from "next/link";
 import { AppareilPhoto } from "@/components/recensement/appareil-photo";
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
+import { CaseFonction, enseigne, estChef, rangDeLaFonction, type LieuFonction } from "@/components/recensement/fonction-terrain";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
 import { aChoisirEnRomains, CaseOuvrir, ChoixAnnee, ChoixDate, ChoixListe, ChoixRomain, enRomains, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
@@ -54,6 +55,8 @@ interface Colonne {
   si?: { champ: string; valeurs: string[] } | null;
   /** Grade, spécialité, fonction : à choisir dans cette liste, avec une recherche (16/12/2026). */
   choix?: { valeur: string; libelle: string; detail?: string }[];
+  /** La fonction : celles que l'on trouve dans chaque type de lieu (« BUREAU », « ETABLISSEMENT:LYCEE », 19/12/2026). */
+  parLieu?: Record<string, string[]>;
   aide: string;
 }
 interface Paquet {
@@ -98,7 +101,7 @@ interface Paquet {
   statuts: { code: string; libelle: string }[];
   /** aControler : ajouté par une équipe, effectif tout de suite, en attente de la décision du DG. */
   /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
-  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null; uniteId?: number | null; /** Rattaché à une autre école, il travaille aussi ici. */ aussi?: boolean }[];
+  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null; uniteId?: number | null; /** Rattaché à une autre école, il travaille aussi ici. */ aussi?: boolean; /** Sa dernière nomination signée (« Directeur de CEG »). */ nomination?: { fonction: string; annee: string } | null }[];
 }
 /** Une unité de l'organigramme sous la structure, et ce que les équipes en ont dit (existe, n'existe pas). */
 interface UniteT {
@@ -110,6 +113,8 @@ interface UniteT {
   sigle: string | null;
   agents: number;
   etat: string | null;
+  /** Le titre de son chef (« Chef de bureau »). */
+  poste?: string;
 }
 /** Une unité qui manque dans l'organigramme, notée sur place ; sous « id:12 » (de la base) ou « cle:u… » (ajoutée ici). */
 interface NouvelleUnite {
@@ -259,8 +264,10 @@ interface Ligne {
   rattacher?: boolean;
   /** Ajouté par une équipe (déjà envoyé) : effectif, en attente de la décision du DG. */
   aControler?: boolean;
-  /** Son poste de chef, écrit par la nomination (« Directeur d'école ») : montré, pas à remplir. */
+  /** Sa fonction dans la base au téléchargement (« Directeur d'école ») : montrée quand la rubrique n'est pas demandée, ou quand il arrive d'ailleurs. */
   chef?: string;
+  /** Sa dernière nomination signée, montrée à côté de sa fonction (19/12/2026). */
+  nomination?: { fonction: string; annee: string } | null;
   /** Absent de nos bases : il part au contrôle puis à la décision du DG. */
   nouveau?: boolean;
   /** Ce que l'équipe constate (présent, absent ce jour, parti, inconnu ici…). */
@@ -515,16 +522,23 @@ function enTexte(c: Colonne, v: unknown): string {
 
 function nouvelleLigne(p: Paquet, a: Paquet["agents"][number], rattacher = false): Ligne {
   const valeurs = Object.fromEntries(p.colonnes.map((c) => [c.code, enTexte(c, c.code === "NOMS_PRENOMS" ? (a.donnees.NOMS_PRENOMS ?? a.nomComplet) : a.donnees[c.code])]));
+  // Il arrive d'une autre structure : sa fonction là-bas n'est pas celle d'ici, l'équipe la choisit
+  if (rattacher && valeurs.FONCTION_STRUCTURE) valeurs.FONCTION_STRUCTURE = "";
+  // … et le cycle de là-bas ne vaut plus : il se remplit avec la fonction choisie
+  if (rattacher && valeurs.CYCLE && valeurs.CYCLE !== p.ecole.cycle && valeurs.FONCTION_STRUCTURE !== undefined) valeurs.CYCLE = "";
   const chef = typeof a.donnees.FONCTION_STRUCTURE === "string" && a.donnees.FONCTION_STRUCTURE.trim() ? a.donnees.FONCTION_STRUCTURE.trim() : undefined;
-  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aussi: (!rattacher && a.aussi) || undefined, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [], chef };
+  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aussi: (!rattacher && a.aussi) || undefined, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [], chef, nomination: a.nomination ?? undefined };
 }
 /** Les responsables d'abord (DG, 14/12/2026) : le chef de la structure, les directeurs, chefs de service et de bureau. */
 const RANGS = ["Responsable de la structure", "Direction", "Chef de service", "Chef de bureau"];
+/** Son rang : le responsable reste le responsable ; pour les autres, la fonction choisie ici compte tout de suite. */
+const rangDe = (l: Ligne) => (l.rang === 0 || !l.valeurs.FONCTION_STRUCTURE || l.aussi ? l.rang : rangDeLaFonction(l.valeurs.FONCTION_STRUCTURE));
 function BadgeRang({ ligne }: { ligne: Ligne }) {
-  if (ligne.rang === undefined || !RANGS[ligne.rang]) return null;
+  const rang = rangDe(ligne);
+  if (rang === undefined || !RANGS[rang]) return null;
   return (
     <Badge ton="vert" titre="À recenser en premier : les responsables, puis leurs collaborateurs">
-      {RANGS[ligne.rang]}
+      {RANGS[rang]}
     </Badge>
   );
 }
@@ -612,7 +626,8 @@ const modificationsDe = (e: Etat) =>
       aVerifier: (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || undefined,
       noteAVerifier: l.aVerifier && !l.aVerifierEnvoye ? l.noteVerifier?.trim() || undefined : undefined,
       // Son bureau choisi sur place : il y est rangé tout de suite (17/12/2026)
-      uniteId: l.bureau !== undefined && l.agentId && !l.nouveau && !l.rattacher ? l.bureau : undefined,
+      // (un nouvel agent, ou un agent qui arrive : dans le bureau choisi, 19/12/2026)
+      uniteId: l.bureau !== undefined && !l.aussi ? l.bureau : undefined,
       ecoleId: e.paquet.ecole.id,
       donnees,
     };
@@ -1564,9 +1579,11 @@ const MARQUE_HOMONYME = "Ce nom est écrit plusieurs fois dans cette école : v�
 const siRempli = (c: Colonne, l: { valeurs: Record<string, string> }) => !c.si || (!!l.valeurs[c.si.champ] && (!c.si.valeurs.length || c.si.valeurs.includes(l.valeurs[c.si.champ])));
 // (statut pas encore choisi : ce que tout le monde doit avoir, nom, date de naissance… est déjà demandé, 19/12/2026)
 const pourTous = (c: Colonne) => c.obligatoirePour.length >= (lire<{ statuts?: unknown[] }>("base:colonnes")?.statuts?.length || 1);
-const obligatoire = (c: Colonne, l: { statut: string; valeurs: Record<string, string> }) => !c.facultatif && (!c.obligatoirePour.length || (l.statut ? c.obligatoirePour.includes(l.statut) : pourTous(c))) && siRempli(c, l);
+const obligatoire = (c: Colonne, l: { statut: string; valeurs: Record<string, string>; aussi?: boolean }) => !c.facultatif && !fonctionAilleurs(c, l) && (!c.obligatoirePour.length || (l.statut ? c.obligatoirePour.includes(l.statut) : pourTous(c))) && siRempli(c, l);
+/** Il vient aussi ici, mais sa fonction est celle de son école : elle ne se change pas d'ici. */
+const fonctionAilleurs = (c: Colonne, l: { aussi?: boolean }) => c.code === "FONCTION_STRUCTURE" && !!l.aussi;
 /** Rubrique sans objet pour cet agent (le conjoint d'un célibataire, la spécialité d'un BEPC) : ni demandée ni montrée. */
-const horsSujet = (c: Colonne, l: { valeurs: Record<string, string> }) => !l.valeurs[c.code] && (!siRempli(c, l) || (c.code === "SPECIALITE_DIPLOME" && !["BAC", "SUPERIEUR"].includes(familleDiplome(l.valeurs.DIPLOME_PRO))));
+const horsSujet = (c: Colonne, l: { valeurs: Record<string, string>; aussi?: boolean }) => fonctionAilleurs(c, l) || !l.valeurs[c.code] && (!siRempli(c, l) || (c.code === "SPECIALITE_DIPLOME" && !["BAC", "SUPERIEUR"].includes(familleDiplome(l.valeurs.DIPLOME_PRO))));
 
 export default function Page() {
   const { profil } = useSession();
@@ -4534,7 +4551,16 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
           </label>
         )}
         {/* Le chef est un agent : son téléphone est dans sa fiche, plus de case à part (18/12/2026) */}
-        <ChoixResponsable etat={etat} poste={etat.paquet.ecole.posteResponsable} valeur={v("responsable")} taper={(x) => changer("responsable", x)} choisir={(nom, tel) => setEtat((e) => ({ ...e, constatEcole: { ...e.constatEcole, responsable: nom, ...(tel ? { telephone: tel } : {}) } }))} creerFiche={creerFiche} />
+        <ChoixResponsable etat={etat} poste={etat.paquet.ecole.posteResponsable} valeur={v("responsable")} taper={(x) => changer("responsable", x)} choisir={(nom, tel, cle) =>
+            setEtat((e) => ({
+              ...e,
+              constatEcole: { ...e.constatEcole, responsable: nom, ...(tel ? { telephone: tel } : {}) },
+              // Sa fiche n'a pas encore de fonction : elle dit la même chose (19/12/2026)
+              lignes: cle ? e.lignes.map((l) => (l.cle === cle && !l.aussi && !l.valeurs.FONCTION_STRUCTURE && e.paquet.colonnes.some((c) => c.code === "FONCTION_STRUCTURE") && bureauDe(e.paquet, l) === e.paquet.ecole.id ? { ...l, valeurs: avecFonction(e.paquet, l, e.paquet.ecole.posteResponsable) } : l)) : e.lignes,
+            }))
+          }
+          creerFiche={creerFiche}
+        />
         <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
           Observation
           <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("observation")} onChange={(e) => changer("observation", e.target.value)} placeholder={ecole ? "Ex. : les cours ont lieu dans l’église ; deux salles effondrées…" : "Ex. : bureaux déménagés ; toiture à refaire…"} />
@@ -4551,7 +4577,7 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
  * un. Personne ne ressemble : « Créer sa fiche » ouvre une fiche d'agent à son nom, comme « Ajouter un
  * agent ».
  */
-function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: { etat: Etat; poste: string; valeur: string; taper: (x: string) => void; choisir: (nom: string, tel: string | null) => void; creerFiche: (nom: string) => void }) {
+function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: { etat: Etat; poste: string; valeur: string; taper: (x: string) => void; choisir: (nom: string, tel: string | null, cle?: string) => void; creerFiche: (nom: string) => void }) {
   const [q, setQ] = useState<string | null>(null);
   const agents = useMemo(
     () => etat.lignes.filter((l) => !l.retire && l.valeurs.NOMS_PRENOMS?.trim()).map((l) => ({ item: l, prepare: preparer(l.valeurs.NOMS_PRENOMS) })),
@@ -4577,10 +4603,12 @@ function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: {
   // (seul le nom est gardé : le même nom dans la même structure ne se montre qu'une fois)
   ailleurs = ailleurs.filter((l, i) => ailleurs.findIndex((x) => x[1] === l[1] && x[2] === l[2]) === i).slice(0, 5);
   const telDe = (l: Ligne) => l.valeurs.TELEPHONE_1 || l.valeurs.TELEPHONE || null;
-  const prendre = (nom: string, tel: string | null) => {
-    choisir(nom.trim().toUpperCase(), tel);
+  const prendre = (nom: string, tel: string | null, cle?: string) => {
+    choisir(nom.trim().toUpperCase(), tel, cle);
     setQ(null);
   };
+  // Une fiche dit déjà qu'il est le chef ici : un geste suffit (19/12/2026)
+  const dApresFiche = !texte.trim() ? etat.lignes.find((l) => !l.retire && !l.aussi && !l.brouillon && !ficheSansSuite(l) && estChef(l.valeurs.FONCTION_STRUCTURE, poste) && bureauDe(etat.paquet, l) === etat.paquet.ecole.id) : undefined;
   const ligneChoix = "flex w-full cursor-pointer items-center gap-2 border-b border-zinc-100 px-3 py-2.5 text-left text-[14px] text-encre last:border-0 active:bg-zinc-100";
   // Le nom choisi est-il celui d'un agent connu ?
   const connu = !!valeur && etat.lignes.some((l) => memeNom(l.valeurs.NOMS_PRENOMS ?? "", valeur));
@@ -4599,7 +4627,7 @@ function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: {
         <ul className="mt-1 overflow-hidden rounded-xl bg-white ring-1 ring-zinc-200">
           {ici.map((l) => (
             <li key={l.cle}>
-              <button type="button" onClick={() => prendre(l.valeurs.NOMS_PRENOMS, telDe(l))} className={ligneChoix}>
+              <button type="button" onClick={() => prendre(l.valeurs.NOMS_PRENOMS, telDe(l), l.cle)} className={ligneChoix}>
                 <UserRound className="size-4 shrink-0 text-marque-600" />
                 <span className="min-w-0 flex-1 truncate">{l.valeurs.NOMS_PRENOMS}</span>
                 <span className="max-w-[40%] truncate text-[12px] font-normal text-zinc-500">{quiEst(l) || "travaille ici"}</span>
@@ -4622,6 +4650,15 @@ function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: {
             </button>
           </li>
         </ul>
+      )}
+      {dApresFiche && (
+        <button type="button" onClick={() => prendre(dApresFiche.valeurs.NOMS_PRENOMS, telDe(dApresFiche), dApresFiche.cle)} className="mt-1 flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-xl bg-marque-50 px-3 py-2 text-left text-[14px] text-marque-800 ring-1 ring-marque-200 active:bg-marque-100">
+          <UserRound className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-semibold">{dApresFiche.valeurs.NOMS_PRENOMS}</span>
+            <span className="block text-[12px] font-normal">D’après sa fiche. Touchez si c’est bien lui.</span>
+          </span>
+        </button>
       )}
       {!q && valeur && !connu && <p className="mt-1 font-normal text-or-800">Pas encore d’agent à ce nom ici : tapez son nom pour le retrouver ou créer sa fiche.</p>}
     </div>
@@ -4893,7 +4930,7 @@ const MOTIFS_RETRAIT: { code: "PARTI" | "INCONNU"; libelle: string; aide: string
 /** De quoi ne pas confondre deux personnes du même nom : fonction, matricule, naissance. */
 const quiEst = (l: Ligne) => {
   const n = l.valeurs.DATE_NAISSANCE ?? "";
-  return [l.valeurs.FONCTION, l.valeurs.MATRICULE_SOLDE, /^\d{4}-\d{2}-\d{2}/.test(n) ? `né(e) le ${n.slice(0, 10).split("-").reverse().join("/")}` : ""].filter(Boolean).join(" · ");
+  return [l.valeurs.FONCTION_STRUCTURE || l.valeurs.FONCTION, l.valeurs.MATRICULE_SOLDE, /^\d{4}-\d{2}-\d{2}/.test(n) ? `né(e) le ${n.slice(0, 10).split("-").reverse().join("/")}` : ""].filter(Boolean).join(" · ");
 };
 
 /** « Retirer des agents » : on coche (la ligne ou la case), puis le bouton rouge « Retirer ». */
@@ -5094,15 +5131,22 @@ function SaisieSignalee({ message, classe, classeFausse, petit, ...props }: Reac
 /** Ce qu'une case peut faire de plus : scanner la pièce qui va avec, proposer les listes des autres rubriques. */
 interface OutilsCase {
   paquet: Paquet;
+  /** Son lieu de travail, pour sa fonction ; et celui qui y est déjà responsable. */
+  lieu: LieuFonction;
+  autreChef: string | null;
   actes: (type: string) => ActesLignes | undefined;
   grades: Proposition[];
   specialites: Proposition[];
   ddeppsa: string | null;
 }
-function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void): OutilsCase {
+function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, lignes: Ligne[]): OutilsCase {
   const dep = tousDepartements().find((d) => d.id === p.ecole.departementId)?.nom;
+  const bureau = bureauDe(p, l);
+  const chef = lignes.find((x) => x.cle !== l.cle && !x.retire && !x.aussi && !ficheSansSuite(x) && bureauDe(p, x) === bureau && (x.rang === 0 || estChef(x.valeurs.FONCTION_STRUCTURE, lieuDe(p, l).poste)));
   return {
     paquet: p,
+    lieu: lieuDe(p, l),
+    autreChef: chef?.valeurs.NOMS_PRENOMS ?? null,
     actes: (type) => actesDe(p, l, setEtat, type),
     grades: p.colonnes.find((x) => x.code === "GRADE")?.choix ?? [],
     specialites: p.colonnes.find((x) => x.code === "SPECIALITE")?.choix ?? [],
@@ -5112,12 +5156,22 @@ function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void):
 
 /** Rubriques à plusieurs boutons : leur titre n'est pas une étiquette (la toucher n'ouvre rien). */
 const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || c.code === "SITUATION_MATRIMONIALE";
-/** Ce qu'il faut écrire, dit sous la case, pour les rubriques que l'on confond (19/12/2026). */
-const AIDES_CASES: Record<string, string> = {
-  FONCTION: "Son métier : enseignant, secrétaire, gardien…",
-  CYCLE: "Le niveau où il enseigne : préscolaire, primaire, collège, lycée, alphabétisation. « Administration » s’il n’enseigne pas.",
-  SPECIALITE: "Ce qu’il enseigne : maths, français, primaire… S’il n’enseigne pas : son domaine de travail (administration, secrétariat…). Ce n’est pas son diplôme.",
-};
+/** Ce qu'il faut écrire, dit sous la case, pour les rubriques que l'on confond (19/12/2026) : selon qu'il enseigne ou non, et là où il travaille. */
+function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
+  if (c.code === "FONCTION") return "Son métier : enseignant, secrétaire, gardien…";
+  if (c.code === "CYCLE")
+    return lieu.type === "ETABLISSEMENT"
+      ? "Le cycle de l’école, pour tous ceux qui y travaillent : enseignant, économe, surveillant…"
+      : lieu.type === "INSPECTION" && lieu.cycle
+        ? "Le cycle dont s’occupe l’inspection, pour tous ceux qui y travaillent."
+        : "« Administration » : il ne travaille pas dans une école.";
+  if (c.code === "SPECIALITE") {
+    const oui = enseigne(l.valeurs.FONCTION_STRUCTURE);
+    if (oui === null) return "Ce qu’il enseigne : maths, français, primaire… S’il n’enseigne pas : son domaine de travail (administration, secrétariat…). Ce n’est pas son diplôme.";
+    return oui ? "Ce qu’il enseigne : maths, français, primaire… Ce n’est pas son diplôme." : "Son domaine de travail : administration, secrétariat, surveillance… Ce n’est pas son diplôme.";
+  }
+  return null;
+}
 /** Les rubriques dont le nom seul ne suffit pas (un nom changé par la DGRHAS reste le sien). */
 const NOMS_CASES: Record<string, { defaut: string; nom: string }> = {
   SPECIALITE: { defaut: "Spécialité", nom: "Spécialité d’enseignement ou de service" },
@@ -5125,8 +5179,16 @@ const NOMS_CASES: Record<string, { defaut: string; nom: string }> = {
 };
 /** Le nom de la rubrique, pour cet agent : « Série du baccalauréat » ou « Spécialité du diplôme » ; jamais confondues avec ce qu'il enseigne. */
 const libelleCase = (c: Colonne, l: Ligne) =>
+  c.code === "SPECIALITE" && c.libelle === NOMS_CASES.SPECIALITE.defaut && enseigne(l.valeurs.FONCTION_STRUCTURE) !== null ? (enseigne(l.valeurs.FONCTION_STRUCTURE) ? "Spécialité d’enseignement" : "Spécialité de service") :
   c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : NOMS_CASES[c.code]?.defaut === c.libelle ? NOMS_CASES[c.code].nom : c.libelle;
 
+const SANS_CHOIX: Proposition[] = [];
+/** S'il n'enseigne pas, les domaines de travail (administration, secrétariat…) passent avant les matières. */
+function specialitesPour(liste: Proposition[], fonction: string | undefined) {
+  if (enseigne(fonction) !== false) return liste;
+  const service = (x: Proposition) => !!x.detail?.startsWith("administration");
+  return [...liste.filter(service), ...liste.filter((x) => !service(x))];
+}
 function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; manques: boolean; grande?: boolean; idCase?: string; auClavier?: (e: React.KeyboardEvent<HTMLElement>) => void; outils: OutilsCase }) {
   const v = ligne.valeurs[c.code] ?? "";
   const change = v !== (ligne.origine[c.code] ?? "");
@@ -5146,14 +5208,17 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
   if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
   if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={cls} commun={commun} manque={manque} change={change} ddeppsa={outils.ddeppsa} />;
-  // Grade, spécialité, fonction : choisis dans une liste qui monte du bas, avec une recherche
+  // Ce qu'il fait là où il travaille : sa nomination, son métier, puis les fonctions du lieu (19/12/2026)
+  if (c.code === "FONCTION_STRUCTURE") return <CaseFonction {...choix} lieu={outils.lieu} parLieu={c.parLieu} postes={c.choix ?? SANS_CHOIX} metier={ligne.valeurs.FONCTION} nomination={ligne.nomination} avant={ligne.rattacher ? ligne.chef : null} autreChef={outils.autreChef} />;
+  // Grade, spécialité, métier : choisis dans une liste qui monte du bas, avec une recherche
   // Nationalité, lieu de naissance : proposés par l'application même si l'école a été téléchargée avant
   // le 18/12/2026 (sa fiche n'a pas ces listes) ; une autre valeur reste possible
   if (c.choix?.length || (PROPOSITIONS_TERRAIN[c.code] && c.type === "TEXTE"))
     return (
       <>
-        <ChoixListe {...choix} liste={c.choix?.length ? c.choix : PROPOSITIONS_TERRAIN[c.code]} />
-        {c.code === "FONCTION" && ligne.chef && <PosteDeChef poste={ligne.chef} />}
+        <ChoixListe {...choix} liste={c.choix?.length ? (c.code === "SPECIALITE" ? specialitesPour(c.choix, ligne.valeurs.FONCTION_STRUCTURE) : c.choix) : PROPOSITIONS_TERRAIN[c.code]} />
+        {/* (la rubrique « Fonction dans la structure » retirée du terrain par le DG : on la lit ici) */}
+        {c.code === "FONCTION" && ligne.chef && !("FONCTION_STRUCTURE" in ligne.valeurs) && <PosteDeChef poste={ligne.chef} />}
       </>
     );
   if (c.type === "LISTE") {
@@ -5583,6 +5648,23 @@ function Precision({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: 
 function bureauDe(paquet: Paquet, l: Ligne): number {
   return l.bureau ?? l.bureauEnvoye ?? paquet.agents.find((a) => a.id === l.agentId)?.uniteId ?? paquet.ecole.id;
 }
+const POSTE_DU_TYPE: Record<string, string> = { BUREAU: "Chef de bureau", BUREAU_DGRHAS: "Chef de bureau", SERVICE: "Chef de service", SERVICE_DGRHAS: "Chef de service" };
+/** Là où il travaille, pour choisir sa fonction : son bureau, sinon la structure visitée. */
+function lieuDe(paquet: Paquet, l: Ligne): LieuFonction {
+  const id = bureauDe(paquet, l);
+  const u = id === paquet.ecole.id ? undefined : (paquet.unites ?? []).find((x) => x.id === id);
+  if (u) return { nom: u.nom, type: u.type, cycle: null, poste: u.poste ?? POSTE_DU_TYPE[u.type] ?? null, bureauAChoisir: false };
+  return { nom: paquet.ecole.nom, type: paquet.ecole.type ?? "ETABLISSEMENT", cycle: paquet.ecole.cycle, poste: paquet.ecole.posteResponsable, bureauAChoisir: !!paquet.unites?.length };
+}
+/** La fonction choisie ; le cycle encore vide suit : celui de l'école (ou de l'inspection), « Administration » ailleurs. */
+function avecFonction(paquet: Paquet, l: Ligne, v: string): Record<string, string> {
+  const valeurs: Record<string, string> = { ...l.valeurs, FONCTION_STRUCTURE: v };
+  if (!v || valeurs.CYCLE) return valeurs;
+  const lieu = lieuDe(paquet, l);
+  const cycle = lieu.cycle ?? (lieu.type === "ETABLISSEMENT" || enseigne(v) ? "" : "ADMINISTRATION");
+  if (paquet.colonnes.find((c) => c.code === "CYCLE")?.options.some((o) => o.code === cycle)) valeurs.CYCLE = cycle;
+  return valeurs;
+}
 /** Le nom d'un bureau de la structure visitée (ou de la structure elle-même). */
 function nomBureau(paquet: Paquet, id: number): string {
   if (id === paquet.ecole.id) return `${paquet.ecole.sigle || paquet.ecole.nom} (sans bureau)`;
@@ -5600,7 +5682,7 @@ function UniteAVerifier({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setE
   const [q, setQ] = useState("");
   // (une école n'a ni direction, ni service, ni bureau : rien à dire)
   const unites = (paquet.unites ?? []).filter((u) => u.etat !== "NEXISTE_PAS");
-  if (!ligne.agentId || ligne.nouveau || ligne.rattacher || !unites.length) return null;
+  if (ligne.aussi || !unites.length) return null;
   const actuel = bureauDe(paquet, ligne);
   const choisir = (id: number) => {
     const base = ligne.bureauEnvoye ?? paquet.agents.find((a) => a.id === ligne.agentId)?.uniteId ?? paquet.ecole.id;
@@ -6231,7 +6313,7 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
     ...e,
     lignes: e.lignes.map((l) => {
       if (l.cle !== cle) return l;
-      const valeurs = { ...l.valeurs, [code]: v };
+      const valeurs = code === "FONCTION_STRUCTURE" ? avecFonction(e.paquet, l, v) : { ...l.valeurs, [code]: v };
       // Le nombre d'enfants suit la liste, sans jamais écraser un nombre tapé plus grand (18/12/2026 :
       // « 5 » tapé, un seul enfant écrit, on voyait 1). Il ne redescend que s'il suivait déjà la liste.
       if (code === "ENFANTS" && "NOMBRE_ENFANTS" in valeurs) {
@@ -6283,8 +6365,8 @@ const ICONES_ETAPES: Record<string, React.ReactNode> = {
 
 /** Le parcours de l'agent : son diplôme, sa série ou spécialité, l'école, l'année. */
 const ORDRE_FORMATION = ["DIPLOME_PRO", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES"];
-/** Ce qu'il enseigne va avec son poste, en premier, pas au bout de la formation (19/12/2026). */
-const AVEC_LE_POSTE = ["CYCLE", "SPECIALITE"];
+/** Sa fonction, puis le cycle et la spécialité : avec son poste, en premier, pas au bout de la formation (19/12/2026). */
+const AVEC_LE_POSTE = ["FONCTION_STRUCTURE", "CYCLE", "SPECIALITE"];
 type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number };
 
 const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
@@ -6366,7 +6448,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
             const m = manquantes(p, l);
             const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
             const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
-            const outils = outilsDe(p, l, setEtat);
+            const outils = outilsDe(p, l, setEtat, etat.lignes);
             return (
               <Fragment key={l.cle}>
               <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.brouillon && "bg-marque-50/60", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
@@ -6766,7 +6848,7 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
                     <span className="block truncate text-[13px] text-zinc-500">
                       {c ? libellePresence(c) : x.nouveau ? "Nouveau" : "Présence à dire"}
                       {m > 0 && <span className="text-or-700"> · {m} rubrique{m > 1 ? "s" : ""} vide{m > 1 ? "s" : ""}</span>}
-                      {x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION}` : ""}
+                      {x.valeurs.FONCTION_STRUCTURE || x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION_STRUCTURE || x.valeurs.FONCTION}` : ""}
                     </span>
                     {x.agentId !== null && (x.bureau ?? x.bureauEnvoye) !== undefined ? <span className="block truncate text-[12px] text-marque-700">{nomBureau(p, (x.bureau ?? x.bureauEnvoye)!)}</span> : x.agentId !== null && uniteDe.get(x.agentId) && <span className="block truncate text-[12px] text-marque-700">{uniteDe.get(x.agentId)}</span>}
                   </span>
@@ -7007,19 +7089,20 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
   const memes = homonymes(etat.lignes);
   const etape = etapes[n];
   if (!etape) return null;
-  const outils = outilsDe(p, l, setEtat);
+  const outils = outilsDe(p, l, setEtat, etat.lignes);
   // Ce qui est rempli mais ne va pas (e-mail, matricule, nombre d'enfants) : rappelé à la fin
   const faux = p.colonnes.filter((c) => aRevoir(c, l, p)).map((c) => c.libelle.toLowerCase());
   const rubrique = (c: Colonne) => {
     const aRemplir = manques && !l.valeurs[c.code] && obligatoire(c, l);
-    const Boite = estComposee(c) ? "div" : "label";
+    const Boite = estComposee(c) || c.code === "FONCTION_STRUCTURE" ? "div" : "label";
+    const aide = aideCase(c, l, outils.lieu);
     return (
       <Boite key={c.code} className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
         {libelleCase(c, l)}
         {aRemplir && " · à remplir"}
         {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
         <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} outils={outils} />
-        {AIDES_CASES[c.code] && <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">{AIDES_CASES[c.code]}</span>}
+        {aide && <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">{aide}</span>}
         {l.brouillon && c.code === "NOMS_PRENOMS" && (
           <span className="mt-2 block font-normal">
             <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
@@ -7045,14 +7128,8 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
           </div>
         </div>
         {etape.code === "PRESENCE" && <EtapePresence l={l} etat={etat} setEtat={setEtat} homonyme={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))} />}
-        {/* Sa fonction : elle vient de la nomination ; on la lit, on ne la tape pas (19/12/2026) */}
-        {etape.code === "S:POSTE" && (
-          <div className="rounded-xl bg-zinc-50 px-3 py-2.5 ring-1 ring-zinc-200">
-            <div className="text-[13px] font-medium text-zinc-700">Fonction dans la structure</div>
-            <div className="text-[15px] font-semibold text-encre">{l.chef ?? "Pas de nomination connue"}</div>
-            <div className="text-[12px] text-zinc-500">Elle vient de la nomination : rien à remplir ici.</div>
-          </div>
-        )}
+        {/* Son bureau, puis ce qu'il y fait : la fonction dépend de l'endroit (19/12/2026) */}
+        {etape.code === "S:POSTE" && <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />}
         {etape.colonnes.length > 0 && <div className="space-y-4">{etape.colonnes.map(rubrique)}</div>}
         {etape.code === "PIECES" && <PhotosPieces ligne={l} setEtat={setEtat} pieces={piecesDe(p)} />}
         {etape.code === "FIN" && (
