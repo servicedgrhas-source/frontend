@@ -19,7 +19,7 @@ const DEPARTEMENTS = new Set([
 const LIEUX_DU_CONGO = [
   "Abala", "Allembé", "Bambama", "Banda", "Bétou", "Boko", "Boko-Songho", "Bouanéla", "Bouansa", "Bouenza",
   "Boundji", "Brazzaville", "Cuvette", "Cuvette-Ouest", "Divénié", "Djambala", "Dolisie", "Dongou",
-  "écriture accentuée de la base s", "Enyellé", "Epana", "Épéna", "Etoumbi", "Ewo", "Gamboma",
+  "Enyellé", "Epana", "Épéna", "Etoumbi", "Ewo", "Gamboma",
   "Goma Tsé-Tsé", "Hidi", "Hinda", "Ignié", "Impfondo", "Inkouélé", "Kabo", "Kakamoéka", "Kayes", "Kellé",
   "Kémouami", "Kengué", "Kibangou", "Kibossi", "Kibouendé", "Kibounda", "Kimba", "Kimbédi", "Kimongo",
   "Kimongo-Poste", "Kimpambou-Kayes", "Kimvembe", "Kindamba", "Kingoué", "Kingoye", "Kinkala", "Kinkembo",

@@ -2,13 +2,17 @@
 
 import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcase, Building2, Check, ChevronLeft, ChevronRight, GraduationCap, IdCard, Link2, Phone, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
+import { AppareilPhoto } from "@/components/recensement/appareil-photo";
+import { FeuilleBas } from "@/components/recensement/feuille-bas";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
+import { aChoisirEnRomains, CaseOuvrir, ChoixAnnee, ChoixDate, ChoixListe, ChoixRomain, enRomains, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
+import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
 import { BoutonsAppareil, CoffreTerrain } from "@/components/recensement/coffre";
-import { Scanner } from "@/components/recensement/scanner";
+import { Scanner, type DocumentScanne } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi } from "@/lib/api";
@@ -17,6 +21,8 @@ import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
 import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noterServeur, surAvantEffacement } from "@/lib/coffre-terrain";
+import { emailFaux, matriculeFaux } from "@/lib/controles-saisie";
+import { ecrireReference, lireReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
 import { garderScanner } from "@/lib/scanner";
@@ -212,6 +218,10 @@ interface CorrectionEcole {
 interface TypePiece {
   code: string;
   libelle: string;
+  /** Seulement si cette rubrique a l'une de ces valeurs (l'acte de mariage : marié). */
+  si?: { champ: string; valeurs: string[] } | null;
+  /** Une par ligne de cette rubrique (enfants, affectations) : elle se scanne devant sa ligne. */
+  nombreSelon?: string | null;
 }
 /** La photo d'une pièce prise sur place, chiffrée sur l'appareil jusqu'à l'envoi. */
 interface PhotoPiece {
@@ -222,7 +232,7 @@ interface PhotoPiece {
   /** Document scanné (plusieurs pages, 15/12/2026) : le PDF, en texte, et son nombre de pages. */
   pdf?: string;
   pages?: number;
-  /** L'enfant que l'acte concerne (1 = le premier), pour « ACTE_NAISSANCE_ENFANT » (18/12/2026). */
+  /** La ligne que la pièce concerne (1 = le premier enfant, la première affectation). */
   ligne?: number;
   le: string;
   /** Refusée par le serveur : le motif. */
@@ -257,6 +267,10 @@ interface Ligne {
   observation?: string;
   /** Quand le constat a été fait (heure de l'appareil) : il peut partir bien plus tard. */
   presenceLe?: string;
+  /** Décédé : la date du décès, AAAA-MM-JJ (19/12/2026). */
+  dateDeces?: string;
+  /** Même personne qu'une autre ligne : la fiche gardée (son numéro et son nom) ; celle-ci y est fusionnée. */
+  garde?: { id: number; nom: string };
   /** Le constat déjà envoyé (ce recensement) : l'agent a été vu. */
   constat?: ConstatAgent | null;
   /** Vient aussi dans cette école, mais garde la sienne (deux écoles). */
@@ -409,7 +423,6 @@ const MOTIFS: Partial<Record<Presence, string[]>> = {
   ABSENT: ["Congé", "Maladie", "Congé de maternité", "Formation ou stage", "Mission", "Sans justification"],
   PARTI: ["Muté", "Retraité", "Démission", "Abandon de poste", "Parti sans dire où"],
   INCONNU: ["Personne ne le connaît", "Connu, mais jamais venu"],
-  DECEDE: ["Date du décès : "],
   AUSSI_ICI: ["Vacations", "Cours dans les deux écoles"],
 };
 /** Le constat appelle une précision (tout sauf « présent »). */
@@ -522,14 +535,22 @@ function compterTemps(setEtat: (f: (e: Etat) => Etat) => void, cle: string | nul
   const s = Math.min(120, ecoule);
   if (avant && s > 0) setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === avant ? { ...l, duree: (l.duree ?? 0) + s } : l)) }));
 }
+/** Le constat change : la date du décès, la fiche gardée et l'acte de décès pas encore parti tombent avec lui. */
+const SANS_PRECISION = { dateDeces: undefined, garde: undefined };
+const ACTE_DECES = "ACTE_DECES";
+const ACTE_DIVORCE = "ACTE_DIVORCE";
+const sansActeDeces = (l: Ligne) => l.photos?.filter((x) => x.type !== ACTE_DECES);
+/** Décédé ou même personne, sans autre saisie : rien ne change avant la confirmation de la DGRHAS. */
+const attendConfirmation = (l: Ligne) => l.presence === "DECEDE" || l.presence === "DOUBLON";
 /** Une ligne a été changée ici (valeurs, statut, constat) : on peut annuler avant l'envoi. */
 const modifiee = (l: Ligne) => !l.nouveau && !l.rattacher && (changees(l).length > 0 || l.statut !== l.statutOrigine || !!l.presence);
 /** Annuler ce qui a été saisi sur la ligne (avant l'envoi) : elle revient comme la base. */
 const annulerLigne = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) =>
-  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, valeurs: { ...l.origine }, statut: l.statutOrigine, presence: "", observation: "", erreur: undefined } : l)) }));
+  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, valeurs: { ...l.origine }, statut: l.statutOrigine, presence: "", observation: "", ...SANS_PRECISION, photos: sansActeDeces(l), erreur: undefined } : l)) }));
 /** Après un envoi réussi : ce qui était saisi devient l'origine, le constat est gardé comme « vu ». */
 function apresEnvoi(l: Ligne, r: { id?: number }, s: { valeurs: Record<string, string>; statut: string; presence: string; observation: string }): Ligne {
-  const constat = s.presence ? { presence: s.presence as Presence, observation: s.observation || null, par: "vous", le: new Date().toISOString() } : (l.nouveau ? { presence: "PRESENT" as Presence, par: "vous", le: new Date().toISOString() } : l.constat);
+  const dit = [l.dateDeces ? `le ${l.dateDeces.split("-").reverse().join("/")}` : "", l.garde ? `même personne que ${l.garde.nom}` : "", s.observation].filter(Boolean).join(" · ");
+  const constat = s.presence ? { presence: s.presence as Presence, observation: dit || null, par: "vous", le: new Date().toISOString() } : (l.nouveau ? { presence: "PRESENT" as Presence, par: "vous", le: new Date().toISOString() } : l.constat);
   return {
     ...l,
     agentId: r.id ?? l.agentId,
@@ -542,6 +563,7 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: { valeurs: Record<string, s
     // (une saisie faite PENDANT l'envoi reste à envoyer)
     presence: (l.presence ?? "") === s.presence ? "" : l.presence,
     observation: (l.presence ?? "") === s.presence ? "" : l.observation,
+    ...((l.presence ?? "") === s.presence ? SANS_PRECISION : {}),
     constat,
     // (le temps parti avec le constat ne se compte plus)
     duree: s.presence || l.nouveau ? undefined : l.duree,
@@ -568,6 +590,8 @@ const modificationsDe = (e: Etat) =>
       structureId: l.nouveau || (l.rattacher && !l.aussi) ? e.paquet.ecole.id : undefined,
       presence: l.presence || undefined,
       observation: l.presence && l.presence !== "PRESENT" ? l.observation?.trim() || undefined : undefined,
+      dateDeces: l.presence === "DECEDE" ? l.dateDeces : undefined,
+      garderId: l.presence === "DOUBLON" ? l.garde?.id : undefined,
       constateLe: l.presence ? l.presenceLe : undefined,
       dureeSecondes: (l.presence || l.nouveau) && l.duree ? l.duree : undefined,
       forcer: l.forcer || undefined,
@@ -1281,17 +1305,19 @@ const nomCle = (n: string | undefined) => (n ?? "").normalize("NFD").replace(/[\
 function homonymes(lignes: Ligne[]) {
   const n = new Map<string, number>();
   for (const l of lignes) {
+    // (déjà dite « même personne » : plus rien à signaler)
+    if (l.presence === "DOUBLON" || (!l.presence && l.constat?.presence === "DOUBLON")) continue;
     const k = nomCle(l.valeurs.NOMS_PRENOMS);
     if (k.length >= 6) n.set(k, (n.get(k) ?? 0) + 1);
   }
   return new Set([...n].filter(([, x]) => x > 1).map(([k]) => k));
 }
-const MARQUE_HOMONYME = "Ce nom est écrit plusieurs fois dans cette école : vérifiez la date de naissance et le matricule. Si c’est la même personne, choisissez « Même personne qu’une autre ligne » pour l’une des deux.";
+const MARQUE_HOMONYME = "Ce nom est écrit plusieurs fois dans cette école : vérifiez la date de naissance et le matricule. Si c’est la même personne, choisissez « Même personne qu’une autre ligne » dans la fiche à garder.";
 /** La condition de la rubrique est remplie (pas de condition : toujours). */
 const siRempli = (c: Colonne, l: { valeurs: Record<string, string> }) => !c.si || (!!l.valeurs[c.si.champ] && (!c.si.valeurs.length || c.si.valeurs.includes(l.valeurs[c.si.champ])));
 const obligatoire = (c: Colonne, l: { statut: string; valeurs: Record<string, string> }) => !c.facultatif && (!c.obligatoirePour.length || c.obligatoirePour.includes(l.statut)) && siRempli(c, l);
-/** Rubrique sans objet pour cet agent (le conjoint d'un célibataire) : ni demandée ni montrée. */
-const horsSujet = (c: Colonne, l: { valeurs: Record<string, string> }) => !siRempli(c, l) && !l.valeurs[c.code];
+/** Rubrique sans objet pour cet agent (le conjoint d'un célibataire, la spécialité d'un BEPC) : ni demandée ni montrée. */
+const horsSujet = (c: Colonne, l: { valeurs: Record<string, string> }) => !l.valeurs[c.code] && (!siRempli(c, l) || (c.code === "SPECIALITE_DIPLOME" && !["BAC", "SUPERIEUR"].includes(familleDiplome(l.valeurs.DIPLOME_PRO))));
 
 export default function Page() {
   const { profil } = useSession();
@@ -3161,6 +3187,10 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       const correctionPart = !!cePart?.correction || !!cePart?.nomSurPlace?.trim();
       const autreConstat = !!cePart && (!!cePart.etat || !!cePart.responsable || !!cePart.observation || !!cePart.telephone || cePart.terminee !== undefined);
       let aVerifierPartis = 0;
+      let decesPartis = 0;
+      let memesPartis = 0;
+      // (les lignes qui n'ont rien d'autre : elles ne sont pas « déjà dans la base »)
+      let enAttenteSeulement = 0;
       let unitesACreer = 0;
       const unitesARetirer = Object.values(etat.unitesVues ?? {}).filter((x) => x === "NEXISTE_PAS").length;
       const organigrammeDirect = Object.values(etat.unitesVues ?? {}).some((x) => x === "FONCTIONNE") || !!etat.unitesRenommees || !!etat.siglesRenommes || !!etat.ordreUnites;
@@ -3182,6 +3212,10 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         erreurs = resultats.filter((r) => !r.ok).map((r) => `${parties.get(r.cle)?.nom || "Ligne"} : ${r.erreur}`);
         lignesRouges = erreurs.length;
         aVerifierPartis = enAttente.filter((l) => l.aVerifier && !l.aVerifierEnvoye && !!l.agentId && parCle.get(l.cle)?.ok).length;
+        const parties2 = enAttente.filter((l) => parCle.get(l.cle)?.ok);
+        decesPartis = parties2.filter((l) => l.presence === "DECEDE").length;
+        memesPartis = parties2.filter((l) => l.presence === "DOUBLON").length;
+        enAttenteSeulement = parties2.filter((l) => !l.nouveau && !l.rattacher && l.bureau === undefined && l.statut === l.statutOrigine && !changees(l).length && (attendConfirmation(l) || (!l.presence && !!l.aVerifier))).length;
         setEtat((e) => ({
           ...e,
           lignes: e.lignes.map((l) => {
@@ -3254,9 +3288,11 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
         unitesACreer ? pluriel(unitesACreer, "unité à créer", "unités à créer") : "",
         unitesARetirer ? pluriel(unitesARetirer, "unité à retirer", "unités à retirer") : "",
         aVerifierPartis ? pluriel(aVerifierPartis, "agent à vérifier", "agents à vérifier") : "",
+        decesPartis ? pluriel(decesPartis, "décès", "décès") : "",
+        memesPartis ? pluriel(memesPartis, "fiche à fusionner", "fiches à fusionner") : "",
       ].filter(Boolean);
-      const direct = faites - aVerifierPartis > 0 || nPhotos > 0 || nEcole - (cePart ? 1 : 0) > 0 || autreConstat || organigrammeDirect;
-      const suite = [direct ? "Le reste est déjà dans la base ; la DGRHAS contrôle ensuite et peut annuler." : "", attend.length ? `Attend la décision de la DGRHAS (rien ne change avant) : ${attend.join(", ")}.` : ""].filter(Boolean).join(" ");
+      const direct = faites - enAttenteSeulement > 0 || nPhotos > 0 || nEcole - (cePart ? 1 : 0) > 0 || autreConstat || organigrammeDirect;
+      const suite = [direct ? `${attend.length ? "Le reste est" : "C’est"} déjà dans la base ; la DGRHAS contrôle ensuite et peut annuler.` : "", attend.length ? `Attend la décision de la DGRHAS (rien ne change avant) : ${attend.join(", ")}.` : ""].filter(Boolean).join(" ");
       setMessage(
         erreurs.length
           ? { ton: "jaune", texte: `${faites ? `${faites} ligne(s) envoyée(s). ` : ""}${erreurs.length} à corriger${lignesRouges ? " (en rouge)" : ""} : ${erreurs.slice(0, 3).join(" ; ")}${erreurs.length > 3 ? "…" : ""}` }
@@ -4124,32 +4160,6 @@ function ChoixInspection({ inspections, departement, cycleEcole, actuelle, chois
   );
 }
 
-/** Une fenêtre qui monte du bas de l'écran, comme dans une application de téléphone (centrée sur un grand écran). */
-function FeuilleBas({ titre, fermer, children }: { titre: string; fermer: () => void; children: React.ReactNode }) {
-  useRetourTelephone(true, fermer);
-  useBloquerDefilement();
-  useEffect(() => {
-    const echap = (e: KeyboardEvent) => e.key === "Escape" && fermer();
-    window.addEventListener("keydown", echap);
-    return () => window.removeEventListener("keydown", echap);
-  }, [fermer]);
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 sm:items-center sm:p-6" onClick={fermer}>
-      <div role="dialog" aria-modal="true" aria-label={titre} onClick={(e) => e.stopPropagation()} className="flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-white shadow-xl sm:max-w-lg sm:rounded-3xl">
-        <div className="mx-auto mt-2 h-1 w-10 shrink-0 rounded-full bg-zinc-300 sm:hidden" />
-        <div className="flex items-center gap-2 border-b border-zinc-100 px-4 pt-1 pb-2">
-          <h2 className="flex-1 text-[17px] font-semibold text-encre">{titre}</h2>
-          <button type="button" onClick={fermer} aria-label="Fermer" className="mt-1 cursor-pointer rounded-full p-2 text-zinc-500 active:bg-zinc-100">
-            <X className="size-5" />
-          </button>
-        </div>
-        <div className="overflow-y-auto overscroll-contain px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">{children}</div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
 function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; creerFiche: (nom: string) => void }) {
   const serveur = etat.paquet.ecole.constat;
   const saisi = etat.constatEcole;
@@ -4612,7 +4622,7 @@ function ChoixRetrait({ lignes, choisis, setChoisis, setEtat, laStructure }: { l
 /** Les agents retirés, en attente d'envoi : on peut encore les remettre. */
 function Retires({ lignes, setEtat }: { lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void }) {
   if (!lignes.length) return null;
-  const remettre = (cle: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, retire: false, presence: "", observation: "", presenceLe: undefined } : l)) }));
+  const remettre = (cle: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, retire: false, presence: "", observation: "", ...SANS_PRECISION, presenceLe: undefined } : l)) }));
   return (
     <div className="space-y-1.5 rounded-2xl bg-rouge-50 p-3 text-[13px] ring-1 ring-rouge-200">
       <div className="font-semibold text-rouge-800">Retirés ({lignes.length}) : ils partent avec « Envoyer ».</div>
@@ -4673,37 +4683,115 @@ function ChoixRattachement({ ici, aussi, nom, ailleurs }: { ici: () => void; aus
 
 /* ------------------------------ Une case ------------------------------ */
 
-function Case({ c, ligne, maj, manques, grande, idCase, auClavier, actes }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; manques: boolean; grande?: boolean; idCase?: string; auClavier?: (e: React.KeyboardEvent<HTMLElement>) => void; actes?: ActesEnfants }) {
+/** Les lettres les plus courantes après la barre d'une note de service. */
+const SUITES_NOTE = ["MEPPSA-CAB", "MEPPSA-CAB-DGRHAS-DRSC-SR"];
+const NATURES_RECRUTEMENT: Record<string, string> = { ARRETE: "Arrêté", DECRET: "Décret", NOTE_SERVICE: "Note de service" };
+const REFERENCES = ["TEXTE_RECRUTEMENT", "NOTE_AFFECTATION", "REFERENCE_PRESENCE"];
+/** La nature déjà écrite si elle se lit (« Note »…), sinon celle d'habitude. */
+const natureEcrite = (v: string, habitude: string) => {
+  const r = lireReference(v);
+  return r.numero ? r.nature || habitude : habitude;
+};
+/** Ce que l'application écrit elle-même dans cette référence, et les lettres qu'elle propose. */
+function referenceDe(code: string, l: Ligne, ddeppsa: string | null): { nature: string; propositions: string[]; suiteVide?: string; aide?: string } {
+  const v = l.valeurs[code] ?? "";
+  if (code === "REFERENCE_PRESENCE") return { nature: natureEcrite(v, ""), propositions: ddeppsa ? [ddeppsa] : [], suiteVide: "DDEPPSA-…" };
+  if (code === "NOTE_AFFECTATION") return { nature: natureEcrite(v, "Note de service"), propositions: SUITES_NOTE, suiteVide: "MEPPSA-CAB" };
+  const choisie = l.valeurs.NATURE_TEXTE_RECRUTEMENT ?? "";
+  const nature = NATURES_RECRUTEMENT[choisie] ?? (choisie || natureEcrite(v, ""));
+  return { nature, propositions: nature === "Note de service" ? SUITES_NOTE : [], aide: nature ? undefined : "Choisissez la nature du texte juste au-dessus : elle s’écrit ici toute seule." };
+}
+
+/** Ce qui ne va pas dans une case remplie : dit en rouge, sans empêcher de continuer (19/12/2026). */
+function aRevoir(c: Colonne, l: Ligne, p: Paquet): string | null {
+  const v = (l.valeurs[c.code] ?? "").trim();
+  if (!v) return null;
+  if (c.type === "EMAIL") return emailFaux(v) ? "Respectez le format de l’adresse e-mail : nom@exemple.com" : null;
+  if (c.code === "MATRICULE_SOLDE") return matriculeFaux(v) ? "Le matricule solde se termine toujours par une lettre." : null;
+  if (c.code !== "NOMBRE_ENFANTS" || !p.colonnes.some((x) => x.code === "ENFANTS")) return null;
+  const n = Number(v);
+  const saisis = lireEnfants(l.valeurs.ENFANTS ?? "").length;
+  if (n === saisis || !Number.isFinite(n)) return null;
+  if (n < saisis) return `${saisis} enfant${saisis > 1 ? "s sont saisis" : " est saisi"} plus bas : mettez le nombre exact.`;
+  return saisis ? `Supérieur aux enfants saisis plus bas (${saisis}) : mettez le nombre exact.` : `Aucun enfant saisi plus bas : ajoutez-${n > 1 ? "les" : "le"}, ou mettez le nombre exact.`;
+}
+
+/** Une case à taper ; ce qui ne va pas se dit en petit, dessous, une fois sorti de la case. */
+function SaisieSignalee({ message, classe, classeFausse, petit, ...props }: React.ComponentProps<"input"> & { message: string | null; classe: string; classeFausse: string; petit?: boolean }) {
+  const [dedans, setDedans] = useState(false);
+  const dire = !!message && !dedans;
+  return (
+    <>
+      <input {...props} className={dire ? classeFausse : classe} aria-invalid={dire || undefined} onFocus={() => setDedans(true)} onBlur={() => setDedans(false)} />
+      {dire && (
+        <span role="alert" className={cx("mt-1 block leading-snug font-normal text-rouge-700", petit ? "text-[11px]" : "text-[12px]")}>
+          {message}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** Ce qu'une case peut faire de plus : scanner la pièce qui va avec, proposer les listes des autres rubriques. */
+interface OutilsCase {
+  paquet: Paquet;
+  actes: (type: string) => ActesLignes | undefined;
+  grades: Proposition[];
+  specialites: Proposition[];
+  ddeppsa: string | null;
+}
+function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void): OutilsCase {
+  const dep = tousDepartements().find((d) => d.id === p.ecole.departementId)?.nom;
+  return {
+    paquet: p,
+    actes: (type) => actesDe(p, l, setEtat, type),
+    grades: p.colonnes.find((x) => x.code === "GRADE")?.choix ?? [],
+    specialites: p.colonnes.find((x) => x.code === "SPECIALITE")?.choix ?? [],
+    ddeppsa: dep ? `DDEPPSA-${dep.toUpperCase()}` : null,
+  };
+}
+
+/** Rubriques à plusieurs boutons : leur titre n'est pas une étiquette (la toucher n'ouvre rien). */
+const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || c.code === "SITUATION_MATRIMONIALE";
+/** Le nom de la rubrique, pour cet agent : « Série du baccalauréat » ou « Spécialité du diplôme » ; jamais confondues avec ce qu'il enseigne. */
+const libelleCase = (c: Colonne, l: Ligne) =>
+  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : c.code === "SPECIALITE" && c.libelle === "Spécialité" ? "Spécialité d’enseignement ou de service" : c.libelle;
+
+function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; manques: boolean; grande?: boolean; idCase?: string; auClavier?: (e: React.KeyboardEvent<HTMLElement>) => void; outils: OutilsCase }) {
   const v = ligne.valeurs[c.code] ?? "";
   const change = v !== (ligne.origine[c.code] ?? "");
   const manque = manques && !v && obligatoire(c, ligne);
-  const cls = cx(
-    "w-full rounded-md border bg-transparent outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200",
-    grande ? "h-11 px-3 text-[15px]" : "h-8 px-1.5 text-[13px]",
-    // (15/12/2026 : le rouge pâle ne se voyait pas sur la tablette)
-    change ? "border-or-300 bg-or-50" : manque ? "border-2 border-rouge-500 bg-rouge-50 placeholder:text-rouge-600" : grande ? "border-zinc-200" : "border-transparent",
-  );
+  const classe = (etat: string) => cx("w-full rounded-md border outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200", grande ? "h-11 px-3 text-[15px]" : "h-8 px-1.5 text-[13px]", etat);
+  // (15/12/2026 : le rouge pâle ne se voyait pas sur la tablette)
+  const cls = classe(change ? "border-or-300 bg-or-50" : manque ? "border-2 border-rouge-500 bg-rouge-50 placeholder:text-rouge-600" : grande ? "border-zinc-200 bg-transparent" : "border-transparent bg-transparent");
   const commun = { id: idCase, "data-case": idCase, onKeyDown: auClavier, "aria-label": c.libelle, title: c.aide || c.libelle };
-  // Les enfants : un nom et une date par enfant, un bouton pour en ajouter ; rien à taper d'autre
-  if (c.code === "ENFANTS" && c.type === "TABLEAU") return <CaseEnfants valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} actes={actes} />;
-  // Les autres diplômes : de la même façon, une ligne par diplôme (25/11/2026)
-  if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} />;
-  // Les autres tableaux (grades successifs, affectations successives, 18/12/2026) : une ligne chacun
-  if (c.type === "TABLEAU") return <CaseTableau c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} />;
+  const choix = { valeur: v, maj, titre: libelleCase(c, ligne), classe: cls, grande: !!grande, commun, manque };
+  // Les enfants : une carte par enfant, saisi dans sa fenêtre avec son acte de naissance
+  if (c.code === "ENFANTS" && c.type === "TABLEAU") return <CaseEnfants valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} actes={outils.actes(ACTE_ENFANT)} />;
+  // Les autres diplômes : de la même façon (25/11/2026)
+  if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} specialites={outils.specialites} />;
+  // Les autres tableaux (grades successifs, affectations successives, 18/12/2026)
+  if (c.type === "TABLEAU") return <CaseTableau c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} outils={outils} />;
+  if (aChoisirEnRomains(c.code)) return <ChoixRomain code={c.code} {...choix} />;
+  if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
+  if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
+  if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={cls} commun={commun} manque={manque} change={change} ddeppsa={outils.ddeppsa} />;
   // Grade, spécialité, fonction : choisis dans une liste qui monte du bas, avec une recherche
   // Nationalité, lieu de naissance : proposés par l'application même si l'école a été téléchargée avant
   // le 18/12/2026 (sa fiche n'a pas ces listes) ; une autre valeur reste possible
   if (c.choix?.length || (PROPOSITIONS_TERRAIN[c.code] && c.type === "TEXTE"))
     return (
       <>
-        <CaseChoix c={c} valeur={v} maj={maj} classe={cls} grande={grande} commun={commun} manque={manque} />
+        <ChoixListe {...choix} liste={c.choix?.length ? c.choix : PROPOSITIONS_TERRAIN[c.code]} />
         {c.code === "FONCTION" && ligne.chef && <PosteDeChef poste={ligne.chef} />}
       </>
     );
-  if (c.type === "LISTE")
-    return (
+  if (c.type === "LISTE") {
+    const liste = (
       <select {...commun} className={cls} value={v} onChange={(e) => maj(e.target.value)}>
         <option value="">—</option>
+        {/* (une ancienne écriture hors de la liste, « BAC BG » : on la voit, elle est gardée) */}
+        {v && !c.options.some((o) => o.code === v) && <option value={v}>{v}</option>}
         {c.options.map((o) => (
           <option key={o.code} value={o.code}>
             {o.libelle}
@@ -4711,213 +4799,88 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, actes }: { c:
         ))}
       </select>
     );
+    return c.code === "SITUATION_MATRIMONIALE" ? <PieceDeSituation ligne={ligne} outils={outils} petite={!grande} liste={liste} /> : liste;
+  }
   // Sur le téléphone, une date se choisit jour, mois, année, chacun dans sa fenêtre (18/12/2026) ;
   // elle s'enregistre comme avant (AAAA-MM-JJ)
   if (c.type === "DATE" && grande) return <ChoixDate valeur={v} maj={maj} titre={c.libelle} commun={commun} manque={manque} change={change} naissance={c.code === "DATE_NAISSANCE"} />;
   return (
-    <input
+    <SaisieSignalee
       {...commun}
-      className={cls}
+      message={aRevoir(c, ligne, outils.paquet)}
+      classe={cls}
+      classeFausse={classe("border-2 border-rouge-500 bg-rouge-50")}
+      petit={!grande}
       value={v}
       type={c.type === "DATE" ? "date" : c.type === "EMAIL" ? "email" : "text"}
-      placeholder={manque ? "À remplir" : c.type === "EMAIL" ? "nom@exemple.com" : undefined}
+      placeholder={manque ? "À remplir" : undefined}
       inputMode={c.type === "NOMBRE" ? "numeric" : c.type === "TELEPHONE" ? "tel" : c.type === "EMAIL" ? "email" : undefined}
       autoCapitalize={c.code === "MATRICULE_SOLDE" || c.code === "NOMS_PRENOMS" ? "characters" : undefined}
       // Le nom et le matricule solde s'écrivent en majuscules (matricule : 16/12/2026)
-      onChange={(e) => maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : c.type === "EMAIL" ? e.target.value.trim().toLowerCase() : e.target.value)}
+      onChange={(e) => maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value)}
     />
+  );
+}
+
+/** L'acte qui va avec la situation : divorcé (demandé tout de suite, facultatif), marié. */
+const ACTES_SITUATION: Record<string, { type: string; titre: string }> = { DIVORCE: { type: ACTE_DIVORCE, titre: "Acte de divorce" }, MARIE: { type: "ACTE_MARIAGE", titre: "Acte de mariage" } };
+/**
+ * La situation matrimoniale et son acte (19/12/2026) : choisir « Divorcé(e) » ouvre la question ;
+ * l'icône à côté permet de revenir scanner plus tard, et devient verte quand l'acte est là.
+ */
+function PieceDeSituation({ ligne, outils, liste, petite }: { ligne: Ligne; outils: OutilsCase; liste: React.ReactNode; petite: boolean }) {
+  const v = ligne.valeurs.SITUATION_MATRIMONIALE ?? "";
+  const [vu, setVu] = useState(v);
+  const [demande, setDemande] = useState(false);
+  const acte = ACTES_SITUATION[v];
+  const actes = acte && outils.actes(acte.type);
+  if (v !== vu) {
+    setVu(v);
+    setDemande(v === "DIVORCE" && !!actes && !actes.etat(0));
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <div className="min-w-0 flex-1">{liste}</div>
+      {acte && actes && <IconePiece key={acte.type} titre={acte.titre} detail="Facultatif : vous pourrez le scanner plus tard avec l’icône à côté de la situation." etat={actes.etat(0)} garder={(d) => actes.garder(0, d)} demande={demande} fermerDemande={() => setDemande(false)} petite={petite} />}
+    </div>
+  );
+}
+
+/** Une référence d'acte : sur la fiche, ses cases ; dans la grille, un bouton qui les ouvre. */
+function CaseReference({ c, ligne, maj, grande, classe, commun, manque, change, ddeppsa }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; manque: boolean; change: boolean; ddeppsa: string | null }) {
+  const [ouverte, setOuverte] = useState(false);
+  const v = ligne.valeurs[c.code] ?? "";
+  const { nature, propositions, suiteVide, aide } = referenceDe(c.code, ligne, ddeppsa);
+  const cases = (
+    <>
+      <SaisieReference valeur={v} maj={maj} nature={nature} propositions={propositions} suiteVide={suiteVide} titre={c.libelle} manque={manque} change={change} />
+      {aide && <p className="mt-1 text-[12px] font-normal text-zinc-500">{aide}</p>}
+    </>
+  );
+  if (grande) return <div {...commun}>{cases}</div>;
+  return (
+    <>
+      <CaseOuvrir texte={v} vide={manque ? "À remplir" : "Écrire…"} ouvrir={() => setOuverte(true)} classe={classe} grande={false} commun={commun} />
+      {ouverte && (
+        <FeuilleBas
+          titre={c.libelle}
+          fermer={() => setOuverte(false)}
+          pied={
+            <Bouton variante="principal" className="h-12 w-full text-[15px]" onClick={() => setOuverte(false)}>
+              Terminé
+            </Bouton>
+          }
+        >
+          {cases}
+        </FeuilleBas>
+      )}
+    </>
   );
 }
 
 /** Le poste de chef de l'agent, écrit par sa nomination : on le voit, il n'y a rien à remplir. */
 function PosteDeChef({ poste }: { poste: string }) {
   return <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">Nommé : {poste} (vient de la nomination, rien à remplir)</span>;
-}
-
-const MOIS_ANNEE = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
-/** Jours du mois (m de 1 à 12) ; sans année, février garde son 29. */
-const joursDuMois = (m: number | null, a: number | null) => (m ? new Date(a ?? 2000, m, 0).getDate() : 31);
-type MorceauxDate = { j: number | null; m: number | null; a: number | null };
-const lireDate = (v: string): MorceauxDate => {
-  const x = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || "");
-  return x ? { j: +x[3], m: +x[2], a: +x[1] } : { j: null, m: null, a: null };
-};
-
-/**
- * Une date choisie comme sur un téléphone Android (18/12/2026) : trois cases Jour, Mois, Année ; chacune
- * ouvre sa fenêtre (les jours du mois choisi, les 12 mois, les années). Seul l'affichage change : la
- * date s'enregistre comme avant, AAAA-MM-JJ, dès que les trois sont choisis.
- */
-function ChoixDate({ valeur, maj, titre, commun, manque, change, naissance, enfant }: { valeur: string; maj: (v: string) => void; titre: string; commun?: Record<string, unknown>; manque?: boolean; change?: boolean; naissance?: boolean; enfant?: boolean }) {
-  const [p, setP] = useState<MorceauxDate>(() => lireDate(valeur));
-  const [vu, setVu] = useState(valeur);
-  if (valeur !== vu) {
-    setVu(valeur);
-    setP(lireDate(valeur));
-  }
-  const [ouvert, setOuvert] = useState<"j" | "m" | "a" | null>(null);
-  const cette = new Date().getFullYear();
-  const annees = useMemo(() => Array.from({ length: cette + 1 - 1920 }, (_, i) => cette - i), [cette]);
-  const choisie = useRef<HTMLButtonElement | null>(null);
-  useEffect(() => {
-    if (ouvert) choisie.current?.scrollIntoView({ block: "center" });
-  }, [ouvert]);
-  const poser = (n: Partial<MorceauxDate>) => {
-    const x = { ...p, ...n };
-    // Un 31 qui n'existe plus dans le mois choisi devient le dernier jour du mois
-    if (x.j && x.j > joursDuMois(x.m, x.a)) x.j = joursDuMois(x.m, x.a);
-    setP(x);
-    if (x.j && x.m && x.a) maj(`${x.a}-${String(x.m).padStart(2, "0")}-${String(x.j).padStart(2, "0")}`);
-    // La case suivante s'ouvre seule tant qu'il en manque une
-    setOuvert(!x.m ? "m" : !x.a ? "a" : !x.j ? "j" : null);
-  };
-  const vider = () => {
-    setP({ j: null, m: null, a: null });
-    setOuvert(null);
-    if (valeur) maj("");
-  };
-  // Pas d'année choisie : on montre d'abord celles d'un adulte en âge de travailler (ou d'un enfant)
-  const anneeVue = p.a ?? (naissance ? (enfant ? cette - 10 : cette - 35) : cette);
-  const bouton = (quoi: "j" | "m" | "a", libelle: string, texte: string | null) => (
-    <button
-      type="button"
-      onClick={() => setOuvert(quoi)}
-      aria-label={`${titre} : ${libelle.toLowerCase()}`}
-      className={cx(
-        "flex h-11 min-w-0 cursor-pointer flex-col justify-center rounded-md border px-2 text-left leading-tight",
-        change ? "border-or-300 bg-or-50" : manque && !texte ? "border-2 border-rouge-500 bg-rouge-50" : "border-zinc-200 bg-white",
-      )}
-    >
-      <span className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">{libelle}</span>
-      <span className={cx("truncate text-[15px]", texte ? "text-encre" : "text-zinc-400")}>{texte ?? "—"}</span>
-    </button>
-  );
-  const case_ = (actif: boolean) => cx("flex h-12 cursor-pointer items-center justify-center rounded-lg border text-[15px]", actif ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50");
-  return (
-    <div {...commun} className="grid w-full grid-cols-[1fr_1.7fr_1.2fr] gap-1.5">
-      {bouton("j", "Jour", p.j ? String(p.j) : null)}
-      {bouton("m", "Mois", p.m ? MOIS_ANNEE[p.m - 1] : null)}
-      {bouton("a", "Année", p.a ? String(p.a) : null)}
-      {ouvert && (
-        <FeuilleBas titre={`${titre} : ${ouvert === "j" ? "le jour" : ouvert === "m" ? "le mois" : "l’année"}`} fermer={() => setOuvert(null)}>
-          <div className="space-y-3">
-            {ouvert === "j" && (
-              <div className="grid grid-cols-7 gap-1.5">
-                {Array.from({ length: joursDuMois(p.m, p.a) }, (_, i) => i + 1).map((j) => (
-                  <button key={j} type="button" ref={p.j === j ? choisie : undefined} onClick={() => poser({ j })} className={case_(p.j === j)}>
-                    {j}
-                  </button>
-                ))}
-              </div>
-            )}
-            {ouvert === "m" && (
-              <div className="grid grid-cols-3 gap-1.5">
-                {MOIS_ANNEE.map((nom, i) => (
-                  <button key={nom} type="button" ref={p.m === i + 1 ? choisie : undefined} onClick={() => poser({ m: i + 1 })} className={case_(p.m === i + 1)}>
-                    {nom}
-                  </button>
-                ))}
-              </div>
-            )}
-            {ouvert === "a" && (
-              <div className="grid max-h-[55vh] grid-cols-4 gap-1.5 overflow-y-auto">
-                {annees.map((a) => (
-                  <button key={a} type="button" ref={a === anneeVue ? choisie : undefined} onClick={() => poser({ a })} className={case_(p.a === a)}>
-                    {a}
-                  </button>
-                ))}
-              </div>
-            )}
-            {(p.j || p.m || p.a) && (
-              <button type="button" className="cursor-pointer text-[13px] text-zinc-500 underline" onClick={vider}>
-                Effacer la date
-              </button>
-            )}
-          </div>
-        </FeuilleBas>
-      )}
-    </div>
-  );
-}
-
-/**
- * Une case à choisir dans une liste (grade, spécialité, fonction) : on la touche, une fenêtre monte
- * du bas avec une recherche ; une valeur absente de la liste reste possible (« Autre »).
- */
-function CaseChoix({ c, valeur, maj, classe, grande, commun, manque }: { c: Colonne; valeur: string; maj: (v: string) => void; classe: string; grande?: boolean; commun: Record<string, unknown>; manque: boolean }) {
-  const [ouvert, setOuvert] = useState(false);
-  const [q, setQ] = useState("");
-  const liste = useMemo(() => (c.choix?.length ? c.choix : (PROPOSITIONS_TERRAIN[c.code] ?? [])), [c.choix, c.code]);
-  const index = useMemo(() => liste.map((o) => ({ item: o, prepare: preparer(`${o.libelle} ${o.detail ?? ""}`) })), [liste]);
-  const trouves = q.trim().length >= 1 ? chercher(q, index, 60, false, 0.45).map((x) => x.item) : liste;
-  const tape = q.replace(/\s+/g, " ").trim();
-  const dejaLa = liste.some((o) => o.libelle.toLowerCase() === tape.toLowerCase());
-  const fermer = useCallback(() => {
-    setOuvert(false);
-    setQ("");
-  }, []);
-  const prendre = (v: string) => {
-    maj(v);
-    fermer();
-  };
-  return (
-    <>
-      <button type="button" {...commun} onClick={() => setOuvert(true)} className={cx(classe, "flex cursor-pointer items-center gap-1 text-left", !valeur && "text-zinc-400")}>
-        <span className="min-w-0 flex-1 truncate">{valeur || (manque ? "À choisir" : "Choisir…")}</span>
-        <ChevronDown className={cx("shrink-0 text-zinc-400", grande ? "size-5" : "size-4")} />
-      </button>
-      {ouvert && (
-        <FeuilleBas titre={c.libelle} fermer={fermer}>
-          <div className="space-y-3">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
-              <input
-                autoFocus
-                value={q}
-                onChange={(x) => setQ(x.target.value)}
-                placeholder="Rechercher…"
-                aria-label={`Rechercher : ${c.libelle}`}
-                enterKeyHint="search"
-                className="h-12 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-10 pl-10 text-[16px] outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200"
-              />
-              {q && (
-                <button type="button" aria-label="Effacer la recherche" onClick={() => setQ("")} className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer p-1.5 text-zinc-400">
-                  <X className="size-5" />
-                </button>
-              )}
-            </div>
-            {tape.length >= 2 && !dejaLa && (
-              <button type="button" onClick={() => prendre(tape)} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-xl border border-dashed border-zinc-300 px-3 py-2 text-left active:bg-zinc-50">
-                <Plus className="size-5 shrink-0 text-zinc-500" />
-                <span className="text-[15px] text-zinc-700">
-                  Autre : <strong>« {tape} »</strong>
-                </span>
-              </button>
-            )}
-            <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 bg-white">
-              {trouves.map((o) => (
-                <li key={o.valeur}>
-                  <button type="button" onClick={() => prendre(o.valeur)} className={cx("flex min-h-12 w-full cursor-pointer items-center gap-3 px-3 py-2 text-left active:bg-marque-50", valeur === o.valeur && "bg-marque-50")}>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] text-encre">{o.libelle}</span>
-                      {o.detail && <span className="block text-[12px] text-zinc-500">{o.detail}</span>}
-                    </span>
-                    {valeur === o.valeur && <CheckCircle2 className="size-5 shrink-0 text-marque-700" />}
-                  </button>
-                </li>
-              ))}
-              {!trouves.length && <li className="px-3 py-4 text-[14px] text-zinc-500">Rien ne ressemble à « {tape} » : touchez « Autre » ci-dessus pour le garder tel quel.</li>}
-            </ul>
-            {valeur && (
-              <button type="button" className="cursor-pointer text-[13px] text-zinc-500 underline" onClick={() => prendre("")}>
-                Vider la case
-              </button>
-            )}
-          </div>
-        </FeuilleBas>
-      )}
-    </>
-  );
 }
 
 /* ------------------------------ Déjà dans la base ? ------------------------------ */
@@ -4958,20 +4921,234 @@ function Semblables({ ligne, setEtat }: { ligne: Ligne; setEtat: (f: (e: Etat) =
 /* ------------------------------ Présence constatée ------------------------------ */
 
 const ecrirePresence = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, v: Presence | "") =>
-  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, presence: v, presenceLe: new Date().toISOString(), erreur: undefined } : l)) }));
+  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, presence: v, presenceLe: new Date().toISOString(), ...SANS_PRECISION, photos: sansActeDeces(l), erreur: undefined } : l)) }));
+
+/** Les lignes que l'équipe a fusionnées dans celle-ci, pas encore envoyées. */
+const fusionneesIci = (etat: Etat, l: Ligne) => (l.agentId === null ? [] : etat.lignes.filter((x) => x.presence === "DOUBLON" && x.garde?.id === l.agentId));
+/** Toucher « Décédé » ou « Même personne » ouvre une fenêtre ; les autres choix s'écrivent tout de suite. */
+const ouvreFenetre = (v: Presence | ""): v is "DECEDE" | "DOUBLON" => v === "DECEDE" || v === "DOUBLON";
+
+/**
+ * « Même personne qu'une autre ligne » (19/12/2026) : on tape le nom, la recherche regarde les autres
+ * lignes de cette structure (jamais l'agent ouvert). On en coche une ou plusieurs, puis « Fusionner
+ * ici » : la fiche ouverte est gardée, les autres y seront fusionnées quand la DGRHAS confirme.
+ */
+function FenetreMemePersonne({ ligne, etat, setEtat, fermer }: { ligne: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
+  const avant = fusionneesIci(etat, ligne).map((x) => x.cle);
+  const [q, setQ] = useState("");
+  const [choisies, setChoisies] = useState<string[]>(avant);
+  const autres = etat.lignes.filter((x) => x.cle !== ligne.cle && x.agentId !== null && !x.nouveau && !x.brouillon && !x.retire && x.constat?.presence !== "DOUBLON");
+  const nom = ligne.valeurs.NOMS_PRENOMS || "cet agent";
+  const cherche = q.trim().length >= 2;
+  const trouvees = cherche
+    ? chercher(q, autres.map((x) => ({ item: x, prepare: preparer(`${x.valeurs.NOMS_PRENOMS ?? ""} ${x.valeurs.MATRICULE_SOLDE ?? ""}`) })), 20, false, 0.45).map((x) => x.item)
+    : // Rien de tapé : ceux qui portent le même nom, s'il y en a
+      autres.filter((x) => nomCle(x.valeurs.NOMS_PRENOMS).length >= 6 && nomCle(x.valeurs.NOMS_PRENOMS) === nomCle(ligne.valeurs.NOMS_PRENOMS));
+  // (ce qui est coché reste visible quand on cherche un autre nom)
+  const liste = [...autres.filter((x) => choisies.includes(x.cle)), ...trouvees.filter((x) => !choisies.includes(x.cle))];
+  const valider = () => {
+    const garde = { id: ligne.agentId as number, nom };
+    setEtat((e) => {
+      const prises = new Set(choisies);
+      const ids = new Set(e.lignes.filter((x) => prises.has(x.cle)).map((x) => x.agentId));
+      return {
+        ...e,
+        lignes: e.lignes.map((x) => {
+          if (prises.has(x.cle)) return { ...x, presence: "DOUBLON" as const, presenceLe: new Date().toISOString(), observation: "", ...SANS_PRECISION, garde, photos: sansActeDeces(x), erreur: undefined };
+          // Décochée : elle redevient une ligne comme les autres
+          if (avant.includes(x.cle)) return { ...x, presence: "" as const, ...SANS_PRECISION };
+          // La fiche ouverte est gardée : elle n'est plus fusionnée ailleurs
+          if (x.cle === ligne.cle && x.presence === "DOUBLON") return { ...x, presence: "" as const, ...SANS_PRECISION };
+          // Une ligne déjà fusionnée dans une des lignes cochées la suit ici
+          if (x.garde && ids.has(x.garde.id)) return { ...x, garde };
+          return x;
+        }),
+      };
+    });
+    fermer();
+  };
+  const jour = (v: string | undefined) => (/^\d{4}-\d{2}-\d{2}/.test(v ?? "") ? v!.slice(0, 10).split("-").reverse().join("/") : v);
+  return (
+    <FeuilleBas titre="Même personne qu’une autre ligne" fermer={fermer}>
+      <div className="space-y-3">
+        <div className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-900">
+          Fiche gardée : <strong>{nom}</strong>
+        </div>
+        <div className="relative">
+          <Search className="pointer-events-none absolute top-1/2 left-3 size-5 -translate-y-1/2 text-zinc-400" />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tapez le nom de l’autre ligne…" aria-label="Nom de l’autre ligne" enterKeyHint="search" autoComplete="off" className="h-12 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-10 pl-10 text-[16px] outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200" />
+          {q && (
+            <button type="button" aria-label="Effacer" onClick={() => setQ("")} className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer p-1.5 text-zinc-400">
+              <X className="size-5" />
+            </button>
+          )}
+        </div>
+        {liste.length ? (
+          <ul className="divide-y divide-zinc-100 overflow-hidden rounded-xl border border-zinc-200 bg-white">
+            {liste.map((x) => {
+              const oui = choisies.includes(x.cle);
+              return (
+                <li key={x.cle}>
+                  <button type="button" role="checkbox" aria-checked={oui} onClick={() => setChoisies((c) => (oui ? c.filter((y) => y !== x.cle) : [...c, x.cle]))} className={cx("flex min-h-14 w-full cursor-pointer items-center gap-3 px-3 py-2 text-left active:bg-marque-50", oui && "bg-marque-50")}>
+                    <span className={cx("flex size-6 shrink-0 items-center justify-center rounded-md border-2", oui ? "border-marque-600 bg-marque-600 text-white" : "border-zinc-300 bg-white")}>{oui && <Check className="size-4" />}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-medium text-encre">{x.valeurs.NOMS_PRENOMS || "?"}</span>
+                      <span className="block text-[12px] text-zinc-500">
+                        {[x.valeurs.DATE_NAISSANCE ? `né(e) le ${jour(x.valeurs.DATE_NAISSANCE)}` : "naissance non notée", x.valeurs.MATRICULE_SOLDE ? `matricule ${x.valeurs.MATRICULE_SOLDE}` : "sans matricule", x.valeurs.FONCTION].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <p className="rounded-xl bg-zinc-50 px-3 py-3 text-[14px] text-zinc-500">{cherche ? `Personne d’autre ici ne ressemble à « ${q.trim()} ».` : "Tapez au moins deux lettres : la recherche regarde seulement les agents d’ici."}</p>
+        )}
+        <div className="sticky bottom-0 space-y-2 bg-white pt-1">
+          <Bouton variante="principal" className="h-12 w-full text-[15px]" disabled={!choisies.length && !avant.length} onClick={valider}>
+            <Link2 /> {choisies.length ? `Fusionner ici (${choisies.length})` : avant.length ? "Ne plus fusionner" : "Fusionner ici"}
+          </Bouton>
+          <p className="text-[12px] text-zinc-500">La fiche gardée prend ce qui lui manque dans l’autre. La DGRHAS confirme la fusion.</p>
+        </div>
+      </div>
+    </FeuilleBas>
+  );
+}
+
+/** « Décédé » (19/12/2026) : la date du décès, saisie comme une date de naissance, et l'acte de décès à scanner (facultatif). */
+function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
+  const deja = ligne.photos?.find((x) => x.type === ACTE_DECES) ?? null;
+  const [date, setDate] = useState(ligne.presence === "DECEDE" ? (ligne.dateDeces ?? "") : "");
+  const [acte, setActe] = useState<Pick<PhotoPiece, "image" | "pdf" | "pages"> | null>(deja);
+  const [scan, setScan] = useState(false);
+  const ne = /^\d{4}-\d{2}-\d{2}/.test(ligne.valeurs.DATE_NAISSANCE ?? "") ? ligne.valeurs.DATE_NAISSANCE.slice(0, 10) : "";
+  const faux = date && date > new Date().toISOString().slice(0, 10) ? "Cette date est dans le futur." : date && ne && date < ne ? "Cette date est avant sa date de naissance." : null;
+  const envoye = (ligne.piecesPrises ?? []).includes(ACTE_DECES);
+  const valider = () => {
+    setEtat((e) => ({
+      ...e,
+      lignes: e.lignes.map((l) =>
+        l.cle === ligne.cle
+          ? {
+              ...l,
+              presence: "DECEDE" as const,
+              presenceLe: new Date().toISOString(),
+              observation: l.presence === "DECEDE" ? l.observation : "",
+              ...SANS_PRECISION,
+              dateDeces: date,
+              photos: acte ? [...(sansActeDeces(l) ?? []), acte === deja && deja ? deja : { cle: `ph${Date.now()}`, type: ACTE_DECES, image: acte.image, pdf: acte.pdf, pages: acte.pages, le: new Date().toISOString() }] : sansActeDeces(l),
+              erreur: undefined,
+            }
+          : l,
+      ),
+    }));
+    fermer();
+  };
+  return (
+    <FeuilleBas titre="Décédé" fermer={fermer}>
+      <div className="space-y-4">
+        <p className="text-[15px] font-semibold text-encre">{ligne.valeurs.NOMS_PRENOMS || "Cet agent"}</p>
+        <div>
+          <div className="mb-1 text-[13px] font-medium text-zinc-700">Date du décès</div>
+          <ChoixDate valeur={date} maj={setDate} titre="Date du décès" manque={false} />
+          {faux && <p className="mt-1 text-[13px] text-rouge-700">{faux}</p>}
+        </div>
+        <div>
+          <div className="mb-1 text-[13px] font-medium text-zinc-700">
+            Acte de décès <span className="font-normal text-zinc-500">(facultatif)</span>
+          </div>
+          {acte ? (
+            <div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={acte.image} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
+              <span className="min-w-0 flex-1 text-[14px] text-encre">Acte scanné{(acte.pages ?? 1) > 1 ? ` (${acte.pages} pages)` : ""}</span>
+              <button type="button" onClick={() => setScan(true)} className="cursor-pointer px-2 py-2 text-[13px] font-medium text-marque-700">
+                Reprendre
+              </button>
+              <button type="button" aria-label="Retirer l’acte" onClick={() => setActe(null)} className="cursor-pointer p-2 text-zinc-400 active:text-rouge-600">
+                <Trash2 className="size-5" />
+              </button>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setScan(true)} className="flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-zinc-300 text-[15px] font-medium text-marque-700 active:bg-marque-50">
+              <Camera className="size-5" /> {envoye ? "Acte déjà reçu : en scanner un autre" : "Scanner l’acte de décès"}
+            </button>
+          )}
+        </div>
+        <Bouton variante="principal" className="h-12 w-full text-[15px]" disabled={!date || !!faux} onClick={valider}>
+          <CheckCircle2 /> {date ? "Valider" : "Choisissez d’abord la date"}
+        </Bouton>
+        <p className="text-[12px] text-zinc-500">Sa fiche change quand la DGRHAS confirme le décès.</p>
+      </div>
+      {scan && (
+        <Scanner
+          titre="Acte de décès"
+          fermer={() => setScan(false)}
+          termine={(d) => {
+            setActe(d);
+            setScan(false);
+          }}
+        />
+      )}
+    </FeuilleBas>
+  );
+}
+
+/** Ce qui a été dit dans ces fenêtres, sous les boutons de présence : on peut le revoir ou l'annuler. */
+function ResumeConstat({ ligne, etat, setEtat, ouvrir, petit }: { ligne: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; ouvrir: (v: "DECEDE" | "DOUBLON") => void; petit?: boolean }) {
+  const ici = fusionneesIci(etat, ligne);
+  const boite = cx("rounded-xl bg-or-50 text-or-900 ring-1 ring-or-200", petit ? "mt-1 px-1.5 py-1 text-[11px]" : "px-3 py-2 text-[14px]");
+  const lien = "cursor-pointer font-medium underline";
+  return (
+    <>
+      {ligne.presence === "DECEDE" && (
+        <div className={boite}>
+          {ligne.dateDeces ? `Décédé le ${ligne.dateDeces.split("-").reverse().join("/")}` : "Date du décès non dite"}
+          {ligne.photos?.some((x) => x.type === ACTE_DECES) ? " · acte scanné" : ""} ·{" "}
+          <button type="button" className={lien} onClick={() => ouvrir("DECEDE")}>
+            Modifier
+          </button>
+        </div>
+      )}
+      {ligne.presence === "DOUBLON" && ligne.garde && (
+        <div className={boite}>
+          Même personne que <strong>{ligne.garde.nom}</strong> : cette ligne sera fusionnée dans la sienne ·{" "}
+          <button type="button" className={lien} onClick={() => ecrirePresence(setEtat, ligne.cle, "")}>
+            Annuler
+          </button>
+        </div>
+      )}
+      {ici.length > 0 && (
+        <div className={boite}>
+          Fusionné ici : <strong>{ici.map((x) => x.valeurs.NOMS_PRENOMS || "?").join(", ")}</strong> ·{" "}
+          <button type="button" className={lien} onClick={() => ouvrir("DOUBLON")}>
+            Modifier
+          </button>
+        </div>
+      )}
+    </>
+  );
+}
 
 /** Grille : présent, absent ce jour, parti, inconnu ici (parti et inconnu : un signalement à la DGRHAS). */
-function ChoixPresence({ ligne, setEtat, idCase, auClavier }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; idCase: string; auClavier: (e: React.KeyboardEvent<HTMLElement>) => void }) {
+function ChoixPresence({ ligne, etat, setEtat, idCase, auClavier }: { ligne: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; idCase: string; auClavier: (e: React.KeyboardEvent<HTMLElement>) => void }) {
+  const [fenetre, setFenetre] = useState<"DECEDE" | "DOUBLON" | null>(null);
   if (ligne.nouveau) return <span className="px-2 text-[12px] text-zinc-400" title="Ajouté sur place : il est présent">présent</span>;
   const choix = ligne.aussi ? [AUSSI_ICI, ...PRESENCES.filter((x) => x.code === "ABSENT")] : PRESENCES;
   const p = choix.find((x) => x.code === ligne.presence);
   return (
+    <>
     <select
       data-case={idCase}
       onKeyDown={auClavier}
       aria-label="Présence aujourd’hui"
       value={ligne.presence ?? ""}
-      onChange={(e) => ecrirePresence(setEtat, ligne.cle, e.target.value as Presence | "")}
+      onChange={(e) => {
+        const v = e.target.value as Presence | "";
+        if (ouvreFenetre(v)) setFenetre(v);
+        else ecrirePresence(setEtat, ligne.cle, v);
+      }}
       className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", ligne.presence ? "border-or-300 bg-or-50" : "border-transparent", p?.ton)}
     >
       <option value="">—</option>
@@ -4981,12 +5158,17 @@ function ChoixPresence({ ligne, setEtat, idCase, auClavier }: { ligne: Ligne; se
         </option>
       ))}
     </select>
+    <ResumeConstat ligne={ligne} etat={etat} setEtat={setEtat} ouvrir={setFenetre} petit />
+    {fenetre === "DECEDE" && <FenetreDeces ligne={ligne} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+    {fenetre === "DOUBLON" && <FenetreMemePersonne ligne={ligne} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+    </>
   );
 }
 
 /** Pourquoi (absent, parti, décédé…) : les motifs fréquents en un toucher, ou écrits librement. */
 function Precision({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; grande?: boolean }) {
-  if (!avecPrecision(ligne.presence)) return null;
+  // (même personne : l'autre ligne est dite, rien à préciser)
+  if (!avecPrecision(ligne.presence) || ligne.garde) return null;
   const motifs = MOTIFS[ligne.presence as Presence] ?? [];
   const ecrire = (v: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, observation: v } : l)) }));
   const id = `motifs-${ligne.presence}`;
@@ -5143,6 +5325,168 @@ function useServiceHorsLigne() {
   }, []);
 }
 
+/* ------------------------------ Des lignes saisies dans une fenêtre ------------------------------ */
+
+/**
+ * Les pièces d'un agent, rangées par ligne : l'acte du 2e enfant, la note de la 3e affectation
+ * (0 : une pièce sans ligne, l'acte de divorce). Où elle en est, la garder, suivre une ligne retirée.
+ */
+interface ActesLignes {
+  etat: (n: number) => EtatPiece;
+  garder: (n: number, d: DocumentScanne) => void;
+  retirer: (n: number) => void;
+}
+const ACTE_ENFANT = "ACTE_NAISSANCE_ENFANT";
+/** La pièce de chaque ligne de ces tableaux, et son nom dans la fenêtre. */
+const PIECES_DES_LIGNES: Record<string, { type: string; titre: string }> = {
+  PROMOTIONS: { type: "ARRETE_PROMOTION", titre: "Acte de ce changement" },
+  AFFECTATIONS_SUCCESSIVES: { type: "NOTE_AFFECTATION_ANCIENNE", titre: "Note de cette affectation" },
+};
+/** La fiche demande-t-elle cette pièce ? (une école téléchargée avant le 19/12/2026 ne connaît pas les nouvelles) */
+function avecPiece(p: Paquet, type: string) {
+  const l = piecesDe(p);
+  if (l.some((x) => x.code === type)) return true;
+  return l.length > 0 && !l.some((x) => "nombreSelon" in x) && [ACTE_DIVORCE, ...Object.values(PIECES_DES_LIGNES).map((x) => x.type)].includes(type);
+}
+/** Les pièces de l'agent, parties ou à envoyer (« ACTE:2 » et « ACTE » : une seule pièce, pas deux). */
+function nombrePieces(l: Ligne) {
+  const recues = l.piecesPrises ?? [];
+  return (l.photos?.length ?? 0) + recues.filter((x) => x.includes(":") || !recues.some((y) => y.startsWith(`${x}:`))).length;
+}
+function actesDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, type: string): ActesLignes | undefined {
+  if (!avecPiece(p, type)) return undefined;
+  const celle = (x: PhotoPiece, n: number) => x.type === type && (x.ligne ?? 0) === n;
+  const changer = (f: (x: Ligne) => Ligne) => setEtat((e) => ({ ...e, lignes: e.lignes.map((x) => (x.cle === l.cle ? f(x) : x)) }));
+  return {
+    etat: (n) => ((l.photos ?? []).some((x) => celle(x, n)) ? "attente" : (l.piecesPrises ?? []).includes(n ? `${type}:${n}` : type) ? "envoye" : null),
+    garder: (n, d) =>
+      changer((x) => ({
+        ...x,
+        photos: [...(x.photos ?? []).filter((ph) => !celle(ph, n)), { cle: `ph${Date.now()}`, type, ...(n ? { ligne: n } : {}), image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }],
+      })),
+    // La ligne s'en va : sa pièce pas encore partie aussi, et celles d'après remontent d'un rang
+    retirer: (n) =>
+      changer((x) => ({
+        ...x,
+        photos: (x.photos ?? []).filter((ph) => !celle(ph, n)).map((ph) => (ph.type === type && (ph.ligne ?? 0) > n ? { ...ph, ligne: (ph.ligne ?? 0) - 1 } : ph)),
+        // (les pièces déjà reçues : le serveur les fait suivre de la même façon)
+        piecesPrises: (x.piecesPrises ?? [])
+          .filter((c) => c !== `${type}:${n}`)
+          .map((c) => {
+            const k = c.startsWith(`${type}:`) ? Number(c.slice(type.length + 1)) : 0;
+            return k > n ? `${type}:${k - 1}` : c;
+          }),
+      })),
+  };
+}
+
+/** Une ligne déjà saisie : on la touche pour la corriger ; à droite, l'icône de sa pièce. */
+function CarteLigne({ n, titre, detail, ouvrir, children }: { n: number; titre: string; detail?: string; ouvrir: () => void; children?: React.ReactNode }) {
+  return (
+    <li className="flex items-center gap-2 rounded-xl bg-zinc-50 py-1.5 pr-2 pl-3 ring-1 ring-zinc-200">
+      <button type="button" onClick={ouvrir} aria-label={`Ouvrir : ${titre}`} className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
+        <span className="w-4 shrink-0 text-[12px] font-normal text-zinc-400">{n}.</span>
+        <span className="min-w-0 flex-1">
+          <span className="line-clamp-2 text-[15px] leading-snug font-medium text-encre">{titre}</span>
+          {detail && <span className="block text-[12px] leading-snug font-normal text-zinc-500">{detail}</span>}
+        </span>
+        <PenLine className="size-4 shrink-0 text-zinc-400" />
+      </button>
+      {children}
+    </li>
+  );
+}
+/** Les lignes d'une rubrique, puis « Ajouter… » : la saisie se fait dans une fenêtre. */
+function Lignes({ children, ajouter, texte }: { children: React.ReactNode; ajouter: () => void; texte: string }) {
+  return (
+    <div className="mt-1 space-y-2">
+      <ul className="space-y-2 empty:hidden">{children}</ul>
+      <button type="button" onClick={ajouter} className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-zinc-300 text-[15px] font-medium text-marque-700 active:bg-marque-50">
+        <Plus className="size-5" /> {texte}
+      </button>
+    </div>
+  );
+}
+
+/** La fenêtre où se saisit une ligne : ses cases, puis « Enregistrer » toujours visible. */
+function FenetreLigne({ titre, fermer, enregistrer, attente, retirer, children }: { titre: string; fermer: () => void; enregistrer: () => void; /** Ce qui manque pour enregistrer. */ attente?: string | null; retirer?: () => void; children: React.ReactNode }) {
+  return (
+    <FeuilleBas
+      titre={titre}
+      fermer={fermer}
+      pied={
+        <div className="flex gap-2">
+          {retirer && (
+            <Bouton variante="danger" className="h-12 shrink-0 text-[15px]" onClick={retirer}>
+              <Trash2 /> Retirer
+            </Bouton>
+          )}
+          <Bouton variante="principal" className="h-12 min-w-0 flex-1 text-[15px]" disabled={!!attente} onClick={enregistrer}>
+            {!attente && <Check />} {attente ?? "Enregistrer"}
+          </Bouton>
+        </div>
+      }
+    >
+      <div className="space-y-4">{children}</div>
+    </FeuilleBas>
+  );
+}
+function ChampFenetre({ titre, children }: { titre: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <div className="mb-1 text-[13px] font-medium text-zinc-700">{titre}</div>
+      {children}
+    </div>
+  );
+}
+const CASE_FENETRE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
+/** (« | » et « ; » séparent les cases et les lignes à l'envoi) */
+const sansSeparateur = (t: string) => t.replace(/[|;]/g, "");
+
+/** La pièce de la ligne, dans sa fenêtre : scannée maintenant, gardée avec « Enregistrer ». */
+function PieceDeLigne({ titre, etat, scanne, setScanne }: { titre: string; etat: EtatPiece; scanne: DocumentScanne | null; setScanne: (d: DocumentScanne | null) => void }) {
+  const [scan, setScan] = useState(false);
+  return (
+    <ChampFenetre titre={`${titre} (facultatif)`}>
+      {scanne ? (
+        <div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={scanne.image} alt={titre} className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[14px] text-marque-800">
+            <CheckCircle2 className="size-5 shrink-0" /> Scanné{scanne.pages > 1 ? ` (${scanne.pages} pages)` : ""}
+          </span>
+          <button type="button" onClick={() => setScan(true)} className="cursor-pointer px-2 py-2 text-[13px] font-medium text-marque-700">
+            Reprendre
+          </button>
+          <button type="button" aria-label="Retirer le document" onClick={() => setScanne(null)} className="cursor-pointer p-2 text-zinc-400 active:text-rouge-600">
+            <Trash2 className="size-5" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setScan(true)}
+          className={cx("flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[15px] font-medium", etat ? "bg-marque-50 text-marque-800 ring-1 ring-marque-200" : "border-2 border-dashed border-zinc-300 text-marque-700 active:bg-marque-50")}
+        >
+          {etat ? <CheckCircle2 className="size-5" /> : <Camera className="size-5" />} {etat === "envoye" ? "Déjà reçu : reprendre" : etat ? "Déjà scanné : reprendre" : "Scanner"}
+        </button>
+      )}
+      {scan && (
+        <Scanner
+          titre={titre}
+          fermer={() => setScan(false)}
+          termine={(d) => {
+            setScanne(d);
+            setScan(false);
+          }}
+        />
+      )}
+    </ChampFenetre>
+  );
+}
+
+const jourFr = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(0, 10).split("-").reverse().join("/") : d);
+
 /* ------------------------------ Les enfants ------------------------------ */
 
 /** Un enfant : son nom, sa date ; le reste de sa ligne en base (père, mère, à charge) est gardé tel quel. */
@@ -5165,166 +5509,94 @@ const ecrireEnfants = (l: Enfant[]) =>
     .join(" ; ");
 
 /** Grille : un bouton « 2 enfants » qui ouvre la liste ; une personne à la fois : la liste directement. */
-/** L'acte de naissance de chaque enfant (18/12/2026) : où il en est, et le garder une fois scanné. */
-interface ActesEnfants {
-  etat: (n: number) => "envoye" | "attente" | null;
-  garder: (n: number, d: { image: string; pdf?: string; pages?: number }) => void;
-}
-const ACTE_ENFANT = "ACTE_NAISSANCE_ENFANT";
-/** Les actes des enfants d'une ligne, si la configuration demande cette pièce. */
-function actesDe(l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, pieces: TypePiece[]): ActesEnfants | undefined {
-  if (!pieces.some((x) => x.code === ACTE_ENFANT)) return undefined;
-  return {
-    etat: (n) => ((l.photos ?? []).some((x) => x.type === ACTE_ENFANT && x.ligne === n) ? "attente" : (l.piecesPrises ?? []).includes(`${ACTE_ENFANT}:${n}`) ? "envoye" : null),
-    garder: (n, d) =>
-      setEtat((e) => ({
-        ...e,
-        lignes: e.lignes.map((x) => (x.cle === l.cle ? { ...x, photos: [...(x.photos ?? []).filter((ph) => !(ph.type === ACTE_ENFANT && ph.ligne === n)), { cle: `ph${Date.now()}`, type: ACTE_ENFANT, ligne: n, image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }] } : x)),
-      })),
-  };
-}
-
-function CaseEnfants({ valeur, maj, grande, classe, commun, actes }: { valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; actes?: ActesEnfants }) {
+function CaseEnfants({ valeur, maj, grande, classe, commun, actes }: { valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; actes?: ActesLignes }) {
   const [ouverte, setOuverte] = useState(false);
   const n = lireEnfants(valeur).length;
-  if (grande) return <ListeEnfants valeur={valeur} maj={maj} actes={actes} />;
+  const liste = <ListeEnfants valeur={valeur} maj={maj} actes={actes} />;
+  if (grande) return liste;
   return (
     <>
       <button type="button" {...commun} className={cx(classe, "cursor-pointer text-left")} onClick={() => setOuverte(true)}>
         {n ? `${n} enfant${n > 1 ? "s" : ""}` : <span className="text-zinc-400">+ Enfants</span>}
       </button>
       {ouverte && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-3 sm:items-center" onClick={() => setOuverte(false)}>
-          <div className="w-full max-w-lg space-y-3 rounded-2xl bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <strong className="text-[15px]">Enfants</strong>
-              <Bouton variante="principal" onClick={() => setOuverte(false)}>
-                Terminé
-              </Bouton>
-            </div>
-            <ListeEnfants valeur={valeur} maj={maj} auto actes={actes} />
-          </div>
-        </div>
+        <FeuilleBas titre="Enfants" fermer={() => setOuverte(false)}>
+          {liste}
+        </FeuilleBas>
       )}
     </>
   );
 }
 
-/** Une ligne par enfant (nom, date de naissance) ; Entrée passe à la date, puis à l'enfant suivant. */
-function ListeEnfants({ valeur, maj, auto, actes }: { valeur: string; maj: (v: string) => void; auto?: boolean; actes?: ActesEnfants }) {
-  // L'acte de naissance : la caméra s'ouvre, le scanner cadre, l'acte revient devant l'enfant
-  const entreeActe = useRef<HTMLInputElement>(null);
-  const [acteDe, setActeDe] = useState<number | null>(null);
-  const [scan, setScan] = useState<{ n: number; fichier: File } | null>(null);
-  // Les lignes vivent ici pendant la saisie (une ligne vide ajoutée reste visible)
-  const [lignes, setLignes] = useState<Enfant[]>(() => {
-    const l = lireEnfants(valeur);
-    return l.length ? l : [{ nom: "", date: "", reste: [] }];
-  });
-  const boite = useRef<HTMLDivElement>(null);
-  const poser = (l: Enfant[]) => {
-    setLignes(l);
-    maj(ecrireEnfants(l));
-  };
-  const changer = (i: number, e: Partial<Enfant>) => poser(lignes.map((x, k) => (k === i ? { ...x, ...e } : x)));
-  const ajouter = () => {
-    setLignes([...lignes, { nom: "", date: "", reste: [] }]);
-    setTimeout(() => boite.current?.querySelectorAll<HTMLInputElement>("input[data-nom]")[lignes.length]?.focus(), 30);
-  };
-  const enlever = (i: number) => {
-    const l = lignes.filter((_, k) => k !== i);
-    poser(l.length ? l : [{ nom: "", date: "", reste: [] }]);
+/** Une carte par enfant ; « Ajouter un enfant » ouvre sa fenêtre (nom, naissance, à charge, acte de naissance). */
+function ListeEnfants({ valeur, maj, actes }: { valeur: string; maj: (v: string) => void; actes?: ActesLignes }) {
+  const enfants = lireEnfants(valeur);
+  const [ouvert, setOuvert] = useState<number | null>(null);
+  const dire = (e: Enfant) => {
+    const charge = e.reste[2]?.trim().toUpperCase();
+    return [e.date ? `né(e) le ${jourFr(e.date)}` : "date de naissance à dire", charge === "OUI" ? "à charge" : charge === "NON" ? "pas à charge" : ""].filter(Boolean).join(" · ");
   };
   return (
-    <div ref={boite} className="space-y-2">
-      {lignes.map((e, i) => (
-        // Téléphone : le nom sur toute la largeur, la date en dessous ; tablette : sur une ligne
-        <div key={i} className="grid grid-cols-[1.25rem_1fr_auto] items-center gap-x-2 gap-y-1.5 sm:grid-cols-[1.25rem_1fr_10rem_auto]">
-          <span className="text-right text-[12px] text-zinc-400">{i + 1}.</span>
-          <input
-            data-nom
-            autoFocus={auto && i === lignes.length - 1}
-            className="h-11 min-w-0 rounded-md border border-zinc-200 px-3 text-[15px] outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200"
-            value={e.nom}
-            placeholder="Nom et prénoms"
-            aria-label={`Enfant ${i + 1} : nom et prénoms`}
-            onChange={(x) => changer(i, { nom: x.target.value.toUpperCase() })}
-            onKeyDown={(x) => x.key === "Enter" && (x.preventDefault(), x.currentTarget.parentElement?.querySelector<HTMLElement>('input[type="date"]')?.focus())}
-          />
-          <div className="order-last col-start-2 sm:order-none sm:col-start-auto">
-            <ChoixDate valeur={e.date} maj={(d) => changer(i, { date: d })} titre={`Enfant ${i + 1} : date de naissance`} naissance enfant />
-          </div>
-          <button type="button" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" aria-label={`Retirer l’enfant ${i + 1}`} onClick={() => enlever(i)}>
-            <Trash2 className="size-4" />
-          </button>
-          {/* Enfant à charge (utile à la solde, 18/12/2026) : la 3e case après le nom et la date */}
-          <div className="order-last col-span-2 col-start-2 flex items-center gap-2 sm:col-span-3">
-            <span className="text-[13px] text-zinc-600">Enfant à charge ?</span>
-            {(["OUI", "NON"] as const).map((x) => {
-              const choisi = (e.reste[2] ?? "").trim().toUpperCase() === x;
-              return (
-                <button
-                  key={x}
-                  type="button"
-                  aria-pressed={choisi}
-                  onClick={() => changer(i, { reste: [e.reste[0] ?? "", e.reste[1] ?? "", choisi ? "" : x, ...e.reste.slice(3)] })}
-                  className={cx("h-9 min-w-16 cursor-pointer rounded-lg px-3 text-[13px] font-medium ring-1", choisi ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-700 ring-zinc-200 active:bg-zinc-100")}
-                >
-                  {x === "OUI" ? "Oui" : "Non"}
-                </button>
-              );
-            })}
-          </div>
-          {actes && e.nom.trim() && (
-            <div className="order-last col-span-2 col-start-2 sm:col-span-3">
-              {(() => {
-                const et = actes.etat(i + 1);
-                return (
-                  <button
-                    type="button"
-                    onClick={() => (setActeDe(i + 1), entreeActe.current?.click())}
-                    className={cx("flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg px-3 text-[13px] font-medium ring-1", et ? "bg-marque-50 text-marque-800 ring-marque-200" : "bg-white text-marque-700 ring-zinc-200 active:bg-zinc-100")}
-                  >
-                    {et ? <CheckCircle2 className="size-4 shrink-0" /> : <Camera className="size-4 shrink-0" />}
-                    <span className="min-w-0 flex-1 truncate text-left">{et === "envoye" ? "Acte de naissance reçu" : et === "attente" ? "Acte de naissance pris : part avec « Envoyer »" : "Scanner son acte de naissance"}</span>
-                    {et && <span className="shrink-0 text-[12px] font-normal text-zinc-500">reprendre</span>}
-                  </button>
-                );
-              })()}
-            </div>
-          )}
+    <>
+      <Lignes texte="Ajouter un enfant" ajouter={() => setOuvert(enfants.length)}>
+        {enfants.map((e, i) => (
+          <CarteLigne key={i} n={i + 1} titre={e.nom || "Nom à écrire"} detail={dire(e)} ouvrir={() => setOuvert(i)}>
+            {actes && <IconePiece titre={`Acte de naissance : ${e.nom || `enfant ${i + 1}`}`} etat={actes.etat(i + 1)} garder={(d) => actes.garder(i + 1, d)} />}
+          </CarteLigne>
+        ))}
+      </Lignes>
+      {ouvert !== null && (
+        <FenetreEnfant
+          enfant={enfants[ouvert]}
+          n={ouvert + 1}
+          etatActe={actes ? (enfants[ouvert] ? actes.etat(ouvert + 1) : null) : undefined}
+          fermer={() => setOuvert(null)}
+          retirer={() => {
+            maj(ecrireEnfants(enfants.filter((_, k) => k !== ouvert)));
+            actes?.retirer(ouvert + 1);
+            setOuvert(null);
+          }}
+          enregistrer={(e, acte) => {
+            maj(ecrireEnfants(enfants[ouvert] ? enfants.map((x, k) => (k === ouvert ? e : x)) : [...enfants, e]));
+            if (acte) actes?.garder(ouvert + 1, acte);
+            setOuvert(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function FenetreEnfant({ enfant, n, etatActe, fermer, enregistrer, retirer }: { enfant?: Enfant; n: number; /** Absent : la fiche ne demande pas l'acte. */ etatActe?: EtatPiece; fermer: () => void; enregistrer: (e: Enfant, acte: DocumentScanne | null) => void; retirer: () => void }) {
+  const [e, setE] = useState<Enfant>(enfant ?? { nom: "", date: "", reste: [] });
+  const [acte, setActe] = useState<DocumentScanne | null>(null);
+  const aCharge = (e.reste[2] ?? "").trim().toUpperCase();
+  return (
+    <FenetreLigne titre={enfant ? `Enfant ${n}` : "Ajouter un enfant"} fermer={fermer} attente={e.nom.trim() ? null : "Écrivez d’abord son nom"} enregistrer={() => enregistrer(e, acte)} retirer={enfant ? retirer : undefined}>
+      <ChampFenetre titre="Nom et prénoms">
+        <input autoFocus={!enfant} className={CASE_FENETRE} value={e.nom} autoCapitalize="characters" autoComplete="off" aria-label="Nom et prénoms de l’enfant" onChange={(x) => setE({ ...e, nom: sansSeparateur(x.target.value).toUpperCase() })} />
+      </ChampFenetre>
+      <ChampFenetre titre="Date de naissance">
+        <ChoixDate valeur={e.date} maj={(d) => setE({ ...e, date: d })} titre="Naissance de l’enfant" naissance enfant />
+      </ChampFenetre>
+      {/* Enfant à charge (utile à la solde, 18/12/2026) */}
+      <ChampFenetre titre="Enfant à charge ?">
+        <div className="grid grid-cols-2 gap-2">
+          {(["OUI", "NON"] as const).map((x) => (
+            <button
+              key={x}
+              type="button"
+              aria-pressed={aCharge === x}
+              onClick={() => setE({ ...e, reste: [e.reste[0] ?? "", e.reste[1] ?? "", aCharge === x ? "" : x, ...e.reste.slice(3)] })}
+              className={cx("h-11 cursor-pointer rounded-lg text-[15px] font-medium ring-1", aCharge === x ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-700 ring-zinc-200 active:bg-zinc-100")}
+            >
+              {x === "OUI" ? "Oui" : "Non"}
+            </button>
+          ))}
         </div>
-      ))}
-      {actes && (
-        <input
-          ref={entreeActe}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          aria-label="Acte de naissance de l’enfant"
-          onChange={(x) => {
-            const f = x.target.files?.[0];
-            x.target.value = "";
-            if (f && acteDe) setScan({ n: acteDe, fichier: f });
-          }}
-        />
-      )}
-      {scan && actes && (
-        <Scanner
-          titre={`Acte de naissance : ${lignes[scan.n - 1]?.nom || `enfant ${scan.n}`}`}
-          premier={scan.fichier}
-          fermer={() => setScan(null)}
-          termine={(d) => {
-            actes.garder(scan.n, d);
-            setScan(null);
-          }}
-        />
-      )}
-      <button type="button" onClick={ajouter} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[14px] font-medium text-marque-700 hover:bg-marque-50">
-        <Plus className="size-4" /> Ajouter un enfant
-      </button>
-    </div>
+      </ChampFenetre>
+      {etatActe !== undefined && <PieceDeLigne titre="Acte de naissance" etat={etatActe} scanne={acte} setScanne={setActe} />}
+    </FenetreLigne>
   );
 }
 
@@ -5340,95 +5612,138 @@ const lireLignes = (v: string, n: number): string[][] =>
 const ecrireLignes = (l: string[][]) =>
   l
     .filter((x) => x.some((y) => y.trim()))
-    .map((x) => x.map((y) => y.trim()).join(" | ").replace(/(\s\|\s)+$/, ""))
+    .map((x) =>
+      x
+        .map((y) => y.trim())
+        .join(" | ")
+        .replace(/(\s\|\s)+$/, ""),
+    )
     .join(" ; ");
 /** Une date du tableau : la case date veut 2020-05-12, la fiche peut dire 12/05/2020. */
 const versIso = (d: string) => (/^\d{2}\/\d{2}\/\d{4}$/.test(d) ? d.split("/").reverse().join("-") : d);
 
-function CaseTableau({ c, valeur, maj, grande, classe, commun }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown> }) {
+function CaseTableau({ c, valeur, maj, grande, classe, commun, outils }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; outils: OutilsCase }) {
   const [ouverte, setOuverte] = useState(false);
-  const n = lireLignes(valeur, c.colonnes.length).length;
-  if (grande) return <ListeTableau c={c} valeur={valeur} maj={maj} />;
+  const n = lireLignes(valeur, c.colonnes?.length ?? 0).length;
+  const liste = <ListeTableau c={c} valeur={valeur} maj={maj} outils={outils} />;
+  if (grande) return liste;
   return (
     <>
       <button type="button" {...commun} className={cx(classe, "cursor-pointer text-left")} onClick={() => setOuverte(true)}>
         {n ? `${n} ligne${n > 1 ? "s" : ""}` : <span className="text-zinc-400">+ Ajouter</span>}
       </button>
       {ouverte && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-3 sm:items-center" onClick={() => setOuverte(false)}>
-          <div className="max-h-[90dvh] w-full max-w-2xl space-y-3 overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between gap-2">
-              <strong className="text-[15px]">{c.libelle}</strong>
-              <Bouton variante="principal" onClick={() => setOuverte(false)}>
-                Terminé
-              </Bouton>
-            </div>
-            <ListeTableau c={c} valeur={valeur} maj={maj} />
-          </div>
-        </div>
+        <FeuilleBas titre={c.libelle} fermer={() => setOuverte(false)}>
+          {liste}
+        </FeuilleBas>
       )}
     </>
   );
 }
 
-/** Les lignes d'un tableau : chaque ligne en carte, ses cases l'une sous l'autre (téléphone). */
-function ListeTableau({ c, valeur, maj }: { c: Colonne; valeur: string; maj: (v: string) => void }) {
-  const cases = c.colonnes;
-  const vide = () => cases.map(() => "");
-  const [lignes, setLignes] = useState<string[][]>(() => {
-    const l = lireLignes(valeur, cases.length);
-    return l.length ? l : [vide()];
-  });
-  const poser = (l: string[][]) => {
-    setLignes(l);
-    maj(ecrireLignes(l));
-  };
-  const changer = (i: number, k: number, v: string) => poser(lignes.map((x, j) => (j === i ? x.map((y, m) => (m === k ? v : y)) : x)));
+/** Une ligne de tableau en clair : « Instituteur principal, échelon III », puis son acte et sa date. */
+function direLigne(c: Colonne, x: string[]): { titre: string; detail: string } {
+  const v = (code: string) => x[(c.colonnes ?? []).findIndex((k) => k.code === code)] ?? "";
+  const dire = (...l: (string | false)[]) => l.filter(Boolean).join(" · ");
+  const le = v("DATE") && jourFr(v("DATE"));
+  if (c.code === "PROMOTIONS") {
+    const titre = [v("GRADE"), v("ECHELON") && `échelon ${enRomains(v("ECHELON"))}`].filter(Boolean).join(", ");
+    return { titre: titre || v("NATURE") || "Grade à dire", detail: dire(v("TEXTE"), titre ? v("NATURE") : "", le && !v("TEXTE").includes(le) && `le ${le}`) };
+  }
+  if (c.code === "AFFECTATIONS_SUCCESSIVES") return { titre: v("LIEU") || "Lieu à dire", detail: dire(v("NOTE"), le && `prise de service le ${le}`) };
+  const dits = x.filter(Boolean).map(jourFr);
+  return { titre: dits[0] ?? "—", detail: dits.slice(1).join(" · ") };
+}
+const AJOUTER_LIGNE: Record<string, string> = { PROMOTIONS: "Ajouter un grade ou un échelon", AFFECTATIONS_SUCCESSIVES: "Ajouter une affectation" };
+
+function ListeTableau({ c, valeur, maj, outils }: { c: Colonne; valeur: string; maj: (v: string) => void; outils: OutilsCase }) {
+  const lignes = lireLignes(valeur, c.colonnes?.length ?? 0);
+  const [ouverte, setOuverte] = useState<number | null>(null);
+  const piece = PIECES_DES_LIGNES[c.code];
+  const actes = piece && outils.actes(piece.type);
+  const ajouter = AJOUTER_LIGNE[c.code] ?? "Ajouter une ligne";
   return (
-    <div className="space-y-2">
-      {lignes.map((x, i) => (
-        <div key={i} className="space-y-2 rounded-xl bg-zinc-50 p-3 ring-1 ring-zinc-200">
-          <div className="flex items-center gap-2">
-            <span className="flex-1 text-[12px] font-semibold text-zinc-500">Ligne {i + 1}</span>
-            <button type="button" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600" aria-label={`Retirer la ligne ${i + 1}`} onClick={() => poser(lignes.length > 1 ? lignes.filter((_, j) => j !== i) : [vide()])}>
-              <Trash2 className="size-4" />
-            </button>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {cases.map((k, m) => (
-              <label key={k.code} className="block text-[12px] font-medium text-zinc-600">
-                {k.libelle}
-                {k.type === "LISTE" && k.options?.length ? (
-                  <select className="mt-1 h-11 w-full rounded-md border border-zinc-200 bg-white px-2 text-[15px] outline-none focus:border-marque-500" value={k.options.find((o) => o.code === x[m] || o.libelle === x[m])?.libelle ?? x[m]} onChange={(e) => changer(i, m, e.target.value)}>
-                    <option value="">—</option>
-                    {k.options.map((o) => (
-                      <option key={o.code} value={o.libelle}>
-                        {o.libelle}
-                      </option>
-                    ))}
-                  </select>
-                ) : k.type === "DATE" ? (
-                  <div className="mt-1">
-                    <ChoixDate valeur={versIso(x[m] ?? "")} maj={(d) => changer(i, m, d)} titre={k.libelle} />
-                  </div>
-                ) : (
-                  <input
-                    type={k.type === "DATE" ? "date" : "text"}
-                    inputMode={k.type === "NOMBRE" ? "numeric" : undefined}
-                    className="mt-1 h-11 w-full rounded-md border border-zinc-200 bg-white px-3 text-[15px] outline-none focus:border-marque-500"
-                    value={k.type === "DATE" ? versIso(x[m] ?? "") : (x[m] ?? "")}
-                    onChange={(e) => changer(i, m, e.target.value)}
-                  />
-                )}
-              </label>
-            ))}
-          </div>
-        </div>
-      ))}
-      <button type="button" onClick={() => setLignes([...lignes, vide()])} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[14px] font-medium text-marque-700 hover:bg-marque-50">
-        <Plus className="size-4" /> Ajouter une ligne
-      </button>
-    </div>
+    <>
+      <Lignes texte={ajouter} ajouter={() => setOuverte(lignes.length)}>
+        {lignes.map((x, i) => (
+          <CarteLigne key={i} n={i + 1} {...direLigne(c, x)} ouvrir={() => setOuverte(i)}>
+            {actes && <IconePiece titre={`${piece.titre} (ligne ${i + 1})`} etat={actes.etat(i + 1)} garder={(d) => actes.garder(i + 1, d)} />}
+          </CarteLigne>
+        ))}
+      </Lignes>
+      {ouverte !== null && (
+        <FenetreTableau
+          c={c}
+          titre={lignes[ouverte] ? `Ligne ${ouverte + 1}` : ajouter}
+          ligne={lignes[ouverte]}
+          grades={outils.grades}
+          piece={actes && piece ? { titre: piece.titre, etat: lignes[ouverte] ? actes.etat(ouverte + 1) : null } : undefined}
+          fermer={() => setOuverte(null)}
+          retirer={() => {
+            maj(ecrireLignes(lignes.filter((_, k) => k !== ouverte)));
+            actes?.retirer(ouverte + 1);
+            setOuverte(null);
+          }}
+          enregistrer={(x, doc) => {
+            maj(ecrireLignes(lignes[ouverte] ? lignes.map((y, k) => (k === ouverte ? x : y)) : [...lignes, x]));
+            if (doc) actes?.garder(ouverte + 1, doc);
+            setOuverte(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** Une ligne de tableau dans sa fenêtre : l'acte aidé, la date, le grade et l'échelon choisis. */
+function FenetreTableau({ c, titre, ligne, grades, piece, fermer, enregistrer, retirer }: { c: Colonne; titre: string; ligne?: string[]; grades: Proposition[]; piece?: { titre: string; etat: EtatPiece }; fermer: () => void; enregistrer: (x: string[], doc: DocumentScanne | null) => void; retirer: () => void }) {
+  const colonnes = c.colonnes ?? [];
+  const [x, setX] = useState<string[]>(ligne ?? colonnes.map(() => ""));
+  const [doc, setDoc] = useState<DocumentScanne | null>(null);
+  const changer = (m: number, v: string) => setX((l) => l.map((y, k) => (k === m ? v : y)));
+  // La date du changement est le plus souvent celle de l'acte : elle se remplit avec lui si elle est vide
+  const dateDeLActe = (d: string) => {
+    const m = colonnes.findIndex((k) => k.code === "DATE");
+    if (m >= 0) setX((l) => (l[m] ? l : l.map((y, k) => (k === m ? d : y))));
+  };
+  // (l'acte d'abord : c'est le papier que l'agent montre)
+  const ordre = colonnes.map((k, m) => ({ k, m })).sort((a, b) => Number(b.k.code === "TEXTE") - Number(a.k.code === "TEXTE"));
+  const intitule = (code: string, libelle: string) => (code === "TEXTE" ? "Acte" : code === "NATURE" ? "Nature du changement" : code === "DATE" && c.code === "PROMOTIONS" ? "Date du changement" : libelle);
+  return (
+    <FenetreLigne titre={titre} fermer={fermer} attente={x.some((y) => y.trim()) ? null : "Remplissez au moins une case"} enregistrer={() => enregistrer(x, doc)} retirer={ligne ? retirer : undefined}>
+      {ordre.map(({ k, m }) => {
+        const v = x[m] ?? "";
+        const maj = (y: string) => changer(m, y);
+        return (
+          <ChampFenetre key={k.code} titre={intitule(k.code, k.libelle)}>
+            {k.code === "TEXTE" ? (
+              <SaisieActe valeur={v} maj={maj} titre="Acte" dateChoisie={dateDeLActe} />
+            ) : k.code === "NOTE" ? (
+              <SaisieReference valeur={v} maj={maj} nature={natureEcrite(v, "Note de service")} propositions={SUITES_NOTE} suiteVide="MEPPSA-CAB" titre="Note" />
+            ) : k.type === "DATE" ? (
+              <ChoixDate valeur={versIso(v)} maj={maj} titre={intitule(k.code, k.libelle)} />
+            ) : k.code === "ECHELON" ? (
+              <ChoixRomain code="ECHELON" valeur={v} maj={maj} titre={k.libelle} />
+            ) : k.code === "GRADE" ? (
+              <ChoixListe titre={k.libelle} valeur={v} maj={maj} liste={grades} />
+            ) : k.type === "LISTE" && k.options?.length ? (
+              <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label={k.libelle} value={k.options.find((o) => o.code === v || o.libelle === v)?.libelle ?? v} onChange={(e) => maj(e.target.value)}>
+                <option value="">—</option>
+                {v && !k.options.some((o) => o.code === v || o.libelle === v) && <option value={v}>{v}</option>}
+                {k.options.map((o) => (
+                  <option key={o.code} value={o.libelle}>
+                    {o.libelle}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input className={CASE_FENETRE} aria-label={k.libelle} inputMode={k.type === "NOMBRE" ? "numeric" : undefined} value={v} onChange={(e) => maj(sansSeparateur(e.target.value))} />
+            )}
+          </ChampFenetre>
+        );
+      })}
+      {piece && <PieceDeLigne titre={piece.titre} etat={piece.etat} scanne={doc} setScanne={setDoc} />}
+    </FenetreLigne>
   );
 }
 
@@ -5456,107 +5771,88 @@ const ecrireDiplomes = (l: Diplome[]) =>
     .join(" ; ");
 
 /** Grille : un bouton « 2 diplômes » qui ouvre la liste ; une personne à la fois : la liste directement. */
-function CaseDiplomes({ c, valeur, maj, grande, classe, commun }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown> }) {
+function CaseDiplomes({ c, valeur, maj, grande, classe, commun, specialites }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; specialites: Proposition[] }) {
   const [ouverte, setOuverte] = useState(false);
   const n = lireDiplomes(valeur).length;
-  if (grande) return <ListeDiplomes c={c} valeur={valeur} maj={maj} />;
+  const liste = <ListeDiplomes c={c} valeur={valeur} maj={maj} specialites={specialites} />;
+  if (grande) return liste;
   return (
     <>
       <button type="button" {...commun} className={cx(classe, "cursor-pointer text-left")} onClick={() => setOuverte(true)}>
         {n ? `${n} diplôme${n > 1 ? "s" : ""}` : <span className="text-zinc-400">+ Diplômes</span>}
       </button>
       {ouverte && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/30 p-3 sm:items-center" onClick={() => setOuverte(false)}>
-          <div className="w-full max-w-2xl space-y-3 rounded-2xl bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <strong className="text-[15px]">Autres diplômes</strong>
-              <Bouton variante="principal" onClick={() => setOuverte(false)}>
-                Terminé
-              </Bouton>
-            </div>
-            <ListeDiplomes c={c} valeur={valeur} maj={maj} auto />
-          </div>
-        </div>
+        <FeuilleBas titre="Autres diplômes" fermer={() => setOuverte(false)}>
+          {liste}
+        </FeuilleBas>
       )}
     </>
   );
 }
 
-/**
- * Une ligne par diplôme : le diplôme (dans la liste), la spécialité ou la série, l'école et l'année
- * (facultatives). Entrée passe à la case suivante, puis au diplôme suivant.
- */
-function ListeDiplomes({ c, valeur, maj, auto }: { c: Colonne; valeur: string; maj: (v: string) => void; auto?: boolean }) {
-  const [lignes, setLignes] = useState<Diplome[]>(() => {
-    const l = lireDiplomes(valeur);
-    return l.length ? l : [{ ...DIPLOME_VIDE }];
-  });
-  const boite = useRef<HTMLDivElement>(null);
-  const choix = c.colonnes.find((x) => x.code === "DIPLOME")?.options ?? [];
-  const poser = (l: Diplome[]) => {
-    setLignes(l);
-    maj(ecrireDiplomes(l));
-  };
-  const changer = (i: number, d: Partial<Diplome>) => poser(lignes.map((x, k) => (k === i ? { ...x, ...d } : x)));
-  const ajouter = () => {
-    setLignes([...lignes, { ...DIPLOME_VIDE }]);
-    setTimeout(() => boite.current?.querySelectorAll<HTMLElement>("[data-diplome]")[lignes.length]?.focus(), 30);
-  };
-  const enlever = (i: number) => {
-    const l = lignes.filter((_, k) => k !== i);
-    poser(l.length ? l : [{ ...DIPLOME_VIDE }]);
-  };
-  // Entrée : case suivante de la ligne ; sur l'année, un nouveau diplôme
-  const suivant = (e: React.KeyboardEvent<HTMLElement>, dernier?: boolean) => {
-    if (e.key !== "Enter") return;
-    e.preventDefault();
-    if (dernier) return ajouter();
-    const cases = [...(e.currentTarget.closest("[data-ligne]")?.querySelectorAll<HTMLElement>("input, select") ?? [])];
-    cases[cases.indexOf(e.currentTarget) + 1]?.focus();
-  };
-  const champ = "h-11 min-w-0 rounded-md border border-zinc-200 px-3 text-[15px] outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
-  // Un diplôme écrit autrement que la liste (ancienne saisie) reste visible et gardé
-  const horsListe = (v: string) => !!v && !choix.some((o) => o.code === v);
+function ListeDiplomes({ c, valeur, maj, specialites }: { c: Colonne; valeur: string; maj: (v: string) => void; specialites: Proposition[] }) {
+  const diplomes = lireDiplomes(valeur);
+  const [ouvert, setOuvert] = useState<number | null>(null);
+  const choix = c.colonnes?.find((x) => x.code === "DIPLOME")?.options ?? [];
+  const nom = (code: string) => choix.find((o) => o.code === code)?.libelle ?? (code || "Diplôme à dire");
   return (
-    <div ref={boite} className="space-y-2">
-      {lignes.map((d, i) => (
-        // Téléphone : diplôme et spécialité, puis école et année en dessous ; tablette : sur une ligne
-        <div key={i} data-ligne className="grid grid-cols-[1.25rem_1fr_1fr_auto] items-center gap-x-2 gap-y-1.5 sm:grid-cols-[1.25rem_10rem_1fr_1fr_5.5rem_auto]">
-          <span className="text-right text-[12px] text-zinc-400">{i + 1}.</span>
-          {choix.length ? (
-            <select data-diplome autoFocus={auto && i === lignes.length - 1} className={cx(champ, "cursor-pointer px-2")} value={d.diplome} aria-label={`Diplôme ${i + 1}`} onChange={(x) => changer(i, { diplome: x.target.value })} onKeyDown={(x) => suivant(x)}>
-              <option value="">Diplôme…</option>
-              {horsListe(d.diplome) && <option value={d.diplome}>{d.diplome}</option>}
-              {choix.map((o) => (
-                <option key={o.code} value={o.code}>
-                  {o.libelle}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input data-diplome autoFocus={auto && i === lignes.length - 1} className={champ} value={d.diplome} placeholder="Diplôme" aria-label={`Diplôme ${i + 1}`} onChange={(x) => changer(i, { diplome: x.target.value.toUpperCase() })} onKeyDown={(x) => suivant(x)} />
-          )}
-          <input className={champ} value={d.specialite} placeholder="Spécialité ou série" aria-label={`Diplôme ${i + 1} : spécialité ou série`} onChange={(x) => changer(i, { specialite: x.target.value })} onKeyDown={(x) => suivant(x)} />
-          <button type="button" className="cursor-pointer p-1 text-zinc-400 hover:text-rouge-600 sm:order-last" aria-label={`Retirer le diplôme ${i + 1}`} onClick={() => enlever(i)}>
-            <Trash2 className="size-4" />
-          </button>
-          <input className={cx(champ, "col-start-2 sm:col-start-auto")} value={d.ecole} placeholder="École (facultatif)" aria-label={`Diplôme ${i + 1} : école ou établissement`} onChange={(x) => changer(i, { ecole: x.target.value })} onKeyDown={(x) => suivant(x)} />
-          <input
-            className={cx(champ, "px-2 tabular-nums")}
-            value={d.annee}
-            inputMode="numeric"
-            maxLength={4}
-            placeholder="Année"
-            aria-label={`Diplôme ${i + 1} : année d’obtention`}
-            onChange={(x) => changer(i, { annee: x.target.value.replace(/\D/g, "").slice(0, 4) })}
-            onKeyDown={(x) => suivant(x, true)}
-          />
-        </div>
-      ))}
-      <button type="button" onClick={ajouter} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1.5 text-[14px] font-medium text-marque-700 hover:bg-marque-50">
-        <Plus className="size-4" /> Ajouter un diplôme
-      </button>
-    </div>
+    <>
+      <Lignes texte="Ajouter un diplôme" ajouter={() => setOuvert(diplomes.length)}>
+        {diplomes.map((d, i) => (
+          <CarteLigne key={i} n={i + 1} titre={[nom(d.diplome), d.specialite].filter(Boolean).join(" · ")} detail={[d.ecole, d.annee].filter(Boolean).join(" · ")} ouvrir={() => setOuvert(i)} />
+        ))}
+      </Lignes>
+      {ouvert !== null && (
+        <FenetreDiplome
+          choix={choix}
+          diplome={diplomes[ouvert]}
+          specialites={specialites}
+          fermer={() => setOuvert(null)}
+          retirer={() => {
+            maj(ecrireDiplomes(diplomes.filter((_, k) => k !== ouvert)));
+            setOuvert(null);
+          }}
+          enregistrer={(d) => {
+            maj(ecrireDiplomes(diplomes[ouvert] ? diplomes.map((x, k) => (k === ouvert ? d : x)) : [...diplomes, d]));
+            setOuvert(null);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+/** Le diplôme, sa série ou sa spécialité (rien pour le CEPE et le BEPC), l'école, et l'année choisie. */
+function FenetreDiplome({ choix, diplome, specialites, fermer, enregistrer, retirer }: { choix: { code: string; libelle: string }[]; diplome?: Diplome; specialites: Proposition[]; fermer: () => void; enregistrer: (d: Diplome) => void; retirer: () => void }) {
+  const [d, setD] = useState<Diplome>(diplome ?? DIPLOME_VIDE);
+  const famille = familleDiplome(d.diplome);
+  // Changer de diplôme : la série du bac n'est pas une spécialité de licence
+  const prendre = (code: string) => setD({ ...d, diplome: code, specialite: familleDiplome(code) === famille ? d.specialite : "" });
+  return (
+    <FenetreLigne titre={diplome ? "Diplôme" : "Ajouter un diplôme"} fermer={fermer} attente={d.diplome ? null : "Choisissez d’abord le diplôme"} enregistrer={() => enregistrer(d)} retirer={diplome ? retirer : undefined}>
+      <ChampFenetre titre="Diplôme">
+        <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label="Diplôme" value={d.diplome} onChange={(e) => prendre(e.target.value)}>
+          <option value="">— Choisir —</option>
+          {d.diplome && !choix.some((o) => o.code === d.diplome) && <option value={d.diplome}>{d.diplome}</option>}
+          {choix.map((o) => (
+            <option key={o.code} value={o.code}>
+              {o.libelle}
+            </option>
+          ))}
+        </select>
+      </ChampFenetre>
+      {famille !== "AUCUN" && (famille !== "SANS" || d.specialite) && (
+        <ChampFenetre titre={famille === "BAC" ? "Série" : "Spécialité"}>
+          <ChoixListe titre={famille === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme"} valeur={d.specialite} maj={(v) => setD({ ...d, specialite: v })} liste={propositionsDiplome(d.diplome, specialites)} />
+        </ChampFenetre>
+      )}
+      <ChampFenetre titre="École ou établissement (facultatif)">
+        <input className={CASE_FENETRE} aria-label="École ou établissement" value={d.ecole} onChange={(e) => setD({ ...d, ecole: sansSeparateur(e.target.value) })} />
+      </ChampFenetre>
+      <ChampFenetre titre="Année d’obtention">
+        <ChoixAnnee valeur={d.annee} maj={(v) => setD({ ...d, annee: v })} titre="Année d’obtention" />
+      </ChampFenetre>
+    </FenetreLigne>
   );
 }
 
@@ -5574,6 +5870,13 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
         const tape = Number(l.valeurs.NOMBRE_ENFANTS) || 0;
         if (n && (n > tape || tape === compter(l.valeurs.ENFANTS))) valeurs.NOMBRE_ENFANTS = String(n);
       }
+      // La nature choisie s'écrit dans la référence déjà tapée (« Arrêté n° 20464… » → « Décret n° 20464… »)
+      if (code === "NATURE_TEXTE_RECRUTEMENT") {
+        const r = lireReference(valeurs.TEXTE_RECRUTEMENT ?? "");
+        if (r.numero && v) valeurs.TEXTE_RECRUTEMENT = ecrireReference({ ...r, nature: NATURES_RECRUTEMENT[v] ?? v });
+      }
+      // Un autre diplôme : la série du bac n'est pas la spécialité d'une licence
+      if (code === "DIPLOME_PRO" && valeurs.SPECIALITE_DIPLOME && familleDiplome(v) !== familleDiplome(l.valeurs.DIPLOME_PRO)) valeurs.SPECIALITE_DIPLOME = "";
       return { ...l, erreur: undefined, valeurs };
     }),
   }));
@@ -5608,6 +5911,8 @@ const ICONES_ETAPES: Record<string, React.ReactNode> = {
   FIN: <CheckCircle2 />,
 };
 
+/** Le parcours de l'agent d'abord (son diplôme, sa série ou spécialité, l'école, l'année), puis ce qu'il enseigne. */
+const ORDRE_FORMATION = ["DIPLOME_PRO", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES", "SPECIALITE", "CYCLE"];
 type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number };
 
 const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
@@ -5628,6 +5933,8 @@ function etapesFiche(p: Paquet, l: Ligne): EtapeFiche[] {
     else etapes.push({ code, titre: PARTIES_FICHE[c.section ?? ""] ?? (c.section || "Renseignements"), colonnes: [c], vides: 0 });
   }
   for (const e of etapes) if (e.colonnes.length) e.vides = e.colonnes.filter(vide).length;
+  const rang = (c: Colonne) => (ORDRE_FORMATION.includes(c.code) ? ORDRE_FORMATION.indexOf(c.code) : ORDRE_FORMATION.length);
+  etapes.find((e) => e.code === "S:FORMATION")?.colonnes.sort((a, b) => rang(a) - rang(b));
   if (piecesDe(p).length) etapes.push({ code: "PIECES", titre: "Photos des papiers", colonnes: [], vides: 0 });
   etapes.push({ code: "FIN", titre: "Vérifier et enregistrer", colonnes: [], vides: 0 });
   return etapes;
@@ -5646,7 +5953,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
   const table = useRef<HTMLTableElement>(null);
   // Photos des pièces d'une ligne (dans une fenêtre, la grille reste en place)
   const [photosDe, setPhotosDe] = useState<string | null>(null);
-  const pieces = p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
+  const pieces = piecesDe(p);
   const lignePhotos = photosDe ? etat.lignes.find((x) => x.cle === photosDe) : undefined;
   // Entrée : la même colonne, ligne suivante (Maj+Entrée : au-dessus) ; Tab avance naturellement
   const auClavier = (r: number, k: number) => (e: React.KeyboardEvent<HTMLElement>) => {
@@ -5683,6 +5990,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
             const m = manquantes(p, l);
             const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
             const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
+            const outils = outilsDe(p, l, setEtat);
             return (
               <Fragment key={l.cle}>
               <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.brouillon && "bg-marque-50/60", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
@@ -5690,7 +5998,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
                   {/* Une ligne qu'on ajoute : la croix rouge devant, « Enregistrer » au bout (15/12/2026) */}
                   <div className="flex items-start gap-1">
                     {l.brouillon && <RetirerLigne ligne={l} setEtat={setEtat} />}
-                    <div className="min-w-0 flex-1">{nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={auClavier(r, 0)} />}</div>
+                    <div className="min-w-0 flex-1">{nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={auClavier(r, 0)} outils={outils} />}</div>
                   </div>
                   <div className="flex flex-wrap gap-1 px-1 pt-0.5">
                     {l.nouveau && <Badge ton="bleu">nouveau</Badge>}
@@ -5719,16 +6027,16 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
                   </select>
                 </td>
                 <td className="border-b border-zinc-100 px-1 py-1">
-                  <ChoixPresence ligne={l} setEtat={setEtat} idCase={`${r}-2`} auClavier={auClavier(r, 2)} />
+                  <ChoixPresence ligne={l} etat={etat} setEtat={setEtat} idCase={`${r}-2`} auClavier={auClavier(r, 2)} />
                   <Precision ligne={l} setEtat={setEtat} />
                   <UniteAVerifier ligne={l} setEtat={setEtat} paquet={p} />
                 </td>
                 {cols.map((c, k) => (
                   <td key={c.code} className="border-b border-zinc-100 px-1 py-1">
                     {horsSujet(c, l) ? (
-                      <span className="block px-1.5 py-1.5 text-[13px] text-zinc-300" title="Seulement pour un agent marié">—</span>
+                      <span className="block px-1.5 py-1.5 text-[13px] text-zinc-300" title="Sans objet pour cet agent">—</span>
                     ) : (
-                      <Case c={c} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} idCase={`${r}-${k + 3}`} auClavier={auClavier(r, k + 3)} actes={c.code === "ENFANTS" ? actesDe(l, setEtat, pieces) : undefined} />
+                      <Case c={c} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} idCase={`${r}-${k + 3}`} auClavier={auClavier(r, k + 3)} outils={outils} />
                     )}
                   </td>
                 ))}
@@ -5789,63 +6097,57 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
 
 /* ------------------------------ Vue « une personne à la fois » (téléphone) ------------------------------ */
 
-/** Photographier une pièce (diplôme, acte…) : gardée chiffrée sur l'appareil, envoyée avec la fiche. */
+/**
+ * Les papiers de l'agent : on touche une pièce, une question (« Continuer vers la photo ? »), puis
+ * l'appareil photo s'ouvre dans l'application (19/12/2026). Gardé chiffré sur l'appareil, envoyé
+ * avec la fiche.
+ */
 function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[] }) {
-  const [type, setType] = useState("");
+  // La pièce touchée : d'abord la question, puis la photo
+  const [vue, setVue] = useState<{ type: string; photo: boolean } | null>(null);
   const [encours, setEncours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
-  const entree = useRef<HTMLInputElement>(null);
-  // Photo d'identité (facultative, 12/12/2026) : caméra de face, une seule par agent
-  const entreeIdentite = useRef<HTMLInputElement>(null);
-  // Un papier : le scanner s'ouvre avec la première page (puis « Page suivante », « Terminer »)
-  const [scan, setScan] = useState<{ type: string; fichier: File } | null>(null);
   if (!pieces.length) return null;
   const photos = ligne.photos ?? [];
-  const libelle = (c: string) => pieces.find((x) => x.code === c)?.libelle ?? c;
+  const libelle = (c: string) => (c === "PHOTO" ? "Photo d’identité (son visage)" : (pieces.find((x) => x.code === c)?.libelle ?? c));
   const majPhotos = (f: (l: PhotoPiece[]) => PhotoPiece[]) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, photos: f(l.photos ?? []) } : l)) }));
-  const prendre = async (f: File, quelle?: string) => {
+  // Photo d'identité (facultative, 12/12/2026) : une seule par agent, la nouvelle remplace celle qui attendait
+  const garderIdentite = async (f: File) => {
+    setVue(null);
     setEncours(true);
     setErreur(null);
     try {
       const image = await reduireImage(f);
-      const code = quelle ?? type;
-      if (!code) return;
-      // Une nouvelle photo d'identité remplace celle qui attendait d'être envoyée
-      majPhotos((l) => [...l.filter((x) => code !== "PHOTO" || x.type !== "PHOTO"), { cle: `ph${Date.now()}`, type: code, image, le: new Date().toISOString() }]);
+      majPhotos((l) => [...l.filter((x) => x.type !== "PHOTO"), { cle: `ph${Date.now()}`, type: "PHOTO", image, le: new Date().toISOString() }]);
     } catch {
       setErreur("Cette photo n’a pas pu être lue : reprenez-la.");
     } finally {
       setEncours(false);
     }
   };
-  // (15/12/2026 : « que voulez-vous prendre en photo ? », ce qui est déjà pris est marqué, puis « Continuer » ouvre l'appareil)
   const dejaEnvoyee = (c: string) => (ligne.piecesPrises ?? []).includes(c);
   const enAttente = (c: string) => photos.some((x) => x.type === c);
-  // (l'acte de naissance d'un enfant se prend devant l'enfant, dans la fenêtre des enfants)
-  const choix = [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO" && x.code !== ACTE_ENFANT)];
+  // (l'acte d'un enfant, la note d'une affectation se prennent devant leur ligne ; l'acte de mariage, pour un marié)
+  const utile = (x: TypePiece) => x.code !== ACTE_ENFANT && !x.nombreSelon && (!x.si || x.si.valeurs.includes(ligne.valeurs[x.si.champ] ?? "") || enAttente(x.code) || dejaEnvoyee(x.code));
+  const choix = [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO" && utile(x))];
   const libres = choix.filter((x) => !dejaEnvoyee(x.code) && !enAttente(x.code));
-  const choisi = libres.some((x) => x.code === type) ? type : "";
-  const continuer = () => (choisi === "PHOTO" ? entreeIdentite : entree).current?.click();
+  const plein = photos.filter((x) => !x.ligne).length >= 6;
   return (
     <div className="space-y-3">
-      <p className="text-[15px] font-semibold text-encre">Que voulez-vous prendre en photo ?</p>
+      <p className="text-[15px] font-semibold text-encre">Touchez le papier à prendre en photo</p>
       <ul className="space-y-1.5">
         {choix.map((x) => {
           const fait = dejaEnvoyee(x.code) || enAttente(x.code);
-          const oui = choisi === x.code;
           return (
             <li key={x.code}>
               <button
                 type="button"
-                disabled={fait}
-                onClick={() => setType(x.code)}
-                className={cx(
-                  "flex w-full cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left text-[14px] disabled:cursor-default",
-                  fait ? "border-zinc-100 bg-zinc-50 text-zinc-500" : oui ? "border-marque-600 bg-marque-50 font-semibold text-marque-900" : "border-zinc-200 bg-white hover:bg-zinc-50",
-                )}
+                disabled={fait || plein || encours}
+                onClick={() => setVue({ type: x.code, photo: false })}
+                className={cx("flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left text-[14px] disabled:cursor-default", fait ? "border-zinc-100 bg-zinc-50 text-zinc-500" : "border-zinc-200 bg-white active:bg-marque-50 disabled:opacity-60")}
               >
                 {x.code === "PHOTO" ? <UserRound className="size-5 shrink-0" /> : <Camera className="size-5 shrink-0" />}
-                <span className="min-w-0 flex-1">{x.code === "PHOTO" ? "Photo d’identité (son visage)" : x.libelle}</span>
+                <span className="min-w-0 flex-1">{libelle(x.code)}</span>
                 {dejaEnvoyee(x.code) ? (
                   <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
                     <CheckCircle2 className="size-4" /> Déjà prise
@@ -5855,62 +6157,41 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
                     <CheckCircle2 className="size-4" /> Prise, à envoyer
                   </span>
                 ) : (
-                  <span className={cx("size-5 shrink-0 rounded-full border-2", oui ? "border-[6px] border-marque-600" : "border-zinc-300")} />
+                  <ChevronRight className="size-5 shrink-0 text-zinc-300" />
                 )}
               </button>
             </li>
           );
         })}
       </ul>
-      {!libres.length ? (
-        <p className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800">Tous les papiers sont déjà pris.</p>
-      ) : (
-        <>
-          <Bouton variante="principal" className="h-12 w-full text-[15px]" chargement={encours} disabled={!choisi || photos.length >= 6} onClick={continuer}>
-            <Camera /> {choisi ? "Continuer : ouvrir l’appareil photo" : "Choisissez d’abord ci-dessus"}
-          </Bouton>
-          {choisi && choisi !== "PHOTO" && <p className="text-center text-[12px] text-zinc-500">Plusieurs pages ? Après la première, touchez « Page suivante ».</p>}
-        </>
+      {!libres.length && <p className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800">Tous les papiers sont déjà pris.</p>}
+      {encours && <p className="text-[14px] text-zinc-600">La photo se prépare…</p>}
+      {vue && !vue.photo && (
+        <FeuilleBas titre={libelle(vue.type)} fermer={() => setVue(null)}>
+          <div className="space-y-4">
+            <p className="text-[17px] font-medium text-encre">Continuer vers la photo ?</p>
+            <div className="grid grid-cols-2 gap-2">
+              <Bouton className="h-12 w-full text-[16px]" onClick={() => setVue(null)}>
+                Non
+              </Bouton>
+              <Bouton variante="principal" className="h-12 w-full text-[16px]" onClick={() => setVue({ ...vue, photo: true })}>
+                <Camera /> Oui
+              </Bouton>
+            </div>
+          </div>
+        </FeuilleBas>
       )}
-      {scan && (
+      {vue?.photo && vue.type === "PHOTO" && <AppareilPhoto titre="Photo d’identité" mode="identite" fermer={() => setVue(null)} prendre={(f) => void garderIdentite(f)} />}
+      {vue?.photo && vue.type !== "PHOTO" && (
         <Scanner
-          titre={libelle(scan.type)}
-          premier={scan.fichier}
-          fermer={() => setScan(null)}
+          titre={libelle(vue.type)}
+          fermer={() => setVue(null)}
           termine={(d) => {
-            majPhotos((l) => [...l, { cle: `ph${Date.now()}`, type: scan.type, image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }]);
-            setScan(null);
+            majPhotos((l) => [...l, { cle: `ph${Date.now()}`, type: vue.type, image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }]);
+            setVue(null);
           }}
         />
       )}
-      <input
-        ref={entreeIdentite}
-        type="file"
-        accept="image/*"
-        capture="user"
-        className="hidden"
-        aria-label="Photo d’identité de l’agent"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f) void prendre(f, "PHOTO");
-          setType("");
-        }}
-      />
-      <input
-        ref={entree}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        aria-label="Photo de la pièce"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f && type) setScan({ type, fichier: f });
-          setType("");
-        }}
-      />
       {erreur && <p className="text-[13px] text-rouge-700">{erreur}</p>}
       {photos.length > 0 && (
         <ul className="flex flex-wrap gap-3">
@@ -5921,6 +6202,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
               <img src={x.image} alt={libelle(x.type)} className="h-20 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
               <div className="leading-tight text-zinc-600">
                 {libelle(x.type)}
+                {x.ligne ? ` · n° ${x.ligne}` : ""}
                 {x.pages ? ` · ${x.pages} page${x.pages > 1 ? "s" : ""}` : ""}
               </div>
               {x.erreur ? <div className="text-rouge-700">{x.erreur}</div> : <div className="text-or-700">à envoyer</div>}
@@ -5931,7 +6213,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
           ))}
         </ul>
       )}
-      {photos.length >= 6 && <p className="text-[12px] text-zinc-500">6 photos au plus par agent : envoyez avant d’en prendre d’autres.</p>}
+      {plein && <p className="text-[12px] text-zinc-500">6 photos au plus par agent : envoyez avant d’en prendre d’autres.</p>}
     </div>
   );
 }
@@ -6301,20 +6583,24 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
   const memes = homonymes(etat.lignes);
   const etape = etapes[n];
   if (!etape) return null;
+  const outils = outilsDe(p, l, setEtat);
+  // Ce qui est rempli mais ne va pas (e-mail, matricule, nombre d'enfants) : rappelé à la fin
+  const faux = p.colonnes.filter((c) => aRevoir(c, l, p)).map((c) => c.libelle.toLowerCase());
   const rubrique = (c: Colonne) => {
     const aRemplir = manques && !l.valeurs[c.code] && obligatoire(c, l);
+    const Boite = estComposee(c) ? "div" : "label";
     return (
-      <label key={c.code} className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
-        {c.libelle}
+      <Boite key={c.code} className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
+        {libelleCase(c, l)}
         {aRemplir && " · à remplir"}
         {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
-        <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} actes={c.code === "ENFANTS" ? actesDe(l, setEtat, piecesDe(p)) : undefined} />
+        <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} outils={outils} />
         {l.brouillon && c.code === "NOMS_PRENOMS" && (
           <span className="mt-2 block font-normal">
             <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
           </span>
         )}
-      </label>
+      </Boite>
     );
   };
   const sousTitre =
@@ -6333,7 +6619,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
             <div className={cx("text-[13px]", etape.code !== "PIECES" && (etape.code === "FIN" ? m : etape.vides) ? "text-or-700" : "text-marque-700")}>{sousTitre}</div>
           </div>
         </div>
-        {etape.code === "PRESENCE" && <EtapePresence l={l} p={p} setEtat={setEtat} homonyme={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))} />}
+        {etape.code === "PRESENCE" && <EtapePresence l={l} etat={etat} setEtat={setEtat} homonyme={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))} />}
         {etape.colonnes.length > 0 && <div className="space-y-4">{etape.colonnes.map(rubrique)}</div>}
         {etape.code === "PIECES" && <PhotosPieces ligne={l} setEtat={setEtat} pieces={piecesDe(p)} />}
         {etape.code === "FIN" && (
@@ -6348,7 +6634,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
                     {ICONES_ETAPES[x.code] ?? <UserRound />}
                     <span className="min-w-0 flex-1 truncate text-[15px] font-medium text-encre">{x.titre}</span>
                     {x.code === "PIECES" ? (
-                      <span className="shrink-0 text-[12px] text-zinc-500">{(l.photos?.length ?? 0) + (l.piecesPrises?.length ?? 0) ? `${(l.photos?.length ?? 0) + (l.piecesPrises?.length ?? 0)} photo(s)` : "aucune"}</span>
+                      <span className="shrink-0 text-[12px] text-zinc-500">{nombrePieces(l) ? `${nombrePieces(l)} photo${nombrePieces(l) > 1 ? "s" : ""}` : "aucune"}</span>
                     ) : x.vides ? (
                       <span className="shrink-0 rounded-full bg-or-100 px-2 py-0.5 text-[12px] font-medium text-or-800">{x.vides} à remplir</span>
                     ) : (
@@ -6362,6 +6648,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
               ))}
             </ul>
             {m > 0 && m <= 5 && <p className="text-[13px] text-or-800">Il manque : {ceQuiManque(p, l)}.</p>}
+            {faux.length > 0 && <p className="text-[13px] text-rouge-700">À revoir : {faux.join(", ")}.</p>}
             <p className="flex items-start gap-1.5 text-[13px] text-zinc-500">
               <Smartphone className="mt-0.5 size-4 shrink-0" /> Tout est déjà gardé sur l’appareil. « Enregistrer » ferme la fiche ; elle partira avec « Envoyer ».
             </p>
@@ -6385,7 +6672,10 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
 }
 
 /** La première étape de la fiche : les marques de l'agent, sa présence aujourd'hui, son statut. */
-function EtapePresence({ l, p, setEtat, homonyme }: { l: Ligne; p: Paquet; setEtat: (f: (e: Etat) => Etat) => void; homonyme: boolean }) {
+function EtapePresence({ l, etat, setEtat, homonyme }: { l: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; homonyme: boolean }) {
+  const p = etat.paquet;
+  // « Décédé » et « Même personne » ouvrent leur fenêtre (19/12/2026)
+  const [fenetre, setFenetre] = useState<"DECEDE" | "DOUBLON" | null>(null);
   return (
     <>
         {l.brouillon && (
@@ -6403,7 +6693,7 @@ function EtapePresence({ l, p, setEtat, homonyme }: { l: Ligne; p: Paquet; setEt
           <BadgeVu ligne={l} />
         </div>
         {homonyme && (
-          <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">Une autre personne de cette école a le même nom. Si c’est la même, choisissez « Même personne qu’une autre ligne ».</p>
+          <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">Une autre personne de cette école a le même nom. Si c’est la même, touchez « Même personne qu’une autre ligne » dans la fiche à garder.</p>
         )}
         {l.erreur && !l.semblables?.length && <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">{l.erreur}</p>}
         {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
@@ -6416,7 +6706,7 @@ function EtapePresence({ l, p, setEtat, homonyme }: { l: Ligne; p: Paquet; setEt
                   key={x.code}
                   type="button"
                   aria-pressed={l.presence === x.code}
-                  onClick={() => ecrirePresence(setEtat, l.cle, l.presence === x.code ? "" : x.code)}
+                  onClick={() => (ouvreFenetre(x.code) && l.presence !== x.code ? setFenetre(x.code) : ecrirePresence(setEtat, l.cle, l.presence === x.code ? "" : x.code))}
                   className={cx("flex min-h-14 cursor-pointer items-center justify-center gap-1.5 rounded-2xl px-2 text-[15px] font-semibold transition-colors", l.presence === x.code ? "bg-marque-600 text-white shadow-sm" : "bg-zinc-100 text-zinc-800 active:bg-zinc-200")}
                 >
                   {l.presence === x.code && <Check className="size-5 shrink-0" />}
@@ -6424,7 +6714,10 @@ function EtapePresence({ l, p, setEtat, homonyme }: { l: Ligne; p: Paquet; setEt
                 </button>
               ))}
             </div>
+            <ResumeConstat ligne={l} etat={etat} setEtat={setEtat} ouvrir={setFenetre} />
             <Precision ligne={l} setEtat={setEtat} grande />
+            {fenetre === "DECEDE" && <FenetreDeces ligne={l} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+            {fenetre === "DOUBLON" && <FenetreMemePersonne ligne={l} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
             <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />
           </div>
         )}

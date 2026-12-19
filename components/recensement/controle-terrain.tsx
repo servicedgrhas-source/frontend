@@ -254,41 +254,108 @@ const LIBELLES_PRESENCE: Record<string, string> = {
   AUSSI_ICI: "Travaille aussi ici",
   A_VERIFIER: "Unité à vérifier",
 };
+interface FicheSignalee {
+  id: number;
+  nomComplet: string;
+  numeroFiche: string | null;
+  statut: string;
+  matricule: string | null;
+  dateNaissance: string | null;
+}
+const jourFr = (d: string) => d.split("-").reverse().join("/");
+/** De quoi voir si c'est bien la même personne : naissance, matricule, numéro de fiche. */
+const quiEst = (f: FicheSignalee) => [f.dateNaissance ? `né(e) le ${jourFr(f.dateNaissance)}` : "naissance non notée", f.matricule ? `matricule ${f.matricule}` : "sans matricule", f.numeroFiche ? `fiche ${f.numeroFiche}` : ""].filter(Boolean).join(" · ");
 
 /** Les agents que les équipes signalent (absent, parti, inconnu ici, décédé) : à vérifier, puis « traité ». */
 export function AgentsSignales() {
   const { profil } = useSession();
   const controleur = peutControlerAjout(profil.role) || profil.role === "DG";
-  const [liste, setListe] = useState<{ id: number; agentId: number; nomComplet: string; ecole: string; etat: string; observation: string | null; par: string | null; le: string; retireVers: string | null }[] | null>(null);
+  const [liste, setListe] = useState<{ id: number; agentId: number; nomComplet: string; ecole: string; etat: string; observation: string | null; par: string | null; le: string; retireVers: string | null; dateDeces: string | null; acteDeces: boolean; agent: FicheSignalee; garder: FicheSignalee | null }[] | null>(null);
   const [relire, setRelire] = useState(0);
   const [erreur, setErreur] = useState<string | null>(null);
+  const [fait, setFait] = useState<string | null>(null);
+  // Le décès ou la même personne à confirmer (les deux fiches côte à côte avant de fusionner)
+  const [aConfirmer, setAConfirmer] = useState<NonNullable<typeof liste>[number] | null>(null);
+  const [encours, setEncours] = useState(false);
+  const confirmer = async () => {
+    if (!aConfirmer) return;
+    setEncours(true);
+    setErreur(null);
+    try {
+      const r = await api.post<{ message: string }>(`/recensement/terrain/signalements/${aConfirmer.id}/confirmer`, {});
+      setFait(`${aConfirmer.nomComplet} : ${r.message}`);
+      setRelire((n) => n + 1);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEncours(false);
+      setAConfirmer(null);
+    }
+  };
   useEffect(() => {
     api
       .get<NonNullable<typeof liste>>("/recensement/terrain/signalements")
       .then(setListe)
       .catch(() => setListe([]));
   }, [relire]);
-  if (!liste?.length) return null;
+  if (!liste?.length && !fait) return null;
   return (
-    <Carte titre={`Agents signalés par les équipes : contrôle (${liste.length})`}>
+    <Carte titre={`Agents signalés par les équipes : contrôle (${liste?.length ?? 0})`}>
       <p className="mb-3 text-[13px] text-zinc-500">
         Rien n’est effacé. « Ne travaille plus ici » et « inconnu ici » ont déjà retiré l’agent de sa structure (à la disposition de la DDEPPSA ou de la DGRHAS) : « Annuler le retrait » le remet. Vérifiez,
-        corrigez la fiche si besoin (mutation, sortie, école), puis « Traité ».
+        corrigez la fiche si besoin (mutation, sortie, école), puis « Traité ». « Décédé » et « Même personne » attendent votre confirmation : la fiche ne change pas avant.
       </p>
+      {fait && <Alerte ton="vert">{fait}</Alerte>}
       {erreur && <Alerte>{erreur}</Alerte>}
+      {aConfirmer && (
+        <Modale titre={aConfirmer.etat === "DOUBLON" ? "Fusionner les deux fiches" : "Confirmer le décès"} ouverte fermer={() => setAConfirmer(null)}>
+          {aConfirmer.etat === "DOUBLON" && aConfirmer.garder ? (
+            <div className="space-y-2 text-[14px]">
+              <div className="rounded-xl bg-marque-50 px-3 py-2 text-marque-900">
+                <div className="text-[12px] text-marque-700">Fiche gardée</div>
+                <strong>{aConfirmer.garder.nomComplet}</strong>
+                <div className="text-[13px]">{quiEst(aConfirmer.garder)}</div>
+              </div>
+              <div className="rounded-xl bg-rouge-50 px-3 py-2 text-rouge-800">
+                <div className="text-[12px]">Fiche fusionnée, puis supprimée</div>
+                <strong>{aConfirmer.agent.nomComplet}</strong>
+                <div className="text-[13px]">{quiEst(aConfirmer.agent)}</div>
+              </div>
+              <p className="text-[13px] text-zinc-600">La fiche gardée prend ce qui lui manque dans l’autre, avec ses pièces et son parcours. Une fusion ne s’annule pas.</p>
+            </div>
+          ) : (
+            <p className="text-[14px] text-zinc-700">
+              <strong>{aConfirmer.nomComplet}</strong>, décédé le {aConfirmer.dateDeces ? jourFr(aConfirmer.dateDeces) : "?"}. Sa position devient « Décédé(e) » et une « Sortie » s’ajoute à son dossier de carrière ; la supprimer remet la fiche comme avant.
+              {!aConfirmer.acteDeces && " L’équipe n’a pas scanné l’acte de décès."}
+            </p>
+          )}
+          <div className="mt-4 flex justify-end gap-2">
+            <Bouton onClick={() => setAConfirmer(null)}>Annuler</Bouton>
+            <Bouton variante="principal" chargement={encours} onClick={() => void confirmer()}>
+              <Check /> {aConfirmer.etat === "DOUBLON" ? "Fusionner" : "Confirmer le décès"}
+            </Bouton>
+          </div>
+        </Modale>
+      )}
       <ul className="divide-y divide-zinc-100">
-        {liste.map((g) => (
+        {(liste ?? []).map((g) => (
           <li key={g.id} className="flex flex-wrap items-center gap-2 py-2 text-[13px]">
             <AlertTriangle className="size-4 text-or-600" />
             <Link href={`/personnel/agents/${g.agentId}`} target="_blank" className="font-medium text-marque-700 hover:underline">
               {g.nomComplet}
             </Link>
             <Badge ton={g.etat === "ABSENT" || g.etat === "A_VERIFIER" ? "jaune" : "rouge"}>{LIBELLES_PRESENCE[g.etat] ?? g.etat}</Badge>
-            <span className="min-w-0 flex-1 text-zinc-500">
+            <span className="min-w-64 flex-1 basis-80 text-zinc-500">
               {g.ecole} · {g.par ?? ""}, le {quand(g.le)}
               {g.observation ? ` · « ${g.observation} »` : ""}
+              {g.etat === "DECEDE" && <span className={g.acteDeces ? "text-marque-700" : "text-zinc-500"}> · {g.acteDeces ? "acte de décès dans sa fiche" : "sans acte de décès"}</span>}
               {g.retireVers && <span className="text-rouge-700"> · retiré : à la disposition de la {g.retireVers}</span>}
             </span>
+            {controleur && ((g.etat === "DOUBLON" && g.garder) || (g.etat === "DECEDE" && g.dateDeces)) && (
+              <Bouton variante="principal" onClick={() => setAConfirmer(g)}>
+                <Check /> {g.etat === "DOUBLON" ? "Voir et fusionner" : "Confirmer le décès"}
+              </Bouton>
+            )}
             {controleur && g.retireVers && (
               <Bouton
                 variante="discret"

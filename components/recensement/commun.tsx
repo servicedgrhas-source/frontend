@@ -7,6 +7,7 @@ import { type ListeReference, SaisieReferentiel } from "@/components/saisie-refe
 import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
+import { emailFaux } from "@/lib/controles-saisie";
 
 /* ------------------------------ Configuration ------------------------------ */
 
@@ -266,7 +267,7 @@ export function telephoneFaux(v: string) {
     .filter(Boolean);
   return !!v.trim() && (!numeros.length || numeros.some((n) => n.length < 8 || n.length > 15));
 }
-export const emailFaux = (v: string) => !!v.trim() && !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(v.trim());
+export { emailFaux };
 const anneeFausse = (v: string) => !!v.trim() && (!/^\d{4}$/.test(v.trim()) || +v < 1940 || +v > new Date().getFullYear());
 
 /** Saisie contrôlée : seuls les caractères permis passent, et un message rouge dit ce qui ne va pas (à la sortie du champ). */

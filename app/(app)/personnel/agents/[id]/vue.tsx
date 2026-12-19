@@ -970,7 +970,7 @@ function Pieces({ c, fiche, statut, donnees, recharger }: { c: ConfigRecensement
                     {fournies.map((p) => (
                       <li key={p.id} className="flex items-center gap-2 text-[12px] text-zinc-600">
                         <Paperclip className="size-3.5 text-zinc-400" />
-                        {p.ligne && <span className="rounded bg-zinc-100 px-1.5 text-[11px] font-medium">enfant n° {p.ligne}</span>}
+                        {p.ligne && <span className="rounded bg-zinc-100 px-1.5 text-[11px] font-medium">{p.type === "ACTE_NAISSANCE_ENFANT" ? "enfant" : "ligne"} n° {p.ligne}</span>}
                         <span className="truncate">{p.nomOrigine}</span>
                         <span className="text-zinc-400">· {Math.round(p.taille / 1024)} Ko</span>
                         <BoutonIcone libelle="Ouvrir" onClick={() => api.ouvrirFichier(`/recensement/agents/${a.id}/pieces/${p.id}`)}>

@@ -6,8 +6,10 @@
  * ou « Terminer », et le tout part en un seul PDF.
  */
 import { Camera, Check, Loader2, Plus, RotateCw, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useRetourTelephone } from "@/lib/retour-telephone";
 import { createPortal } from "react-dom";
+import { AppareilPhoto } from "@/components/recensement/appareil-photo";
 import { Bouton } from "@/components/ui";
 import { coinsParDefaut, enCanevas, pdfDesPages, redresserPage, scannerPret, tourner, trouverFeuille, type Point } from "@/lib/scanner";
 
@@ -23,17 +25,18 @@ type Page = { canevas: HTMLCanvasElement; apercu: string };
 
 const apercuDe = (c: HTMLCanvasElement) => c.toDataURL("image/jpeg", 0.6);
 
-export function Scanner({ titre, premier, fermer, termine }: { titre: string; premier: File; fermer: () => void; termine: (d: DocumentScanne) => void }) {
+/** L'appareil photo s'ouvre tout de suite, puis chaque page passe par le cadrage. */
+export function Scanner({ titre, fermer, termine }: { titre: string; fermer: () => void; termine: (d: DocumentScanne) => void }) {
   const [pages, setPages] = useState<Page[]>([]);
   const [vue, setVue] = useState(0);
   // La photo en cours de cadrage
   const [cadre, setCadre] = useState<{ photo: HTMLCanvasElement; apercu: string; coins: Point[] } | null>(null);
-  const [occupe, setOccupe] = useState<string | null>("Préparation de la page…");
+  const [occupe, setOccupe] = useState<string | null>(null);
   const [outil, setOutil] = useState<boolean | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [abandon, setAbandon] = useState(false);
-  const entree = useRef<HTMLInputElement>(null);
-  const commence = useRef(false);
+  // L'appareil photo, dans l'application (19/12/2026)
+  const [appareil, setAppareil] = useState(true);
 
   const ajouterPhoto = async (f: File) => {
     setErreur(null);
@@ -59,14 +62,6 @@ export function Scanner({ titre, premier, fermer, termine }: { titre: string; pr
       setOccupe(null);
     }
   };
-
-  useEffect(() => {
-    if (commence.current) return;
-    commence.current = true;
-    void ajouterPhoto(premier);
-    // (une seule fois, à l'ouverture)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const validerPage = async () => {
     if (!cadre) return;
@@ -106,7 +101,10 @@ export function Scanner({ titre, premier, fermer, termine }: { titre: string; pr
     }, 30);
   };
 
-  const prendre = () => entree.current?.click();
+  const prendre = () => setAppareil(true);
+  // Le retour du téléphone fait comme la croix ; pendant la photo, c'est l'appareil qui se ferme
+  const quitter = () => (pages.length || cadre ? setAbandon(true) : fermer());
+  useRetourTelephone(!appareil, quitter, true);
   const page = pages[vue];
 
   return createPortal(
@@ -116,7 +114,7 @@ export function Scanner({ titre, premier, fermer, termine }: { titre: string; pr
           <div className="truncate text-[15px] font-semibold">{titre}</div>
           <div className="text-[12px] text-zinc-300">{cadre ? `Page ${pages.length + 1}` : `${pages.length} page(s)`}</div>
         </div>
-        <button type="button" aria-label="Fermer le scanner" onClick={() => (pages.length || cadre ? setAbandon(true) : fermer())} className="cursor-pointer rounded-full p-2 hover:bg-white/10">
+        <button type="button" aria-label="Fermer le scanner" onClick={quitter} className="cursor-pointer rounded-full p-2 hover:bg-white/10">
           <X className="size-6" />
         </button>
       </div>
@@ -193,19 +191,18 @@ export function Scanner({ titre, premier, fermer, termine }: { titre: string; pr
         </div>
       )}
 
-      <input
-        ref={entree}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        className="hidden"
-        aria-label="Photo de la page"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f) void ajouterPhoto(f);
-        }}
-      />
+      {appareil && (
+        <AppareilPhoto
+          titre={pages.length ? `${titre} · page ${pages.length + 1}` : titre}
+          mode="document"
+          // (fermé sans aucune page : on quitte aussi le scanner)
+          fermer={() => (pages.length ? setAppareil(false) : fermer())}
+          prendre={(f) => {
+            setAppareil(false);
+            void ajouterPhoto(f);
+          }}
+        />
+      )}
 
       {/* (dessinée dans l'écran du scanner : une fenêtre ordinaire passerait derrière lui) */}
       {abandon && (
