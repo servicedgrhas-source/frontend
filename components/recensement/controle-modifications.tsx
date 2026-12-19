@@ -2,11 +2,11 @@
 
 import { ArrowRight, Check, X } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { peutControlerAjout } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
-import { Alerte, Annonce, Bouton, Carte, Champ, Chargement, Modale, Progression, Vide, Zone } from "@/components/ui";
-import { api, useApi } from "@/lib/api";
+import { Alerte, Annonce, Bouton, Carte, Champ, Chargement, Modale, Progression, Saisie, Vide, Zone } from "@/components/ui";
+import { api, qs, useApi } from "@/lib/api";
 
 interface Modification {
   id: number;
@@ -24,12 +24,19 @@ interface Modification {
   champs: { code: string; libelle: string; avant: string; apres: string }[];
 }
 
+export interface ReponseModifications {
+  total: number;
+  enRetrait?: number;
+  lignes: Modification[];
+}
+export const cheminModifications = (campagne?: number, recherche?: string) => `/recensement/modifications${qs({ campagne, recherche })}`;
+
 /** Ce qui est arrivé à une rubrique : ajoutée (elle était vide), effacée, ou modifiée. */
 const nature = (x: { avant: string; apres: string }) => (!x.avant ? "ajouté" : !x.apres ? "effacé" : "modifié");
 /** La phrase du contrôle : « Rattaché à l’école et genre modifié », « Téléphone ajouté »… */
 function resume(m: Modification) {
   if (m.proposition) return "Proposée";
-  const parties = m.champs.map((x) => (x.code === "STRUCTURE" ? "Rattaché à une autre école" : `${x.libelle} ${nature(x)}`));
+  const parties = m.champs.map((x) => (x.code === "STRUCTURE" ? (x.libelle.startsWith("Établissement") ? "Rattaché à cette école" : "Rattaché à cette structure") : `${x.libelle} ${nature(x)}`));
   const t = parties.length > 3 ? `${parties.slice(0, 3).join(", ")} et ${parties.length - 3} autre(s)` : parties.join(", ");
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : "Modifiée";
 }
@@ -43,8 +50,15 @@ const quand = (d: string) => new Date(d).toLocaleString("fr-FR", { day: "2-digit
  */
 export function ControleModifications({ campagne }: { campagne?: number } = {}) {
   const { profil } = useSession();
+  // Chercher un agent, une école ou une équipe dans toutes les modifications (19/12/2026)
+  const [q, setQ] = useState("");
+  const [recherche, setRecherche] = useState("");
+  useEffect(() => {
+    const t = setTimeout(() => setRecherche(q.trim()), 350);
+    return () => clearTimeout(t);
+  }, [q]);
   // Un seul recensement (page « Contrôle des données » de ce recensement), sinon tous
-  const r = useApi<{ total: number; enRetrait?: number; lignes: Modification[] }>(`/recensement/modifications${campagne ? `?campagne=${campagne}` : ""}`);
+  const r = useApi<ReponseModifications>(cheminModifications(campagne, recherche));
   const [choisies, setChoisies] = useState<Set<number>>(new Set());
   const [rejet, setRejet] = useState<number[] | null>(null);
   const [motif, setMotif] = useState("");
@@ -132,23 +146,25 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
     });
 
   return (
-    <Carte titre={`Fiches modifiées au recensement : contrôle${r.donnees ? ` (${restantes})` : ""}`}>
+    <Carte titre={`Fiches modifiées${r.donnees ? ` (${restantes}${recherche ? " trouvées" : ""})` : ""}`}>
       <p className="-mt-2 mb-4 text-[13px] leading-relaxed text-zinc-600">
-        Une fiche complétée ou corrigée depuis cette page passe au contrôle, comme un agent ajouté. Pour chaque rubrique changée : l’ancienne valeur (barrée) et la nouvelle. Les{" "}
-        <strong>propositions</strong> (venues des rapports de fin d’année des DDEPPSA) ne sont pas encore dans la fiche : « Valider » les applique, « Rejeter » ne change rien. Une rubrique fausse ?{" "}
-        « Retirer » la laisse de côté et « Valider » enregistre le reste.{" "}
-        {controleur
-          ? "Validez ce qui est juste ; rejetez le reste (la fiche reprend alors ses anciennes valeurs). Cochez plusieurs lignes pour décider d’un coup."
-          : "Le bureau du contrôle les valide ou les rejette."}
+        {controleur ? (
+          <>
+            <strong>Valider</strong> garde ce qui est écrit ; <strong>Rejeter</strong> remet les anciennes valeurs. Une seule rubrique fausse ? <strong>Retirer</strong> cette rubrique, puis « Valider le reste ».
+          </>
+        ) : (
+          "L’ancienne valeur est barrée, la nouvelle est en vert. Le bureau du contrôle valide ou rejette."
+        )}
       </p>
       <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
       {erreur && <Alerte>{erreur}</Alerte>}
+      {(!!q || (r.donnees?.total ?? 0) > 8) && <Saisie value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un agent, une école, une équipe" aria-label="Chercher une modification" className="mb-3 max-w-96" />}
       {r.erreur ? (
         <Alerte>{r.erreur}</Alerte>
       ) : !r.donnees ? (
         <Chargement />
       ) : !lignes.length ? (
-        <Vide>Aucune modification n’attend le contrôle.</Vide>
+        <Vide>{recherche ? `Aucune modification à contrôler ne correspond à « ${recherche} ».` : "Aucune modification n’attend le contrôle."}</Vide>
       ) : (
         <>
           {controleur && (
@@ -195,8 +211,7 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
                       {m.nomComplet}
                     </Link>
                     <span className="text-[12px] text-zinc-400">
-                      {m.numeroFiche}
-                      {m.structure ? ` · ${m.structure}` : ""}
+                      {[m.numeroFiche, m.structure].filter(Boolean).join(" · ")}
                     </span>
                   </div>
                   {/* Qui l'a fait, et quoi (le nom du contrôleur qui valide n'est pas utile ici) */}

@@ -1,14 +1,14 @@
 "use client";
 
-import { ArrowLeft, ArrowRight } from "lucide-react";
+import { ArrowLeft, ArrowRight, PenLine, School, UserPlus, UserX, Users } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { ETAT_AJOUT, libelleStatut, type Manques, peutControlerAjout, peutRecenser, Taux, useConfigRecensement } from "@/components/recensement/commun";
 import { ApercuFiche } from "@/components/recensement/apercu-fiche";
 import { PropositionsAgents } from "@/components/banque-mondiale/propositions";
-import { ControleModifications } from "@/components/recensement/controle-modifications";
-import { AgentsSignales, EcolesAuControle } from "@/components/recensement/controle-terrain";
+import { cheminModifications, ControleModifications, type ReponseModifications } from "@/components/recensement/controle-modifications";
+import { AgentsSignales, cheminEcoles, cheminSignales, EcolesAuControle } from "@/components/recensement/controle-terrain";
 import { jourFr, type Campagne } from "@/components/recensement/recensement-ouvert";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, Chargement, EnTete, Modale, Segments, Tableau, Vide, cx } from "@/components/ui";
@@ -33,6 +33,9 @@ interface Ligne {
   motifAjout: string | null;
   avisControle: "FAVORABLE" | "DEFAVORABLE" | null;
   controlePar: string | null;
+  /** Pourquoi l'avis est défavorable ; pourquoi le DG a rejeté. */
+  noteControle?: string | null;
+  noteDecision?: string | null;
 }
 type Reponse = { total: number; page: number; parPage: number; lignes: Ligne[]; parAjout?: Record<string, number> };
 
@@ -44,6 +47,8 @@ const ONGLETS = [
   { valeur: "rejetes", libelle: "Rejetés", ajout: "REJETES" },
 ] as const;
 type Onglet = (typeof ONGLETS)[number]["valeur"];
+const RUBRIQUES = ["ajouts", "modifications", "signales", "ecoles", "propositions"] as const;
+type Rubrique = (typeof RUBRIQUES)[number];
 
 /**
  * Contrôle des données d'un recensement (DG, 25/11/2026) : les agents ajoutés (à contrôler, à décider
@@ -74,6 +79,37 @@ function Controle() {
   // L'onglet ouvert seulement (01/12/2026) ; sa réponse donne aussi le nombre de chaque onglet
   const courante = useApi<Reponse>(`/recensement/agents${qs({ ajout: ONGLETS.find((o) => o.valeur === onglet)!.ajout, campagne })}`);
   const nombres = courante.donnees?.parAjout;
+  // Rien à décider par le DG mais des agents à contrôler : leur onglet, pas une liste vide (19/12/2026)
+  const ongletVide = !params.get("onglet") && onglet === "decider" && !!nombres && !nombres.A_DECIDER && !!nombres.A_CONTROLER;
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (ongletVide) setOnglet("controler");
+  }, [ongletVide]);
+  // Le sommaire (19/12/2026) : ce qui attend, rubrique par rubrique ; une seule à la fois dessous
+  const modifs = useApi<ReponseModifications>(cheminModifications(campagne));
+  const signales = useApi<unknown[]>(cheminSignales(campagne));
+  const ecoles = useApi<unknown[]>(cheminEcoles(campagne));
+  const propositions = useApi<{ total: number }>("/propositions-ajout");
+  const attend: Record<Rubrique, number | null> = {
+    ajouts: nombres ? (nombres.A_CONTROLER ?? 0) + (nombres.A_DECIDER ?? 0) : null,
+    modifications: modifs.donnees?.total ?? (modifs.erreur ? 0 : null),
+    signales: signales.donnees?.length ?? (signales.erreur ? 0 : null),
+    ecoles: ecoles.donnees?.length ?? (ecoles.erreur ? 0 : null),
+    propositions: propositions.donnees?.total ?? (propositions.erreur ? 0 : null),
+  };
+  const demandee = RUBRIQUES.find((x) => x === params.get("voir")) ?? (params.get("onglet") ? "ajouts" : null);
+  const [rubrique, setRubrique] = useState<Rubrique | null>(demandee);
+  // La première rubrique où quelque chose attend s'ouvre (une fois tous les nombres connus)
+  const tousConnus = Object.values(attend).every((n) => n !== null) || !!courante.erreur;
+  const premiere = RUBRIQUES.find((x) => attend[x]) ?? "ajouts";
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (!rubrique && tousConnus) setRubrique(premiere);
+  }, [rubrique, tousConnus, premiere]);
+  const ouvrir = (x: Rubrique) => {
+    setRubrique(x);
+    router.replace(`/recensement/controle${qs({ campagne, voir: x })}`, { scroll: false });
+  };
   // Plusieurs fiches d'un coup (17/12/2026) : cases à cocher, « tout sélectionner », puis l'avis ou la décision
   const [choisis, setChoisis] = useState<Set<number>>(new Set());
   const [enCours, setEnCours] = useState<string | null>(null);
@@ -126,7 +162,37 @@ function Controle() {
         }
       />
 
-      <Carte titre="Agents ajoutés : vérification après coup">
+      <div className="grid grid-cols-2 gap-2 sm:gap-3 lg:grid-cols-4">
+        {(
+          [
+            { cle: "ajouts", icone: <UserPlus />, titre: "Agents ajoutés", detail: nombres ? `${nombres.A_CONTROLER ?? 0} à contrôler · ${nombres.A_DECIDER ?? 0} à décider` : "" },
+            { cle: "modifications", icone: <PenLine />, titre: "Fiches modifiées", detail: "à valider ou rejeter" },
+            { cle: "signales", icone: <UserX />, titre: "Agents signalés", detail: "partis, inconnus, décédés…" },
+            { cle: "ecoles", icone: <School />, titre: "Écoles et structures", detail: "corrections, unités, écoles absentes" },
+            { cle: "propositions", icone: <Users />, titre: "Personnes proposées", detail: "Banque mondiale" },
+          ] as { cle: Rubrique; icone: React.ReactNode; titre: string; detail: string }[]
+        )
+          .filter((x) => x.cle !== "propositions" || !!attend.propositions || rubrique === "propositions")
+          .map((x) => (
+            <button
+              key={x.cle}
+              type="button"
+              aria-pressed={rubrique === x.cle}
+              onClick={() => ouvrir(x.cle)}
+              className={cx("cursor-pointer rounded-2xl p-3 text-left ring-1 transition sm:p-4", rubrique === x.cle ? "bg-nuit text-white ring-nuit" : "bg-white text-encre ring-zinc-200 hover:ring-marque-400")}
+            >
+              <span className={cx("flex items-center gap-2 text-[13px] font-medium [&_svg]:size-4 [&_svg]:shrink-0", rubrique === x.cle ? "text-white/80" : "text-zinc-600")}>
+                {x.icone} {x.titre}
+              </span>
+              <span className={cx("mt-1 block text-2xl font-semibold tabular-nums", rubrique === x.cle ? (attend[x.cle] ? "text-white" : "text-white/60") : attend[x.cle] ? "text-encre" : "text-zinc-400")}>{attend[x.cle] ?? "…"}</span>
+              <span className={cx("block text-[12px]", rubrique === x.cle ? "text-white/70" : "text-zinc-500")}>{x.detail}</span>
+            </button>
+          ))}
+      </div>
+
+      {!rubrique && <Chargement />}
+      {rubrique === "ajouts" && (
+      <Carte titre="Agents ajoutés">
         <p className="-mt-2 mb-4 text-[13px] leading-relaxed text-zinc-600">
           {profil.role === "DG"
             ? "Les agents ajoutés comptent déjà dans la base. Lisez l’avis du contrôle, puis confirmez-les ou rejetez ceux qui n’existent pas : cochez-en plusieurs pour aller plus vite."
@@ -192,7 +258,7 @@ function Controle() {
               <thead>
                 <tr>
                   {parLot && <th className="w-8" />}
-                  <th>Agent</th>
+                  <th className="min-w-48">Agent</th>
                   <th>Ajouté</th>
                   <th>Pourquoi / d’où</th>
                   <th>Avis du contrôle</th>
@@ -213,16 +279,17 @@ function Controle() {
                         {l.nomComplet}
                       </button>
                       <div className="text-[11px] text-zinc-400">
-                        {l.numeroFiche} · {libelleStatut(c, l.statut)} · né(e) le {dateFr(l.dateNaissance)}
+                        {[l.numeroFiche, libelleStatut(c, l.statut), l.dateNaissance ? `né(e) le ${dateFr(l.dateNaissance)}` : "naissance non notée"].filter(Boolean).join(" · ")}
                       </div>
+                      {(l.structureNom || l.lieuService) && <div className="text-[12px] text-zinc-600">{l.structureNom ?? l.lieuService}</div>}
                       {l.contentieux && (
                         <div className="mt-0.5">
                           <Badge ton={ETAT_AJOUT[l.contentieux].ton}>{ETAT_AJOUT[l.contentieux].libelle}</Badge>
                         </div>
                       )}
                     </td>
-                    <td className="text-[12px] whitespace-nowrap">
-                      {dateFr(l.ajouteLe)}
+                    <td className="text-[12px]">
+                      <span className="whitespace-nowrap">{dateFr(l.ajouteLe)}</span>
                       <div className="text-[11px] text-zinc-400">{l.ajoutePar ?? "—"}</div>
                     </td>
                     <td className="max-w-96 text-[12px] text-zinc-600">{l.motifAjout ?? "—"}</td>
@@ -230,11 +297,13 @@ function Controle() {
                       {l.avisControle ? (
                         <>
                           <Badge ton={l.avisControle === "FAVORABLE" ? "vert" : "rouge"}>{l.avisControle === "FAVORABLE" ? "Favorable" : "Défavorable"}</Badge>
+                          {l.noteControle && <div className="text-zinc-700">« {l.noteControle} »</div>}
                           <div className="text-[11px] text-zinc-400">{l.controlePar}</div>
                         </>
                       ) : (
                         <span className="text-zinc-400">—</span>
                       )}
+                      {onglet === "rejetes" && l.noteDecision && <div className="mt-1 text-rouge-700">Rejeté : « {l.noteDecision} »</div>}
                     </td>
                     <td>
                       <Taux taux={l.taux} complet={l.complet} />
@@ -282,10 +351,11 @@ function Controle() {
           )}
         </div>
       </Carte>
-      <ControleModifications campagne={campagne} />
-      <AgentsSignales />
-      <EcolesAuControle />
-      <PropositionsAgents />
+      )}
+      {rubrique === "modifications" && <ControleModifications campagne={campagne} />}
+      {rubrique === "signales" && <AgentsSignales campagne={campagne} />}
+      {rubrique === "ecoles" && <EcolesAuControle campagne={campagne} />}
+      {rubrique === "propositions" && (attend.propositions === 0 ? <Vide>Aucune personne proposée n’attend le contrôle.</Vide> : <PropositionsAgents />)}
       {apercu !== null && (
         <ApercuFiche
           id={apercu}

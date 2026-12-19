@@ -159,7 +159,13 @@ function OrganigrammeComplet() {
   const [compteEdite, setCompteEdite] = useState<Utilisateur | null>(null);
   const [codeNouveau, setCodeNouveau] = useState<{ nom: string; code: string } | null>(null);
   const [departement, setDepartement] = useState(String(refs.departements[0]?.id ?? ""));
-  const [edition, setEdition] = useState<Edition | null>(null);
+  // « ?creer=ETABLISSEMENT&nom=… » (école signalée au recensement) : la création s'ouvre déjà remplie
+  const demandee = useSearchParams();
+  const [edition, setEdition] = useState<Edition | null>(() => {
+    const type = demandee.get("creer") ?? "";
+    if (!LIBELLES[type] || !peut.modifierConfiguration(profil.role)) return null;
+    return { type, nom: demandee.get("nom") ?? "", cycle: demandee.get("cycle"), quartier: demandee.get("quartier"), departementId: Number(demandee.get("departement")) || null, parentId: null };
+  });
   const [nomination, setNomination] = useState<Structure | null>(null);
   // Attributions officielles d'une structure (arrêtés), DG 04/12/2026
   const [attributions, setAttributions] = useState<Structure | null>(null);

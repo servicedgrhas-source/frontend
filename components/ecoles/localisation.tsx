@@ -95,7 +95,9 @@ export function BlocLocalisation({
     if (!saisie) return;
     const lat = Number(saisie.lat.replace(",", "."));
     const lng = Number(saisie.lng.replace(",", "."));
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return setErreur("Écrivez la latitude et la longitude en chiffres (ex. -4.2634 et 15.2429).");
+    if (!saisie.lat.trim() || !saisie.lng.trim() || !Number.isFinite(lat) || !Number.isFinite(lng)) return setErreur("Écrivez la latitude et la longitude en chiffres (ex. -4.2634 et 15.2429).");
+    // (le Congo et ses abords, comme au serveur : dit tout de suite, même sans réseau)
+    if (lat < -5.5 || lat > 4 || lng < 10.5 || lng > 19.5) return setErreur(`Cette position (${lat.toFixed(5)}, ${lng.toFixed(5)}) n’est pas au Congo : vérifiez les chiffres (latitude puis longitude).`);
     setErreur(null);
     setEncours(true);
     try {
@@ -137,14 +139,14 @@ export function BlocLocalisation({
           <Bouton variante={connue ? "secondaire" : "principal"} chargement={encours} onClick={prelever} title="Sur place : la tablette ou le téléphone donne sa position (GPS)">
             <Crosshair /> {connue ? "Reprendre la position" : "Prélever la localisation"}
           </Bouton>
-          <Bouton variante="discret" onClick={() => setSaisie({ lat: connue ? String(position.latitude) : "", lng: connue ? String(position.longitude) : "" })}>
+          <Bouton variante="discret" onClick={() => (setErreur(null), setSaisie({ lat: connue ? String(position.latitude) : "", lng: connue ? String(position.longitude) : "" }))}>
             <PencilLine /> Saisir
           </Bouton>
         </div>
       )}
       {encours && !saisie && <p className="text-[12px] text-marque-700">Recherche de la position…</p>}
-      {erreur && <p className="text-[12px] text-rouge-600">{erreur}</p>}
-      <Modale titre="Saisir la position" ouverte={!!saisie} fermer={() => setSaisie(null)}>
+      {erreur && !saisie && <p className="text-[12px] text-rouge-600">{erreur}</p>}
+      <Modale titre="Saisir la position" ouverte={!!saisie} fermer={() => (setErreur(null), setSaisie(null))}>
         <div className="space-y-3 text-[13px]">
           <p className="text-zinc-600">Latitude puis longitude, en degrés décimaux (comme dans Google Maps : un clic droit sur le lieu donne ces deux nombres).</p>
           <div className="grid gap-3 sm:grid-cols-2">
@@ -157,6 +159,8 @@ export function BlocLocalisation({
               <Saisie inputMode="decimal" value={saisie?.lng ?? ""} onChange={(e) => setSaisie((s) => (s ? { ...s, lng: e.target.value } : s))} placeholder="15.2429" />
             </label>
           </div>
+          {/* (dans la fenêtre : derrière elle, on ne la voyait pas, 19/12/2026) */}
+          {erreur && <p className="text-[13px] text-rouge-700">{erreur}</p>}
           <div className="flex justify-end gap-2">
             {connue && (
               <Bouton variante="discret" disabled={encours} onClick={() => void enregistrer({ latitude: null, longitude: null }).then(() => setSaisie(null))}>

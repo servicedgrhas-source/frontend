@@ -10,7 +10,7 @@ import { CheckCircle2, ChevronDown, Eraser, Search, UserRound, X } from "lucide-
 import { useEffect, useMemo, useState } from "react";
 import { Alerte, Badge, Bouton, Carte, Liste, Modale, cx } from "@/components/ui";
 import { chercher, preparer } from "@/lib/recherche-souple";
-import { api } from "@/lib/api";
+import { api, ErreurApi } from "@/lib/api";
 
 export interface Creneau {
   debut: string;
@@ -475,14 +475,18 @@ export const edtEnAttente = (a?: EdtEnAttente) => (a?.reglages ? 1 : 0) + Object
  * Envoyer les horaires puis les plages de chaque enseignant. Ce qui est refusé reste sur l'appareil
  * avec la raison ; le reste est retiré de l'attente.
  */
-export async function envoyerEdt(ecoleId: number, a: EdtEnAttente): Promise<{ reste: EdtEnAttente | undefined; erreurs: string[] }> {
+export async function envoyerEdt(ecoleId: number, a: EdtEnAttente): Promise<{ reste: EdtEnAttente | undefined; erreurs: string[]; coupure?: unknown }> {
   const erreurs: string[] = [];
+  // (le réseau coupé, une session expirée, un serveur en panne : on arrête et on garde tout le reste)
+  const refus = (e: unknown) => e instanceof ErreurApi && [400, 403, 404, 409, 413, 415, 422].includes(e.statut);
+  let coupure: unknown;
   let reglages = a.reglages;
   if (reglages) {
     try {
       await api.put(`/etablissements/${ecoleId}/emploi-du-temps/reglages`, reglages);
       reglages = undefined;
     } catch (e) {
+      if (!refus(e)) return { reste: a, erreurs, coupure: e };
       erreurs.push(`Horaires : ${(e as Error).message}`);
       // (les plages dépendent des horaires : elles attendent)
       return { reste: a, erreurs };
@@ -490,15 +494,20 @@ export async function envoyerEdt(ecoleId: number, a: EdtEnAttente): Promise<{ re
   }
   const plages: Record<string, Plage[]> = {};
   for (const [agent, l] of Object.entries(a.plages ?? {})) {
+    if (coupure) {
+      plages[agent] = l;
+      continue;
+    }
     try {
       await api.put(`/etablissements/${ecoleId}/emploi-du-temps/enseignants/${agent}/plages`, { plages: l });
     } catch (e) {
       plages[agent] = l;
-      erreurs.push(`Emploi du temps : ${(e as Error).message}`);
+      if (refus(e)) erreurs.push(`Emploi du temps : ${(e as Error).message}`);
+      else coupure = e;
     }
   }
   const reste = reglages || Object.keys(plages).length ? { reglages, plages } : undefined;
-  return { reste, erreurs };
+  return { reste, erreurs, coupure };
 }
 
 /**

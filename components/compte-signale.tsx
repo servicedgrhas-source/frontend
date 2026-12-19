@@ -3,7 +3,7 @@
 import { ShieldAlert } from "lucide-react";
 import Image from "next/image";
 import { useEffect, useState } from "react";
-import { ACCES_SUSPENDU, accesSuspendu, fermerSession, oublierSuspension } from "@/lib/api";
+import { ACCES_SUSPENDU, accesSuspendu, api, fermerSession, lireSession, oublierSuspension } from "@/lib/api";
 
 /**
  * Écran d'un accès suspendu par le serveur (08/11/2026) : par-dessus toute l'application, avec le
@@ -18,6 +18,30 @@ export function EcranCompteSignale() {
     window.addEventListener(ACCES_SUSPENDU, voir);
     return () => window.removeEventListener(ACCES_SUSPENDU, voir);
   }, []);
+
+  // Rétabli entre-temps : l'écran restait, même après un rechargement (19/12/2026). On redemande au
+  // serveur à l'ouverture et au retour sur la page ; lui seul décide.
+  const suspendu = !!texte;
+  useEffect(() => {
+    if (!suspendu) return;
+    const verifier = () => {
+      if (document.visibilityState !== "visible" || !lireSession().jeton) return;
+      api
+        .get("/auth/moi")
+        .then(() => {
+          oublierSuspension();
+          setTexte(null);
+        })
+        .catch(() => {});
+    };
+    verifier();
+    document.addEventListener("visibilitychange", verifier);
+    window.addEventListener("focus", verifier);
+    return () => {
+      document.removeEventListener("visibilitychange", verifier);
+      window.removeEventListener("focus", verifier);
+    };
+  }, [suspendu]);
 
   if (!texte) return null;
   return (
