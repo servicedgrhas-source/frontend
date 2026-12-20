@@ -5,7 +5,7 @@
  * année, échelon en chiffres romains, grade, spécialité), et la référence d'un acte se tape à moitié :
  * l'application écrit « Arrêté n° », « / » et « du ». Ce qui est enregistré garde le format d'avant.
  */
-import { Camera, CheckCircle2, ChevronDown, Plus, Search, X } from "lucide-react";
+import { Camera, CheckCircle2, ChevronDown, Plus, Search, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
 import { Scanner, type DocumentScanne } from "@/components/recensement/scanner";
@@ -424,15 +424,20 @@ export function SaisieActe({ valeur, maj, titre, dateChoisie }: { valeur: string
 
 /* ------------------------------ La pièce d'une case ------------------------------ */
 
-/** Où en est une pièce : prise ici (elle part avec « Envoyer »), déjà reçue, ou pas encore. */
-export type EtatPiece = "attente" | "envoye" | null;
+/** Où en est une pièce : prise ici (elle part avec « Envoyer »), déjà reçue, refusée par le serveur, ou pas encore. */
+export type EtatPiece = "attente" | "envoye" | "refuse" | null;
 
 /** « Je ne l'ai pas » ou « Scanner » : la pièce est facultative, on peut toujours y revenir par l'icône. */
-export function FenetrePiece({ titre, detail, etat, fermer, scanner }: { titre: string; detail?: string; etat: EtatPiece; fermer: () => void; scanner: () => void }) {
+export function FenetrePiece({ titre, detail, etat, apercu, fermer, scanner, oter }: { titre: string; detail?: string; etat: EtatPiece; /** Ce qui a été scanné, encore sur l'appareil. */ apercu?: React.ReactNode; fermer: () => void; scanner: () => void; oter?: () => void }) {
   return (
     <FeuilleBas titre={titre} fermer={fermer}>
       <div className="space-y-3">
-        {etat ? (
+        {apercu}
+        {etat === "refuse" ? (
+          <p className="flex items-center gap-2 rounded-xl bg-rouge-50 px-3 py-3 text-[15px] text-rouge-800">
+            <TriangleAlert className="size-5 shrink-0" /> Refusé à l’envoi : reprenez-le.
+          </p>
+        ) : etat ? (
           <p className="flex items-center gap-2 rounded-xl bg-marque-50 px-3 py-3 text-[15px] text-marque-800">
             <CheckCircle2 className="size-5 shrink-0" /> {etat === "envoye" ? "Déjà reçu." : "Déjà scanné : il part avec « Envoyer »."}
           </p>
@@ -444,9 +449,14 @@ export function FenetrePiece({ titre, detail, etat, fermer, scanner }: { titre: 
             {etat ? "Fermer" : "Je ne l’ai pas"}
           </Bouton>
           <Bouton variante="principal" className="h-12 w-full text-[15px]" onClick={scanner}>
-            <Camera /> {etat ? "Reprendre" : "Scanner l’acte"}
+            <Camera /> {etat ? "Reprendre" : "Scanner"}
           </Bouton>
         </div>
+        {oter && (etat === "attente" || etat === "refuse") && (
+          <button type="button" onClick={oter} className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 text-[14px] font-medium text-rouge-700">
+            <Trash2 className="size-4" /> Retirer ce document
+          </button>
+        )}
       </div>
     </FeuilleBas>
   );
@@ -456,7 +466,7 @@ export function FenetrePiece({ titre, detail, etat, fermer, scanner }: { titre: 
  * L'icône de la pièce à côté de sa case : un appareil photo tant qu'elle manque, un rond vert quand on
  * l'a. `demander` (une valeur qui change) ouvre la question « Je ne l'ai pas / Scanner ».
  */
-export function IconePiece({ titre, detail, etat, garder, demande, fermerDemande, petite }: { titre: string; detail?: string; etat: EtatPiece; garder: (d: DocumentScanne) => void; demande?: boolean; fermerDemande?: () => void; petite?: boolean }) {
+export function IconePiece({ titre, detail, etat, garder, oter, apercu, demande, fermerDemande, petite }: { titre: string; detail?: string; etat: EtatPiece; garder: (d: DocumentScanne) => void; oter?: () => void; apercu?: React.ReactNode; demande?: boolean; fermerDemande?: () => void; petite?: boolean }) {
   const [vue, setVue] = useState<"question" | "scan" | null>(null);
   const question = vue === "question" || (demande && vue === null);
   const fermer = () => {
@@ -468,13 +478,13 @@ export function IconePiece({ titre, detail, etat, garder, demande, fermerDemande
       <button
         type="button"
         onClick={() => setVue(etat ? "question" : "scan")}
-        aria-label={etat ? `${titre} : scanné` : `Scanner : ${titre.toLowerCase()}`}
+        aria-label={etat === "refuse" ? `${titre} : refusé, à reprendre` : etat ? `${titre} : scanné` : `Scanner : ${titre.toLowerCase()}`}
         title={titre}
-        className={cx("flex shrink-0 cursor-pointer items-center justify-center rounded-xl ring-1", petite ? "size-8" : "size-11", etat ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-marque-700 ring-zinc-300 active:bg-marque-50")}
+        className={cx("flex shrink-0 cursor-pointer items-center justify-center rounded-xl ring-1", petite ? "size-8" : "size-11", etat === "refuse" ? "bg-rouge-50 text-rouge-700 ring-rouge-400" : etat ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-marque-700 ring-zinc-300 active:bg-marque-50")}
       >
-        {etat ? <CheckCircle2 className={petite ? "size-4" : "size-6"} /> : <Camera className={petite ? "size-4" : "size-6"} />}
+        {etat === "refuse" ? <TriangleAlert className={petite ? "size-4" : "size-6"} /> : etat ? <CheckCircle2 className={petite ? "size-4" : "size-6"} /> : <Camera className={petite ? "size-4" : "size-6"} />}
       </button>
-      {question && <FenetrePiece titre={titre} detail={detail} etat={etat} fermer={fermer} scanner={() => setVue("scan")} />}
+      {question && <FenetrePiece titre={titre} detail={detail} etat={etat} apercu={apercu} fermer={fermer} scanner={() => setVue("scan")} oter={oter && (() => (oter(), fermer()))} />}
       {vue === "scan" && (
         <Scanner
           titre={titre}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcase, Building2, Check, ChevronLeft, ChevronRight, GraduationCap, IdCard, Link2, Phone, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, Search, Send, Smartphone, Trash2, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcase, Building2, Check, ChevronLeft, ChevronRight, GraduationCap, IdCard, Link2, Loader2, Phone, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, ScanLine, Search, Send, Smartphone, Trash2, TriangleAlert, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
 import { AppareilPhoto } from "@/components/recensement/appareil-photo";
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
@@ -26,7 +26,7 @@ import { emailFaux, matriculeFaux } from "@/lib/controles-saisie";
 import { ecrireReference, lireReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
-import { garderScanner } from "@/lib/scanner";
+import { garderScanner, vignette } from "@/lib/scanner";
 import { useRetourTelephone } from "@/lib/retour-telephone";
 import { useBloquerDefilement } from "@/lib/bloquer-defilement";
 import { SignatureChef } from "@/components/recensement/signature-chef";
@@ -227,6 +227,8 @@ interface TypePiece {
   si?: { champ: string; valeurs: string[] } | null;
   /** Une par ligne de cette rubrique (enfants, affectations) : elle se scanne devant sa ligne. */
   nombreSelon?: string | null;
+  /** Les statuts qui doivent l'avoir (vide : facultative) : pour les autres, elle reste discrète. */
+  exigeePour?: string[];
 }
 /**
  * La photo d'une pièce prise sur place, chiffrée sur l'appareil jusqu'à l'envoi. Ici, seulement sa
@@ -304,6 +306,11 @@ interface Ligne {
   bureau?: number;
   /** Le bureau déjà envoyé : il vaut sur l'appareil jusqu'au prochain téléchargement. */
   bureauEnvoye?: number;
+  /**
+   * Par type de pièce : les lignes du tableau reçues de la base qui restent (leur numéro d'origine),
+   * et celles retirées qui avaient leur papier. null : on ne sait plus (retirée pendant un envoi).
+   */
+  suiviLignes?: Record<string, { restent: number[]; retirees: number[] } | null>;
 }
 interface Etat {
   paquet: Paquet;
@@ -586,9 +593,34 @@ const sansActeDeces = (l: Ligne) => l.photos?.filter((x) => x.type !== ACTE_DECE
 const attendConfirmation = (l: Ligne) => l.presence === "DECEDE" || l.presence === "DOUBLON";
 /** Une ligne a été changée ici (valeurs, statut, constat) : on peut annuler avant l'envoi. */
 const modifiee = (l: Ligne) => !l.nouveau && !l.rattacher && (changees(l).length > 0 || l.statut !== l.statutOrigine || !!l.presence || l.bureau !== undefined || (!!l.aVerifier && !l.aVerifierEnvoye));
+/** Le tableau dont chaque ligne a sa pièce. */
+const TABLEAU_DE: Record<string, string> = { ACTE_NAISSANCE_ENFANT: "ENFANTS", ARRETE_PROMOTION: "PROMOTIONS", NOTE_AFFECTATION_ANCIENNE: "AFFECTATIONS_SUCCESSIVES", AUTRE_DIPLOME: "AUTRES_DIPLOMES" };
+/** Les lignes d'un tableau telles que la base les a envoyées : 1, 2, 3… */
+const lignesRecues = (l: Ligne, type: string) => {
+  const n = (l.origine[TABLEAU_DE[type]] ?? "").split(" ; ").filter((x) => x.split(" | ").some((y) => y.trim())).length;
+  return Array.from({ length: n }, (_, i) => i + 1);
+};
+/** Les lignes du tableau reviennent comme dans la base : chacune retrouve son papier ; celui d'une ligne ajoutée s'en va avec elle. */
+function papiersRemis(l: Ligne): Ligne {
+  const origine = (type: string, n: number) => {
+    const s = l.suiviLignes?.[type];
+    return s === null ? n : (s?.restent ?? lignesRecues(l, type))[n - 1];
+  };
+  const prises = (l.piecesPrises ?? []).flatMap((c) => {
+    const [type, n] = c.split(":");
+    const k = n && TABLEAU_DE[type] ? origine(type, Number(n)) : 0;
+    return k === 0 ? [c] : k ? [`${type}:${k}`] : [];
+  });
+  const rendues = Object.entries(l.suiviLignes ?? {}).flatMap(([type, s]) => (s?.retirees ?? []).map((n) => `${type}:${n}`));
+  const photos = l.photos?.flatMap((x) => {
+    const k = x.ligne && TABLEAU_DE[x.type] ? origine(x.type, x.ligne) : 0;
+    return k === 0 ? [x] : k ? [{ ...x, ligne: k }] : [];
+  });
+  return { ...l, photos, piecesPrises: [...prises, ...rendues], suiviLignes: undefined };
+}
 /** Annuler ce qui a été saisi sur la ligne (avant l'envoi) : elle revient comme la base. */
 const annulerLigne = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) =>
-  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, valeurs: { ...l.origine }, statut: l.statutOrigine, presence: "", observation: "", ...SANS_PRECISION, bureau: undefined, ...(l.aVerifierEnvoye ? {} : { aVerifier: undefined, noteVerifier: undefined }), photos: sansActeDeces(l), erreur: undefined } : l)) }));
+  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...papiersRemis(l), valeurs: { ...l.origine }, statut: l.statutOrigine, presence: "", observation: "", ...SANS_PRECISION, bureau: undefined, ...(l.aVerifierEnvoye ? {} : { aVerifier: undefined, noteVerifier: undefined }), photos: sansActeDeces(papiersRemis(l)), erreur: undefined } : l)) }));
 /** Après un envoi réussi : ce qui était saisi devient l'origine, le constat est gardé comme « vu ». « s » : la ligne telle qu'elle est partie. */
 function apresEnvoi(l: Ligne, r: { id?: number }, s: Ligne): Ligne {
   const presence = s.presence ?? "";
@@ -618,6 +650,8 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: Ligne): Ligne {
     aVerifierEnvoye: l.aVerifierEnvoye || (!!s.aVerifier && !!(r.id ?? l.agentId)),
     bureau: l.bureau === s.bureau ? undefined : l.bureau,
     bureauEnvoye: s.bureau ?? l.bureauEnvoye,
+    // (une ligne retirée pendant l'envoi : on ne sait plus laquelle c'était, le serveur la retrouvera)
+    suiviLignes: l.suiviLignes === s.suiviLignes ? undefined : Object.fromEntries(Object.entries(l.suiviLignes ?? {}).map(([k, x]) => [k, x === s.suiviLignes?.[k] ? undefined : null]).filter(([, x]) => x === null)),
   };
 }
 const changees = (l: Ligne) => Object.keys(l.valeurs).filter((k) => (l.valeurs[k] ?? "") !== (l.origine[k] ?? ""));
@@ -638,6 +672,15 @@ function parObjet<T extends object, R>(f: (x: T) => R): (x: T) => R {
 const ligneCherchable = parObjet((l: Ligne) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) }));
 const ligneAEnvoyer = parObjet((l: Ligne) => !l.brouillon && (!!l.nouveau || !!l.rattacher || !!l.presence || (!!l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || (l.bureau !== undefined && !!l.agentId) || l.statut !== l.statutOrigine || changees(l).length > 0));
 const aEnvoyer = (e: Pick<Etat, "lignes">) => e.lignes.filter(ligneAEnvoyer);
+function suiteDesLignes(l: Ligne, donnees: Record<string, unknown>) {
+  const r: Record<string, { sur: number; restent: number[] }> = {};
+  for (const [type, tableau] of Object.entries(TABLEAU_DE)) {
+    const s = l.suiviLignes?.[type];
+    const recues = lignesRecues(l, type);
+    if (tableau in donnees && s !== null && recues.length) r[type] = { sur: recues.length, restent: s?.restent ?? recues };
+  }
+  return Object.keys(r).length ? r : undefined;
+}
 /** Ce que le serveur reçoit pour les lignes d'une école (« Envoyer », et l'envoi avant effacement). */
 const modificationsDe = (e: Etat) =>
   aEnvoyer(e).map((l) => {
@@ -664,6 +707,8 @@ const modificationsDe = (e: Etat) =>
       uniteId: l.bureau !== undefined && !l.aussi ? l.bureau : undefined,
       ecoleId: e.paquet.ecole.id,
       donnees,
+      // Les lignes retirées ici (une promotion, un enfant) : leur papier ne passe pas à celle qui prend leur place
+      lignes: l.nouveau || l.rattacher ? undefined : suiteDesLignes(l, donnees),
     };
   });
 
@@ -913,13 +958,13 @@ function enCommun(c: Commun, k: (typeof COMMUN)[number]) {
   if (!m) textesCommuns.set(c, (m = new Map(COMMUN.map((x) => [x, JSON.stringify(c[x])]))));
   return m.get(k);
 }
-function changerEtat(id: number, f: (e: Etat) => Etat) {
+function changerEtat(id: number, f: (e: Etat) => Etat, geste = false) {
   const k = `ecole:${id}`;
   const e = lire<Etat>(k);
   if (!e) return;
   const n = f(e);
   if (n === e) return;
-  ecrire(k, n);
+  ecrire(k, n, geste);
   if (id === ecoleOuverte) relireOuverte?.();
 }
 
@@ -1074,7 +1119,9 @@ async function reduireImage(f: File): Promise<string> {
 async function envoyerPhotos(e: Etat) {
   const travail = e.lignes.flatMap((l) => {
     const id = l.agentId;
-    return id ? (l.photos ?? []).filter((x) => !x.erreur).map((ph) => ({ ph, id })) : [];
+    // (le papier d'une ligne de tableau part après elle : sinon son numéro désignerait une autre ligne au serveur)
+    const attendre = ligneAEnvoyer(l);
+    return id ? (l.photos ?? []).filter((x) => !x.erreur && !(x.ligne && attendre)).map((ph) => ({ ph, id })) : [];
   });
   const faites = new Set<string>();
   const refus = new Map<string, string>();
@@ -1113,18 +1160,30 @@ function photosGardees() {
   for (const k of cles("ecole:")) for (const l of lire<Etat>(k)?.lignes ?? []) for (const x of l.photos ?? []) s.add(x.cle);
   return s;
 }
-/** L'image d'un papier pris, lue dans le coffre quand elle est à l'écran. */
-function ImagePapierPris({ cle, alt, className }: { cle: string; alt: string; className: string }) {
+/** Les vignettes déjà faites : quelques Ko chacune (la page entière, ouverte, en prend six mille). */
+const vignettes = new Map<string, string>();
+/** L'image d'un papier pris, lue dans le coffre quand elle est à l'écran (petite : sa vignette). */
+function ImagePapierPris({ cle, alt, className, petite }: { cle: string; alt: string; className: string; petite?: boolean }) {
   const [image, setImage] = useState<{ cle: string; src: string | null } | null>(null);
   useEffect(() => {
     let fini = false;
-    lireImage(cle)
+    const voir = async () => {
+      const deja = petite && vignettes.get(cle);
+      if (deja) return deja;
+      const x = await lireImage(cle);
+      if (!x || !petite) return x?.image ?? null;
+      const mini = await vignette(x.image);
+      if (vignettes.size > 60) vignettes.clear();
+      vignettes.set(cle, mini);
+      return mini;
+    };
+    voir()
       .catch(() => null)
-      .then((x) => !fini && setImage({ cle, src: x?.image ?? null }));
+      .then((src) => !fini && setImage({ cle, src }));
     return () => {
       fini = true;
     };
-  }, [cle]);
+  }, [cle, petite]);
   const src = image?.cle === cle ? image.src : null;
   // (gardée sur l'appareil, pas une image du site : la balise simple suffit)
   // eslint-disable-next-line @next/next/no-img-element
@@ -3700,7 +3759,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   }, [id]);
   const setEtat = useCallback(
     (f: (e: Etat) => Etat) => {
-      changerEtat(id, f);
+      changerEtat(id, f, true);
       // (l'écran suit toujours ce qui est gardé)
       setEtatBrut(lire<Etat>(`ecole:${id}`));
       compterEnAttente();
@@ -5384,6 +5443,7 @@ interface OutilsCase {
   grades: Proposition[];
   specialites: Proposition[];
   ddeppsa: string | null;
+  setEtat: (f: (e: Etat) => Etat) => void;
 }
 const autreChefDe = (p: Paquet, l: Ligne, lignes: Ligne[]) => chefsDesBureaux(p, lignes).get(bureauDe(p, l))?.find((x) => x.cle !== l.cle)?.valeurs.NOMS_PRENOMS ?? null;
 function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, autreChef: string | null): OutilsCase {
@@ -5396,6 +5456,7 @@ function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, 
     grades: p.colonnes.find((x) => x.code === "GRADE")?.choix ?? [],
     specialites: p.colonnes.find((x) => x.code === "SPECIALITE")?.choix ?? [],
     ddeppsa: dep ? `DDEPPSA-${dep.toUpperCase()}` : null,
+    setEtat,
   };
 }
 
@@ -5446,7 +5507,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   // Les enfants : une carte par enfant, saisi dans sa fenêtre avec son acte de naissance
   if (c.code === "ENFANTS" && c.type === "TABLEAU") return <CaseEnfants valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} actes={outils.actes(ACTE_ENFANT)} />;
   // Les autres diplômes : de la même façon (25/11/2026)
-  if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} specialites={outils.specialites} />;
+  if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} specialites={outils.specialites} actes={outils.actes(AUTRE_DIPLOME)} />;
   // Les autres tableaux (grades successifs, affectations successives, 18/12/2026)
   if (c.type === "TABLEAU") return <CaseTableau c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} outils={outils} />;
   if (aChoisirEnRomains(c.code)) return <ChoixRomain code={c.code} {...choix} />;
@@ -5505,8 +5566,9 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
 /** L'acte qui va avec la situation : divorcé (demandé tout de suite, facultatif), marié. */
 const ACTES_SITUATION: Record<string, { type: string; titre: string }> = { DIVORCE: { type: ACTE_DIVORCE, titre: "Acte de divorce" }, MARIE: { type: "ACTE_MARIAGE", titre: "Acte de mariage" } };
 /**
- * La situation matrimoniale et son acte (19/12/2026) : choisir « Divorcé(e) » ouvre la question ;
- * l'icône à côté permet de revenir scanner plus tard, et devient verte quand l'acte est là.
+ * La situation matrimoniale et son acte (19/12/2026) : choisir « Divorcé(e) » ouvre la question.
+ * Dans la grille, l'icône à côté permet de revenir scanner plus tard, et devient verte quand l'acte
+ * est là ; sur la fiche, la carte de l'acte est juste dessous (20/12/2026).
  */
 function PieceDeSituation({ ligne, outils, liste, petite }: { ligne: Ligne; outils: OutilsCase; liste: React.ReactNode; petite: boolean }) {
   const v = ligne.valeurs.SITUATION_MATRIMONIALE ?? "";
@@ -5518,10 +5580,17 @@ function PieceDeSituation({ ligne, outils, liste, petite }: { ligne: Ligne; outi
     setVu(v);
     setDemande(v === "DIVORCE" && !!actes && !actes.etat(0));
   }
+  if (!petite)
+    return (
+      <>
+        {liste}
+        {demande && acte && <FenetrePapier type={acte.type} titre={acte.titre} ligne={ligne} setEtat={outils.setEtat} fermer={() => setDemande(false)} />}
+      </>
+    );
   return (
     <div className="flex items-center gap-2">
       <div className="min-w-0 flex-1">{liste}</div>
-      {acte && actes && <IconePiece key={acte.type} titre={acte.titre} detail="Facultatif : vous pourrez le scanner plus tard avec l’icône à côté de la situation." etat={actes.etat(0)} garder={(d) => actes.garder(0, d)} demande={demande} fermerDemande={() => setDemande(false)} petite={petite} />}
+      {acte && actes && <IconePiece key={acte.type} titre={acte.titre} detail="Facultatif : vous pourrez le scanner plus tard avec l’icône à côté de la situation." {...actes.icone(0)} demande={demande} fermerDemande={() => setDemande(false)} petite={petite} />}
     </div>
   );
 }
@@ -5741,7 +5810,7 @@ function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (
           {acte ? (
             <div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-2">
               {"cle" in acte ? (
-                <ImagePapierPris cle={acte.cle} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
+                <ImagePapierPris petite cle={acte.cle} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
               ) : (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={acte.image} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
@@ -6056,9 +6125,13 @@ function useServiceHorsLigne() {
 interface ActesLignes {
   etat: (n: number) => EtatPiece;
   garder: (n: number, d: DocumentScanne) => void;
+  /** Tout ce qu'il faut à l'icône de cette ligne : où en est la pièce, la garder, l'ôter, la revoir. */
+  icone: (n: number) => { etat: EtatPiece; garder: (d: DocumentScanne) => void; oter: () => void; apercu: React.ReactNode };
   retirer: (n: number) => void;
 }
 const ACTE_ENFANT = "ACTE_NAISSANCE_ENFANT";
+/** Le scan de chaque autre diplôme (20/12/2026). */
+const AUTRE_DIPLOME = "AUTRE_DIPLOME";
 /** La pièce de chaque ligne de ces tableaux, et son nom dans la fenêtre. */
 const PIECES_DES_LIGNES: Record<string, { type: string; titre: string }> = {
   PROMOTIONS: { type: "ARRETE_PROMOTION", titre: "Acte de ce changement" },
@@ -6075,21 +6148,47 @@ function nombrePieces(l: Ligne) {
   const recues = l.piecesPrises ?? [];
   return (l.photos?.length ?? 0) + recues.filter((x) => x.includes(":") || !recues.some((y) => y.startsWith(`${x}:`))).length;
 }
+/** Une ligne retirée : celles de la base qui restent (les lignes ajoutées ici sont toujours après elles). */
+function suiviApresRetrait(x: Ligne, type: string, n: number): Ligne["suiviLignes"] {
+  const s = x.suiviLignes?.[type];
+  if (s === null || x.nouveau || x.rattacher) return x.suiviLignes;
+  const restent = s?.restent ?? lignesRecues(x, type);
+  const partie = restent[n - 1];
+  if (!partie) return x.suiviLignes;
+  const avecPapier = (x.piecesPrises ?? []).includes(`${type}:${n}`);
+  return { ...x.suiviLignes, [type]: { restent: restent.filter((k) => k !== partie), retirees: [...(s?.retirees ?? []), ...(avecPapier ? [partie] : [])] } };
+}
 function actesDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, type: string): ActesLignes | undefined {
   if (!avecPiece(p, type)) return undefined;
   const celle = (x: PhotoPiece, n: number) => x.type === type && (x.ligne ?? 0) === n;
   const changer = (f: (x: Ligne) => Ligne) => setEtat((e) => ({ ...e, lignes: e.lignes.map((x) => (x.cle === l.cle ? f(x) : x)) }));
+  const enAttente = (n: number) => (l.photos ?? []).find((x) => celle(x, n));
+  const etat = (n: number): EtatPiece => (enAttente(n) ? (enAttente(n)?.erreur ? "refuse" : "attente") : (l.piecesPrises ?? []).includes(n ? `${type}:${n}` : type) ? "envoye" : null);
+  const garder = (n: number, d: DocumentScanne) => {
+    const papier = nouveauPapier(type, d, n ? { ligne: n } : {});
+    changer((x) => {
+      const avant = x.photos ?? [];
+      const remplace = !n && ((x.piecesPrises ?? []).includes(type) || avant.some((ph) => celle(ph, n)));
+      return { ...x, photos: [...avant.filter((ph) => !celle(ph, n)), remplace ? { ...papier, remplace } : papier] };
+    });
+  };
   return {
-    etat: (n) => ((l.photos ?? []).some((x) => celle(x, n)) ? "attente" : (l.piecesPrises ?? []).includes(n ? `${type}:${n}` : type) ? "envoye" : null),
-    garder: (n, d) =>
-      changer((x) => ({
-        ...x,
-        photos: [...(x.photos ?? []).filter((ph) => !celle(ph, n)), nouveauPapier(type, d, n ? { ligne: n } : (x.piecesPrises ?? []).includes(type) || (x.photos ?? []).some((ph) => celle(ph, n)) ? { remplace: true } : {})],
-      })),
+    etat,
+    garder,
+    icone: (n) => {
+      const ph = enAttente(n);
+      return {
+        etat: etat(n),
+        garder: (d) => garder(n, d),
+        oter: () => changer((x) => ({ ...x, photos: (x.photos ?? []).filter((y) => !celle(y, n)) })),
+        apercu: ph && <ImagePapierPris cle={ph.cle} alt="Le document scanné" className="mx-auto max-h-64 min-h-40 rounded-xl object-contain ring-1 ring-zinc-200" />,
+      };
+    },
     // La ligne s'en va : sa pièce pas encore partie aussi, et celles d'après remontent d'un rang
     retirer: (n) =>
       changer((x) => ({
         ...x,
+        suiviLignes: suiviApresRetrait(x, type, n),
         photos: (x.photos ?? []).filter((ph) => !celle(ph, n)).map((ph) => (ph.type === type && (ph.ligne ?? 0) > n ? { ...ph, ligne: (ph.ligne ?? 0) - 1 } : ph)),
         // (les pièces déjà reçues : le serveur les fait suivre de la même façon)
         piecesPrises: (x.piecesPrises ?? [])
@@ -6188,9 +6287,9 @@ function PieceDeLigne({ titre, etat, scanne, setScanne }: { titre: string; etat:
         <button
           type="button"
           onClick={() => setScan(true)}
-          className={cx("flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[15px] font-medium", etat ? "bg-marque-50 text-marque-800 ring-1 ring-marque-200" : "border-2 border-dashed border-zinc-300 text-marque-700 active:bg-marque-50")}
+          className={cx("flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[15px] font-medium", etat === "refuse" ? "bg-rouge-50 text-rouge-800 ring-1 ring-rouge-300" : etat ? "bg-marque-50 text-marque-800 ring-1 ring-marque-200" : "border-2 border-dashed border-marque-400 bg-marque-50/60 text-marque-700 active:bg-marque-100")}
         >
-          {etat ? <CheckCircle2 className="size-5" /> : <Camera className="size-5" />} {etat === "envoye" ? "Déjà reçu : reprendre" : etat ? "Déjà scanné : reprendre" : "Scanner"}
+          {etat && etat !== "refuse" ? <CheckCircle2 className="size-5" /> : <Camera className="size-5" />} {etat === "envoye" ? "Déjà reçu : reprendre" : etat === "refuse" ? "Refusé : reprendre" : etat ? "Déjà scanné : reprendre" : "Scanner"}
         </button>
       )}
       {scan && (
@@ -6263,7 +6362,7 @@ function ListeEnfants({ valeur, maj, actes }: { valeur: string; maj: (v: string)
       <Lignes texte="Ajouter un enfant" ajouter={() => setOuvert(enfants.length)}>
         {enfants.map((e, i) => (
           <CarteLigne key={i} n={i + 1} titre={e.nom || "Nom à écrire"} detail={dire(e)} ouvrir={() => setOuvert(i)}>
-            {actes && <IconePiece titre={`Acte de naissance : ${e.nom || `enfant ${i + 1}`}`} etat={actes.etat(i + 1)} garder={(d) => actes.garder(i + 1, d)} />}
+            {actes && <IconePiece titre={`Acte de naissance : ${e.nom || `enfant ${i + 1}`}`} {...actes.icone(i + 1)} />}
           </CarteLigne>
         ))}
       </Lignes>
@@ -6389,7 +6488,7 @@ function ListeTableau({ c, valeur, maj, outils }: { c: Colonne; valeur: string; 
       <Lignes texte={ajouter} ajouter={() => setOuverte(lignes.length)}>
         {lignes.map((x, i) => (
           <CarteLigne key={i} n={i + 1} {...direLigne(c, x)} ouvrir={() => setOuverte(i)}>
-            {actes && <IconePiece titre={`${piece.titre} (ligne ${i + 1})`} etat={actes.etat(i + 1)} garder={(d) => actes.garder(i + 1, d)} />}
+            {actes && <IconePiece titre={`${piece.titre} (ligne ${i + 1})`} {...actes.icone(i + 1)} />}
           </CarteLigne>
         ))}
       </Lignes>
@@ -6493,10 +6592,10 @@ const ecrireDiplomes = (l: Diplome[]) =>
     .join(" ; ");
 
 /** Grille : un bouton « 2 diplômes » qui ouvre la liste ; une personne à la fois : la liste directement. */
-function CaseDiplomes({ c, valeur, maj, grande, classe, commun, specialites }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; specialites: Proposition[] }) {
+function CaseDiplomes({ c, valeur, maj, grande, classe, commun, specialites, actes }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; specialites: Proposition[]; actes?: ActesLignes }) {
   const [ouverte, setOuverte] = useState(false);
   const n = lireDiplomes(valeur).length;
-  const liste = <ListeDiplomes c={c} valeur={valeur} maj={maj} specialites={specialites} />;
+  const liste = <ListeDiplomes c={c} valeur={valeur} maj={maj} specialites={specialites} actes={actes} />;
   if (grande) return liste;
   return (
     <>
@@ -6512,7 +6611,8 @@ function CaseDiplomes({ c, valeur, maj, grande, classe, commun, specialites }: {
   );
 }
 
-function ListeDiplomes({ c, valeur, maj, specialites }: { c: Colonne; valeur: string; maj: (v: string) => void; specialites: Proposition[] }) {
+/** Une carte par diplôme, avec l'icône de son scan (20/12/2026) ; la saisie se fait dans sa fenêtre. */
+function ListeDiplomes({ c, valeur, maj, specialites, actes }: { c: Colonne; valeur: string; maj: (v: string) => void; specialites: Proposition[]; actes?: ActesLignes }) {
   const diplomes = lireDiplomes(valeur);
   const [ouvert, setOuvert] = useState<number | null>(null);
   const choix = c.colonnes?.find((x) => x.code === "DIPLOME")?.options ?? [];
@@ -6521,7 +6621,9 @@ function ListeDiplomes({ c, valeur, maj, specialites }: { c: Colonne; valeur: st
     <>
       <Lignes texte="Ajouter un diplôme" ajouter={() => setOuvert(diplomes.length)}>
         {diplomes.map((d, i) => (
-          <CarteLigne key={i} n={i + 1} titre={[nom(d.diplome), d.specialite].filter(Boolean).join(" · ")} detail={[d.ecole, d.annee].filter(Boolean).join(" · ")} ouvrir={() => setOuvert(i)} />
+          <CarteLigne key={i} n={i + 1} titre={[nom(d.diplome), d.specialite].filter(Boolean).join(" · ")} detail={[d.ecole, d.annee].filter(Boolean).join(" · ")} ouvrir={() => setOuvert(i)}>
+            {actes && <IconePiece titre={`Diplôme : ${nom(d.diplome)}`} {...actes.icone(i + 1)} />}
+          </CarteLigne>
         ))}
       </Lignes>
       {ouvert !== null && (
@@ -6529,13 +6631,16 @@ function ListeDiplomes({ c, valeur, maj, specialites }: { c: Colonne; valeur: st
           choix={choix}
           diplome={diplomes[ouvert]}
           specialites={specialites}
+          etatScan={actes ? (diplomes[ouvert] ? actes.etat(ouvert + 1) : null) : undefined}
           fermer={() => setOuvert(null)}
           retirer={() => {
             maj(ecrireDiplomes(diplomes.filter((_, k) => k !== ouvert)));
+            actes?.retirer(ouvert + 1);
             setOuvert(null);
           }}
-          enregistrer={(d) => {
+          enregistrer={(d, scan) => {
             maj(ecrireDiplomes(diplomes[ouvert] ? diplomes.map((x, k) => (k === ouvert ? d : x)) : [...diplomes, d]));
+            if (scan) actes?.garder(ouvert + 1, scan);
             setOuvert(null);
           }}
         />
@@ -6545,13 +6650,14 @@ function ListeDiplomes({ c, valeur, maj, specialites }: { c: Colonne; valeur: st
 }
 
 /** Le diplôme, sa série ou sa spécialité (rien pour le CEPE et le BEPC), l'école, et l'année choisie. */
-function FenetreDiplome({ choix, diplome, specialites, fermer, enregistrer, retirer }: { choix: { code: string; libelle: string }[]; diplome?: Diplome; specialites: Proposition[]; fermer: () => void; enregistrer: (d: Diplome) => void; retirer: () => void }) {
+function FenetreDiplome({ choix, diplome, specialites, etatScan, fermer, enregistrer, retirer }: { choix: { code: string; libelle: string }[]; diplome?: Diplome; specialites: Proposition[]; /** Absent : la fiche ne demande pas ce scan. */ etatScan?: EtatPiece; fermer: () => void; enregistrer: (d: Diplome, scan: DocumentScanne | null) => void; retirer: () => void }) {
   const [d, setD] = useState<Diplome>(diplome ?? DIPLOME_VIDE);
+  const [scan, setScan] = useState<DocumentScanne | null>(null);
   const famille = familleDiplome(d.diplome);
   // Changer de diplôme : la série du bac n'est pas une spécialité de licence
   const prendre = (code: string) => setD({ ...d, diplome: code, specialite: familleDiplome(code) === famille ? d.specialite : "" });
   return (
-    <FenetreLigne titre={diplome ? "Diplôme" : "Ajouter un diplôme"} fermer={fermer} attente={d.diplome ? null : "Choisissez d’abord le diplôme"} enregistrer={() => enregistrer(d)} retirer={diplome ? retirer : undefined}>
+    <FenetreLigne titre={diplome ? "Diplôme" : "Ajouter un diplôme"} fermer={fermer} attente={d.diplome ? null : "Choisissez d’abord le diplôme"} enregistrer={() => enregistrer(d, scan)} retirer={diplome ? retirer : undefined}>
       <ChampFenetre titre="Diplôme">
         <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label="Diplôme" value={d.diplome} onChange={(e) => prendre(e.target.value)}>
           <option value="">— Choisir —</option>
@@ -6574,6 +6680,7 @@ function FenetreDiplome({ choix, diplome, specialites, fermer, enregistrer, reti
       <ChampFenetre titre="Année d’obtention">
         <ChoixAnnee valeur={d.annee} maj={(v) => setD({ ...d, annee: v })} titre="Année d’obtention" />
       </ChampFenetre>
+      {etatScan !== undefined && <PieceDeLigne titre="Scan du diplôme" etat={etatScan} scanne={scan} setScanne={setScan} />}
     </FenetreLigne>
   );
 }
@@ -6645,34 +6752,96 @@ const ICONES_ETAPES: Record<string, React.ReactNode> = {
 const ORDRE_FORMATION = ["DIPLOME_PRO", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES"];
 /** Sa fonction, puis le cycle et la spécialité : avec son poste, en premier, pas au bout de la formation (19/12/2026). */
 const AVEC_LE_POSTE = ["FONCTION_STRUCTURE", "CYCLE", "SPECIALITE"];
-type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number };
+type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number; papiers: PapierPlace[] };
 
 const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
 
 /**
+ * Chaque papier dans son volet (20/12/2026, à la place de l'étape « Photos des papiers » à la fin) :
+ * ceux de l'identité en haut de l'étape, les autres juste après la rubrique qu'ils prouvent. La
+ * première rubrique à l'écran sert de place ; aucune (retirée par la DGRHAS) : au bas du volet.
+ */
+const PLACES_PAPIERS: Record<string, { volet: string; apres?: string[] }> = {
+  PHOTO: { volet: "IDENTITE" },
+  ACTE_NAISSANCE: { volet: "IDENTITE" },
+  CNI: { volet: "IDENTITE" },
+  ACTE_MARIAGE: { volet: "FAMILLE", apres: ["SITUATION_MATRIMONIALE"] },
+  ACTE_DIVORCE: { volet: "FAMILLE", apres: ["SITUATION_MATRIMONIALE"] },
+  BULLETIN_SOLDE: { volet: "CARRIERE", apres: ["INDICE_SOLDE", "MATRICULE_SOLDE"] },
+  TEXTE_RECRUTEMENT: { volet: "CARRIERE", apres: ["TEXTE_RECRUTEMENT", "NATURE_TEXTE_RECRUTEMENT", "DATE_RECRUTEMENT"] },
+  ARRETE_GRADE: { volet: "CARRIERE", apres: ["PROMOTIONS", "DATE_GRADE", "ECHELON", "GRADE"] },
+  DIPLOME: { volet: "FORMATION", apres: ["DIPLOME_PRO", "SPECIALITE_DIPLOME"] },
+  ATTESTATION_PRESENCE: { volet: "POSTE", apres: ["REFERENCE_PRESENCE", "PRESENCE_POSTE"] },
+};
+/** Un papier et sa place : après quelle rubrique (« haut » : en tête de l'étape ; null : au bas). */
+interface PapierPlace {
+  piece: TypePiece;
+  apres: string | null;
+}
+/** Les noms courts des papiers, tant que la DGRHAS ne les a pas renommés. */
+const NOMS_PAPIERS: Record<string, { defaut: string; nom: string }> = {
+  PHOTO: { defaut: "Photo d’identité en couleur", nom: "Photo d’identité" },
+  CNI: { defaut: "CNI ou autre pièce d’identité valide", nom: "Carte d’identité" },
+  BULLETIN_SOLDE: { defaut: "Bulletin de solde récent (3 mois au plus)", nom: "Bulletin de solde" },
+  TEXTE_RECRUTEMENT: { defaut: "Note ou contrat de recrutement ou d’affectation", nom: "Note ou contrat" },
+  ARRETE_GRADE: { defaut: "Arrêté de la dernière promotion, de l’avancement ou du reclassement", nom: "Dernier arrêté" },
+  ATTESTATION_PRESENCE: { defaut: "Attestation de présence au poste", nom: "Attestation de présence" },
+};
+const nomPapier = (x: TypePiece) => (NOMS_PAPIERS[x.code]?.defaut === x.libelle ? NOMS_PAPIERS[x.code].nom : x.libelle);
+
+/** Le papier pris sur place, pas encore parti (les pièces des lignes ont leur propre icône). */
+const papierPris = (l: Ligne, code: string) => (l.photos ?? []).filter((x) => x.type === code && !x.ligne).at(-1);
+const etatPapier = (l: Ligne, code: string): EtatPiece => {
+  const x = papierPris(l, code);
+  return x ? (x.erreur ? "refuse" : "attente") : (l.piecesPrises ?? []).includes(code) ? "envoye" : null;
+};
+/** Ce papier concerne-t-il cet agent ? (l'acte d'un enfant se prend devant son nom ; l'acte de mariage, pour un marié) */
+const papierUtile = (x: TypePiece, l: Ligne) => x.code !== ACTE_ENFANT && !x.nombreSelon && (!x.si || x.si.valeurs.includes(l.valeurs[x.si.champ] ?? "") || !!etatPapier(l, x.code));
+/** Son statut en demande un (un volontaire n'a pas de bulletin de solde : la carte reste, plus discrète). */
+const papierAttendu = (x: TypePiece, l: Ligne) => !x.exigeePour?.length || !l.statut || x.exigeePour.includes(l.statut);
+/** Les papiers de l'agent, sans ceux des lignes (une école téléchargée avant le 19/12/2026 n'a pas l'acte de divorce dans sa liste). */
+function papiersDe(p: Paquet, l: Ligne): TypePiece[] {
+  const liste = piecesDe(p);
+  const divorce: TypePiece[] = avecPiece(p, ACTE_DIVORCE) && !liste.some((x) => x.code === ACTE_DIVORCE) ? [{ code: ACTE_DIVORCE, libelle: "Acte de divorce", si: { champ: "SITUATION_MATRIMONIALE", valeurs: ["DIVORCE"] } }] : [];
+  // Un papier pris, puis retiré de la liste par la DGRHAS : il reste à l'écran, sinon rien ne permettrait de l'ôter
+  const connus = new Set([...liste, ...divorce].map((x) => x.code));
+  const retires: TypePiece[] = [...new Set((l.photos ?? []).filter((x) => !x.ligne && !connus.has(x.type) && !avecPiece(p, x.type)).map((x) => x.type))].map((code) => ({ code, libelle: "Papier qui n’est plus demandé" }));
+  return [...[...liste.filter((x) => x.code === "PHOTO"), ...liste.filter((x) => x.code !== "PHOTO"), ...divorce].filter((x) => papierUtile(x, l)), ...retires];
+}
+
+/**
  * La fiche sur téléphone, étape par étape (18/12/2026, à la place des parties repliables) : d'abord
- * la présence et le statut, puis une étape par partie (Identité, Famille, Contacts…), les photos des
- * papiers, et « Vérifier et enregistrer ». Chaque étape dit combien de rubriques restent à remplir.
+ * la présence et le statut, puis une étape par partie (Identité, Famille, Contacts…) avec ses papiers,
+ * et « Vérifier et enregistrer ». Chaque étape dit combien de rubriques restent à remplir.
  * Une fiche venue d'une ancienne version (sans parties) tient en une étape « Renseignements ».
  */
 function etapesFiche(p: Paquet, l: Ligne): EtapeFiche[] {
   const vide = (c: Colonne) => obligatoire(c, l) && !l.valeurs[c.code];
-  const etapes: EtapeFiche[] = [{ code: "PRESENCE", titre: l.nouveau ? "Statut" : "Présence et statut", colonnes: [], vides: (!l.nouveau && !vu(l) ? 1 : 0) + (l.statut ? 0 : 1) }];
+  const etapes: EtapeFiche[] = [{ code: "PRESENCE", titre: l.nouveau ? "Statut" : "Présence et statut", colonnes: [], papiers: [], vides: (!l.nouveau && !vu(l) ? 1 : 0) + (l.statut ? 0 : 1) }];
   const avecPoste = p.colonnes.some((c) => c.section === "POSTE" && !horsSujet(c, l));
   for (const c of p.colonnes.filter((x) => !horsSujet(x, l))) {
     const section = avecPoste && AVEC_LE_POSTE.includes(c.code) ? "POSTE" : (c.section ?? "");
     const code = `S:${section}`;
     const e = etapes.find((x) => x.code === code);
     if (e) e.colonnes.push(c);
-    else etapes.push({ code, titre: PARTIES_FICHE[section] ?? (section || "Renseignements"), colonnes: [c], vides: 0 });
+    else etapes.push({ code, titre: PARTIES_FICHE[section] ?? (section || "Renseignements"), colonnes: [c], vides: 0, papiers: [] });
   }
   for (const e of etapes) if (e.colonnes.length) e.vides = e.colonnes.filter(vide).length;
   const rang = (c: Colonne) => (ORDRE_FORMATION.includes(c.code) ? ORDRE_FORMATION.indexOf(c.code) : ORDRE_FORMATION.length);
   etapes.find((e) => e.code === "S:FORMATION")?.colonnes.sort((a, b) => rang(a) - rang(b));
   const rangPoste = (c: Colonne) => (AVEC_LE_POSTE.includes(c.code) ? AVEC_LE_POSTE.indexOf(c.code) : AVEC_LE_POSTE.length);
   etapes.find((e) => e.code === "S:POSTE")?.colonnes.sort((a, b) => rangPoste(a) - rangPoste(b));
-  if (piecesDe(p).length) etapes.push({ code: "PIECES", titre: "Photos des papiers", colonnes: [], vides: 0 });
-  etapes.push({ code: "FIN", titre: "Vérifier et enregistrer", colonnes: [], vides: 0 });
+  // Chaque papier dans son volet ; un papier ajouté par la DGRHAS, sans volet, garde son étape à la fin
+  const ailleurs: PapierPlace[] = [];
+  for (const piece of papiersDe(p, l)) {
+    const place = PLACES_PAPIERS[piece.code];
+    const apres = place?.apres?.find((code) => etapes.some((e) => e.colonnes.some((c) => c.code === code))) ?? null;
+    const e = place && etapes.find((x) => (apres ? x.colonnes.some((c) => c.code === apres) : x.code === `S:${place.volet}`));
+    if (e) e.papiers.push({ piece, apres: place.apres ? apres : "haut" });
+    else ailleurs.push({ piece, apres: null });
+  }
+  if (ailleurs.length) etapes.push({ code: "PIECES", titre: ailleurs.length < papiersDe(p, l).length ? "Autres papiers" : "Photos des papiers", colonnes: [], vides: 0, papiers: ailleurs });
+  etapes.push({ code: "FIN", titre: "Vérifier et enregistrer", colonnes: [], vides: 0, papiers: [] });
   return etapes;
 }
 
@@ -6892,156 +7061,243 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
 
 /* ------------------------------ Vue « une personne à la fois » (téléphone) ------------------------------ */
 
+/** Les images de ce papier : la photo d'identité telle quelle, un papier scanné avec son PDF. */
+const garderPapier = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, type: string, d: { image: string; pdf?: string; pages?: number }) => {
+  const papier = nouveauPapier(type, d);
+  setEtat((e) => ({
+    ...e,
+    lignes: e.lignes.map((l) => {
+      if (l.cle !== cle) return l;
+      const avant = l.photos ?? [];
+      // (reprise : elle remplace celle qui attendait ; si celle-ci est partie entre-temps, par l'envoi
+      // automatique, le serveur la remplace aussi)
+      const remplace = (l.piecesPrises ?? []).includes(type) || avant.some((y) => y.type === type && !y.ligne);
+      return { ...l, photos: [...avant.filter((y) => y.type !== type || !!y.ligne), remplace ? { ...papier, remplace } : papier] };
+    }),
+  }));
+};
+const oterPhoto = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, photo: string) =>
+  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, photos: (l.photos ?? []).filter((y) => y.cle !== photo) } : l)) }));
+
 /**
- * Les papiers de l'agent : on touche une pièce, une question (« Continuer vers la photo ? »), puis
- * l'appareil photo s'ouvre dans l'application (19/12/2026). Un papier déjà pris se reprend : on le
- * touche, la nouvelle photo remplace l'ancienne, même déjà envoyée. Gardé chiffré sur l'appareil,
- * envoyé avec la fiche.
+ * Un papier touché : une question (« Continuer vers la photo ? »), puis l'appareil photo ou le scanner
+ * s'ouvre dans l'application (19/12/2026). Un papier déjà pris se revoit, se reprend (la nouvelle photo
+ * remplace l'ancienne, même déjà envoyée) ou se retire tant qu'il n'est pas parti.
  */
-function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[] }) {
-  // La pièce touchée : d'abord la question, puis la photo
-  const [vue, setVue] = useState<{ type: string; photo: boolean } | null>(null);
+function FenetrePapier({ type, titre, ligne, setEtat, fermer }: { type: string; titre: string; ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
+  const [photo, setPhoto] = useState(false);
   const [encours, setEncours] = useState(false);
-  const [erreur, setErreur] = useState<string | null>(null);
-  if (!pieces.length) return null;
-  const photos = ligne.photos ?? [];
-  const libelle = (c: string) => (c === "PHOTO" ? "Photo d’identité (son visage)" : (pieces.find((x) => x.code === c)?.libelle ?? c));
-  const majPhotos = (f: (l: PhotoPiece[]) => PhotoPiece[]) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, photos: f(l.photos ?? []) } : l)) }));
+  const [illisible, setIllisible] = useState(false);
+  const etat = etatPapier(ligne, type);
+  const pris = papierPris(ligne, type);
   // Photo d'identité (facultative, 12/12/2026) : une seule par agent, la nouvelle remplace celle qui attendait
   const garderIdentite = async (f: File) => {
-    setVue(null);
+    setPhoto(false);
     setEncours(true);
-    setErreur(null);
+    setIllisible(false);
     try {
-      const image = await reduireImage(f);
-      majPhotos((l) => [...l.filter((x) => x.type !== "PHOTO"), nouveauPapier("PHOTO", { image })]);
+      garderPapier(setEtat, ligne.cle, "PHOTO", { image: await reduireImage(f) });
+      fermer();
     } catch {
-      setErreur("Cette photo n’a pas pu être lue : reprenez-la.");
-    } finally {
+      setIllisible(true);
       setEncours(false);
     }
   };
-  const dejaEnvoyee = (c: string) => (ligne.piecesPrises ?? []).includes(c);
-  const enAttente = (c: string) => photos.some((x) => x.type === c && !x.erreur);
-  // (refusée par le serveur : on la reprend, la nouvelle la remplace)
-  const refusee = (c: string) => photos.some((x) => x.type === c && !!x.erreur);
-  // (l'acte d'un enfant, la note d'une affectation se prennent devant leur ligne ; l'acte de mariage, pour un marié)
-  const utile = (x: TypePiece) => x.code !== ACTE_ENFANT && !x.nombreSelon && (!x.si || x.si.valeurs.includes(ligne.valeurs[x.si.champ] ?? "") || photos.some((y) => y.type === x.code) || dejaEnvoyee(x.code));
-  const choix = [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO" && utile(x))];
-  const libres = choix.filter((x) => !dejaEnvoyee(x.code) && !enAttente(x.code));
-  const plein = photos.filter((x) => !x.ligne).length >= 6;
-  // Ce papier est-il déjà pris ? Sa photo, si elle attend encore sur l'appareil
-  const prise = vue && !vue.photo && (dejaEnvoyee(vue.type) || enAttente(vue.type)) ? vue.type : null;
-  const attendue = prise ? photos.filter((x) => x.type === prise && !x.erreur).at(-1) : undefined;
+  if (photo && type === "PHOTO") return <AppareilPhoto titre="Photo d’identité" mode="identite" fermer={fermer} prendre={(f) => void garderIdentite(f)} />;
+  if (photo)
+    return (
+      <Scanner
+        titre={titre}
+        carte={type === "CNI"}
+        fermer={fermer}
+        termine={(d) => {
+          garderPapier(setEtat, ligne.cle, type, d);
+          fermer();
+        }}
+      />
+    );
+  return (
+    <FeuilleBas titre={titre} fermer={fermer}>
+      <div className="space-y-4">
+        {pris && <ImagePapierPris cle={pris.cle} alt={titre} className="mx-auto max-h-64 min-h-40 rounded-xl object-contain ring-1 ring-zinc-200" />}
+        {encours ? (
+          <p role="status" className="flex items-center gap-3 py-2 text-[16px] text-zinc-600">
+            <Loader2 className="size-8 animate-spin text-marque-600" /> La photo se prépare…
+          </p>
+        ) : illisible ? (
+          <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[15px] text-rouge-800">Cette photo n’a pas pu être lue : reprenez-la.</p>
+        ) : etat === "refuse" ? (
+          <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[15px] text-rouge-800">Refusé à l’envoi : {pris?.erreur}</p>
+        ) : etat ? (
+          <p className="text-[16px] text-encre">{etat === "attente" ? "Déjà pris, pas encore envoyé." : "Déjà pris et envoyé."} Si vous le reprenez, la nouvelle photo remplace celle-ci.</p>
+        ) : (
+          <p className="text-[17px] font-medium text-encre">Continuer vers la photo ?</p>
+        )}
+        {!encours && (
+          <div className="grid grid-cols-2 gap-2">
+            <Bouton className="h-12 w-full text-[16px]" onClick={fermer}>
+              {etat === "refuse" || illisible ? "Plus tard" : etat ? "Garder" : "Non"}
+            </Bouton>
+            <Bouton variante="principal" className="h-12 w-full text-[16px]" onClick={() => setPhoto(true)}>
+              <Camera /> {etat || illisible ? "Reprendre" : "Oui"}
+            </Bouton>
+          </div>
+        )}
+        {pris && !encours && (
+          <button type="button" onClick={() => (oterPhoto(setEtat, ligne.cle, pris.cle), fermer())} className="flex h-11 w-full cursor-pointer items-center justify-center gap-2 text-[14px] font-medium text-rouge-700">
+            <Trash2 className="size-4" /> Retirer ce papier
+          </button>
+        )}
+      </div>
+    </FeuilleBas>
+  );
+}
+
+/** L'arrêté de chaque promotion se scanne devant sa ligne : on ne redemande pas « le dernier arrêté » comme s'il manquait. */
+const prisSurUneLigne = (code: string, l: Ligne) => code === "ARRETE_GRADE" && !etatPapier(l, code) && ((l.photos ?? []).some((x) => x.type === "ARRETE_PROMOTION" && !x.erreur) || (l.piecesPrises ?? []).some((x) => x.startsWith("ARRETE_PROMOTION:")));
+const ICONES_PAPIERS: Record<string, React.ReactNode> = { PHOTO: <UserRound />, CNI: <IdCard /> };
+/**
+ * Un papier à prendre, mis en évidence dans son volet (20/12/2026) : en pointillés verts tant qu'il
+ * manque, plein dès qu'il est pris, en rouge s'il a été refusé. « tuile » : l'un à côté de l'autre, en
+ * tête de l'identité.
+ */
+function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; tuile?: boolean }) {
+  const [ouverte, setOuverte] = useState(false);
+  const etat = etatPapier(ligne, piece.code);
+  const pris = papierPris(ligne, piece.code);
+  const attendu = papierAttendu(piece, ligne);
+  const photo = piece.code === "PHOTO";
+  const surUneLigne = prisSurUneLigne(piece.code, ligne);
+  const dire =
+    etat === "refuse" ? "Refusé : à reprendre" : etat === "attente" ? (tuile ? "Pris" : `${photo ? "Prise" : "Scanné"}${(pris?.pages ?? 1) > 1 ? ` (${pris?.pages} pages)` : ""} · part avec « Envoyer »`) : etat ? "Déjà reçu" : surUneLigne ? "Déjà scanné avec un changement ci-dessus" : !attendu ? "S’il en a un" : photo ? (tuile ? "À prendre" : "Touchez pour prendre la photo") : tuile ? "À scanner" : "Touchez pour scanner";
+  const discret = !etat && (!attendu || surUneLigne);
+  return (
+    <>
+      <button
+        type="button"
+        data-papier={piece.code}
+        onClick={() => setOuverte(true)}
+        aria-label={`${piece.libelle} : ${dire}`}
+        className={cx(
+          "flex w-full cursor-pointer items-center rounded-2xl border-2 transition-colors",
+          tuile ? "min-h-30 flex-col justify-start gap-1.5 px-1.5 py-2.5 text-center" : "min-h-16 gap-3 px-3 py-2.5 text-left",
+          etat === "refuse" ? "border-rouge-400 bg-rouge-50" : etat === "attente" ? "border-marque-600 bg-white" : etat ? "border-zinc-200 bg-zinc-50" : discret ? "border-dashed border-zinc-300 bg-white active:bg-zinc-100" : "border-dashed border-marque-500 bg-marque-50 active:bg-marque-100",
+        )}
+      >
+        {pris && etat === "attente" ? (
+          <span className="relative shrink-0">
+            <ImagePapierPris petite cle={pris.cle} alt="" className="size-12 rounded-xl object-cover ring-1 ring-zinc-200" />
+            <CheckCircle2 className="absolute -right-1.5 -bottom-1.5 size-5 rounded-full bg-white text-marque-600" />
+          </span>
+        ) : (
+          <span className={cx("flex size-12 shrink-0 items-center justify-center rounded-xl [&>svg]:size-6", etat === "refuse" ? "bg-rouge-600 text-white" : etat || discret ? "bg-zinc-200/70 text-zinc-600" : "bg-marque-600 text-white")}>
+            {etat === "refuse" ? <TriangleAlert /> : etat ? <CheckCircle2 /> : (ICONES_PAPIERS[piece.code] ?? <ScanLine />)}
+          </span>
+        )}
+        <span className={cx("min-w-0", !tuile && "flex-1")}>
+          <span className={cx("block leading-tight font-semibold text-encre", tuile ? "text-[13px]" : "text-[15px]")}>{tuile ? nomPapier(piece) : piece.libelle}</span>
+          <span className={cx("mt-0.5 block leading-snug", tuile ? "text-[12px]" : "text-[13px]", etat === "refuse" ? "text-rouge-700" : discret ? "text-zinc-500" : "font-medium text-marque-700")}>{dire}</span>
+        </span>
+        {!tuile && <ChevronRight className="size-5 shrink-0 text-zinc-400" />}
+      </button>
+      {ouverte && <FenetrePapier type={piece.code} titre={piece.libelle} ligne={ligne} setEtat={setEtat} fermer={() => setOuverte(false)} />}
+    </>
+  );
+}
+
+/** Les papiers en tête de l'étape Identité : la photo, l'acte de naissance, la carte d'identité. */
+function PapiersEnTete({ pieces, ligne, setEtat }: { pieces: TypePiece[]; ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void }) {
+  if (!pieces.length) return null;
+  const faits = pieces.filter((x) => etatPapier(ligne, x.code)).length;
+  return (
+    <section aria-label="Papiers à prendre" className="rounded-2xl bg-white p-3 shadow-sm ring-1 ring-marque-200">
+      <div className="mb-2.5 flex items-center gap-2">
+        <Camera className="size-5 shrink-0 text-marque-700" />
+        <h3 className="flex-1 text-[15px] font-semibold text-encre">Papiers à prendre en photo</h3>
+        <span className={cx("shrink-0 rounded-full px-2 py-0.5 text-[12px] font-medium", faits === pieces.length ? "bg-marque-600 text-white" : "bg-marque-100 text-marque-800")}>
+          {faits} sur {pieces.length}
+        </span>
+      </div>
+      <div className={cx("grid gap-2", pieces.length === 1 ? "grid-cols-1" : pieces.length === 2 ? "grid-cols-2" : "grid-cols-3")}>
+        {pieces.map((x) => (
+          <CartePapier key={x.code} piece={x} ligne={ligne} setEtat={setEtat} tuile />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/** Où en sont les papiers, à la fin de la fiche : on touche celui qui manque, son volet s'ouvre dessus. */
+function RappelPapiers({ etapes, ligne, aller }: { etapes: EtapeFiche[]; ligne: Ligne; aller: (i: number) => void }) {
+  const tous = etapes.flatMap((e, i) => e.papiers.map((x) => ({ ...x, i }))).filter((x) => papierAttendu(x.piece, ligne) || etatPapier(ligne, x.piece.code));
+  if (!tous.length) return null;
+  const fait = (code: string) => !!etatPapier(ligne, code) || prisSurUneLigne(code, ligne);
+  const faits = tous.filter((x) => fait(x.piece.code)).length;
+  const voir = (i: number, code: string) => {
+    aller(i);
+    // (le volet s'ouvre d'abord)
+    setTimeout(() => {
+      document.querySelector(`[data-papier="${code}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+    }, 350);
+  };
+  return (
+    <section className="rounded-2xl p-3 ring-1 ring-zinc-200">
+      <div className="mb-2 flex items-center gap-2">
+        <Camera className="size-5 shrink-0 text-zinc-500" />
+        <h3 className="flex-1 text-[15px] font-medium text-encre">Papiers</h3>
+        <span className="text-[12px] text-zinc-500">
+          {faits} sur {tous.length}
+        </span>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {tous.map(({ piece, i }) => {
+          const etat = etatPapier(ligne, piece.code);
+          return (
+            <button key={piece.code} type="button" onClick={() => voir(i, piece.code)} className={cx("flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[13px] font-medium ring-1 [&>svg]:size-4", etat === "refuse" ? "bg-rouge-50 text-rouge-700 ring-rouge-300" : fait(piece.code) ? "bg-marque-50 text-marque-800 ring-marque-200" : "bg-white text-zinc-600 ring-zinc-300 active:bg-zinc-100")}>
+              {etat === "refuse" ? <TriangleAlert /> : fait(piece.code) ? <CheckCircle2 /> : <Camera />} {nomPapier(piece)}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Tous les papiers de l'agent en une liste : dans la grille (ordinateur), et sur la fiche pour ceux que
+ * la DGRHAS a ajoutés et qui n'ont pas de volet (« seulement »).
+ */
+function PhotosPieces({ ligne, setEtat, pieces, seulement }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[]; seulement?: TypePiece[] }) {
+  const choix = seulement ?? [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO")].filter((x) => papierUtile(x, ligne));
+  const photos = (ligne.photos ?? []).filter((x) => !seulement || seulement.some((y) => y.code === x.type));
+  const libelle = (c: string) => pieces.find((x) => x.code === c)?.libelle ?? c;
+  if (!choix.length) return null;
   return (
     <div className="space-y-3">
       <p className="text-[15px] font-semibold text-encre">Touchez le papier à prendre en photo</p>
-      {libres.length < choix.length && <p className="text-[13px] text-zinc-600">Photo floue ou mauvais papier ? Touchez un papier déjà pris pour le reprendre.</p>}
-      <ul className="space-y-1.5">
-        {choix.map((x) => {
-          const fait = dejaEnvoyee(x.code) || enAttente(x.code);
-          return (
-            <li key={x.code}>
-              <button
-                type="button"
-                disabled={encours || (plein && !enAttente(x.code))}
-                onClick={() => setVue({ type: x.code, photo: false })}
-                className={cx("flex min-h-13 w-full cursor-pointer items-center gap-3 rounded-xl border-2 px-3 py-2.5 text-left text-[14px] active:bg-marque-50 disabled:cursor-default disabled:opacity-60", fait ? "border-zinc-100 bg-zinc-50 text-zinc-600" : "border-zinc-200 bg-white")}
-              >
-                {x.code === "PHOTO" ? <UserRound className="size-5 shrink-0" /> : <Camera className="size-5 shrink-0" />}
-                <span className="min-w-0 flex-1">{libelle(x.code)}</span>
-                {enAttente(x.code) ? (
-                  <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-or-700">
-                    <CheckCircle2 className="size-4" /> Prise, à envoyer
-                  </span>
-                ) : refusee(x.code) ? (
-                  <span className="shrink-0 text-[12px] font-medium text-rouge-700">Refusée : à reprendre</span>
-                ) : dejaEnvoyee(x.code) ? (
-                  <span className="flex shrink-0 items-center gap-1 text-[12px] font-medium text-marque-700">
-                    <CheckCircle2 className="size-4" /> Déjà prise
-                  </span>
-                ) : null}
-                <ChevronRight className="size-5 shrink-0 text-zinc-300" />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-      {!libres.length && <p className="rounded-xl bg-marque-50 px-3 py-2 text-[14px] text-marque-800">Tous les papiers sont déjà pris.</p>}
-      {encours && <p className="text-[14px] text-zinc-600">La photo se prépare…</p>}
-      {vue && prise && (
-        <FeuilleBas titre={libelle(vue.type)} fermer={() => setVue(null)}>
-          <div className="space-y-4">
-            {attendue && <ImagePapierPris cle={attendue.cle} alt={libelle(vue.type)} className="mx-auto max-h-64 min-h-40 rounded-xl object-contain ring-1 ring-zinc-200" />}
-            <p className="text-[16px] text-encre">{attendue ? "Déjà pris, pas encore envoyé." : "Déjà pris et envoyé."} Si vous le reprenez, la nouvelle photo remplace celle-ci.</p>
-            <div className="grid grid-cols-2 gap-2">
-              <Bouton className="h-12 w-full text-[16px]" onClick={() => setVue(null)}>
-                Garder
-              </Bouton>
-              <Bouton variante="principal" className="h-12 w-full text-[16px]" onClick={() => setVue({ ...vue, photo: true })}>
-                <Camera /> Reprendre
-              </Bouton>
-            </div>
-          </div>
-        </FeuilleBas>
-      )}
-      {vue && !vue.photo && !prise && (
-        <FeuilleBas titre={libelle(vue.type)} fermer={() => setVue(null)}>
-          <div className="space-y-4">
-            <p className="text-[17px] font-medium text-encre">Continuer vers la photo ?</p>
-            <div className="grid grid-cols-2 gap-2">
-              <Bouton className="h-12 w-full text-[16px]" onClick={() => setVue(null)}>
-                Non
-              </Bouton>
-              <Bouton variante="principal" className="h-12 w-full text-[16px]" onClick={() => setVue({ ...vue, photo: true })}>
-                <Camera /> Oui
-              </Bouton>
-            </div>
-          </div>
-        </FeuilleBas>
-      )}
-      {vue?.photo && vue.type === "PHOTO" && <AppareilPhoto titre="Photo d’identité" mode="identite" fermer={() => setVue(null)} prendre={(f) => void garderIdentite(f)} />}
-      {vue?.photo && vue.type !== "PHOTO" && (
-        <Scanner
-          titre={libelle(vue.type)}
-          fermer={() => setVue(null)}
-          termine={(d) => {
-            // (reprise : elle remplace celle qui attendait ; si celle-ci est partie entre-temps, par
-            // l'envoi automatique, le serveur la remplace aussi)
-            const papier = vue.type;
-            setEtat((e) => ({
-              ...e,
-              lignes: e.lignes.map((l) => {
-                if (l.cle !== ligne.cle) return l;
-                const avant = l.photos ?? [];
-                const remplace = (l.piecesPrises ?? []).includes(papier) || avant.some((y) => y.type === papier);
-                return { ...l, photos: [...avant.filter((y) => y.type !== papier || !!y.ligne), nouveauPapier(papier, d, remplace ? { remplace } : {})] };
-              }),
-            }));
-            setVue(null);
-          }}
-        />
-      )}
-      {erreur && <p className="text-[13px] text-rouge-700">{erreur}</p>}
+      <div className="space-y-2">
+        {choix.map((x) => (
+          <CartePapier key={x.code} piece={x} ligne={ligne} setEtat={setEtat} />
+        ))}
+      </div>
       {photos.length > 0 && (
         <ul className="flex flex-wrap gap-3">
           {photos.map((x) => (
             <li key={x.cle} className="w-24 space-y-1 text-[11px]">
-              <ImagePapierPris cle={x.cle} alt={libelle(x.type)} className="h-20 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
+              <ImagePapierPris petite cle={x.cle} alt={libelle(x.type)} className="h-20 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
               <div className="leading-tight text-zinc-600">
                 {libelle(x.type)}
                 {x.ligne ? ` · n° ${x.ligne}` : ""}
                 {x.pages ? ` · ${x.pages} page${x.pages > 1 ? "s" : ""}` : ""}
               </div>
               {x.erreur ? <div className="text-rouge-700">{x.erreur}</div> : <div className="text-or-700">à envoyer</div>}
-              <button type="button" className="cursor-pointer text-rouge-600 underline" onClick={() => majPhotos((l) => l.filter((y) => y.cle !== x.cle))}>
+              <button type="button" className="cursor-pointer text-rouge-600 underline" onClick={() => oterPhoto(setEtat, ligne.cle, x.cle)}>
                 Retirer
               </button>
             </li>
           ))}
         </ul>
       )}
-      {plein && <p className="text-[12px] text-zinc-500">6 photos au plus par agent : envoyez avant d’en prendre d’autres.</p>}
     </div>
   );
 }
@@ -7428,7 +7684,7 @@ function EcranFiche({ titre, position, fermer, precedent, suivant, enregistrer, 
 
 /**
  * Le contenu de la fiche d'un agent, une étape à la fois (18/12/2026) : présence et statut, chaque
- * partie de la fiche, les photos des papiers, puis « Vérifier et enregistrer » (ce qui reste vide,
+ * partie de la fiche avec ses papiers, puis « Vérifier et enregistrer » (ce qui reste vide,
  * annuler la saisie, retirer la ligne).
  */
 function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens }: { l: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean; etapes: EtapeFiche[]; n: number; aller: (i: number) => void; sens: "suivante" | "precedente" }) {
@@ -7444,8 +7700,10 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
     const aRemplir = manques && !l.valeurs[c.code] && obligatoire(c, l);
     const Boite = estComposee(c) || c.code === "FONCTION_STRUCTURE" ? "div" : "label";
     const aide = aideCase(c, l, outils.lieu);
+    const papiers = etape.papiers.filter((x) => x.apres === c.code);
     return (
-      <Boite key={c.code} className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
+      <div key={c.code} className="space-y-2">
+      <Boite className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
         {libelleCase(c, l)}
         {aRemplir && " · à remplir"}
         {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
@@ -7457,6 +7715,11 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
           </span>
         )}
       </Boite>
+      {/* Le papier qui prouve cette rubrique, juste dessous (20/12/2026) */}
+      {papiers.map((x) => (
+        <CartePapier key={x.piece.code} piece={x.piece} ligne={l} setEtat={setEtat} />
+      ))}
+      </div>
     );
   };
   const sousTitre =
@@ -7478,8 +7741,10 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
         {etape.code === "PRESENCE" && <EtapePresence l={l} etat={etat} setEtat={setEtat} homonyme={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))} />}
         {/* Son bureau, puis ce qu'il y fait : la fonction dépend de l'endroit (19/12/2026) */}
         {etape.code === "S:POSTE" && <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />}
+        <PapiersEnTete pieces={etape.papiers.filter((x) => x.apres === "haut").map((x) => x.piece)} ligne={l} setEtat={setEtat} />
         {etape.colonnes.length > 0 && <div className="space-y-4">{etape.colonnes.map(rubrique)}</div>}
-        {etape.code === "PIECES" && <PhotosPieces ligne={l} setEtat={setEtat} pieces={piecesDe(p)} />}
+        {etape.code !== "PIECES" && etape.papiers.filter((x) => !x.apres).map((x) => <CartePapier key={x.piece.code} piece={x.piece} ligne={l} setEtat={setEtat} />)}
+        {etape.code === "PIECES" && <PhotosPieces ligne={l} setEtat={setEtat} pieces={piecesDe(p)} seulement={etape.papiers.map((x) => x.piece)} />}
         {etape.code === "FIN" && (
           <>
             {l.erreur && !l.semblables?.length && <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[14px] text-rouge-800">{l.erreur}</p>}
@@ -7505,6 +7770,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
                 </li>
               ))}
             </ul>
+            <RappelPapiers etapes={etapes} ligne={l} aller={aller} />
             {m > 0 && m <= 5 && <p className="text-[13px] text-or-800">Il manque : {ceQuiManque(p, l)}.</p>}
             {faux.length > 0 && <p className="text-[13px] text-rouge-700">À revoir : {faux.join(", ")}.</p>}
             <p className="flex items-start gap-1.5 text-[13px] text-zinc-500">

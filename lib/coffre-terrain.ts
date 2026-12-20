@@ -126,6 +126,64 @@ const dechiffrer = (cle: CryptoKey, c: Chiffre) => crypto.subtle.decrypt({ name:
 
 /* ------------------------------ État en mémoire ------------------------------ */
 
+/* ------------------------------ Une seule fenêtre à la fois ------------------------------ */
+/*
+ * L'application installée et un onglet du navigateur lisent le même coffre, chacun avec sa copie en
+ * mémoire : le dernier à écrire effaçait la saisie de l'autre (20/12/2026). La fenêtre qui s'ouvre
+ * prend la main ; l'autre écrit tout ce qu'elle a, se ferme, et le dit.
+ */
+const MAIN = "dgrhas-terrain";
+/** Événement : le coffre vient d'être ouvert dans une autre fenêtre. */
+export const OUVERT_AILLEURS = "dgrhas:ouvert-ailleurs";
+let lacher: (() => void) | null = null;
+let prise: Promise<void> | null = null;
+let canal: BroadcastChannel | null = null;
+
+/** Tenir le verrou tant que la fenêtre est ouverte (faux : une autre le tient encore). */
+const tenir = (options: LockOptions) =>
+  new Promise<boolean>((ok) => {
+    let tenu = false;
+    navigator.locks
+      .request(MAIN, options, (v) => {
+        ok((tenu = !!v));
+        return v ? new Promise<void>((fin) => (lacher = fin)) : undefined;
+      })
+      // (pris par une autre fenêtre pendant que celle-ci dormait : plus rien ne s'écrit d'ici)
+      .catch(() => (tenu ? fermerIci() : ok(false)));
+  });
+function prendreLaMain(): Promise<void> {
+  if (typeof window === "undefined" || !navigator.locks || typeof BroadcastChannel === "undefined") return Promise.resolve();
+  prise ??= (async () => {
+    if (!canal) {
+      canal = new BroadcastChannel(MAIN);
+      canal.onmessage = () => void vider().then(fermerIci);
+    }
+    if (await tenir({ ifAvailable: true })) return;
+    canal.postMessage("ouvre");
+    const assez = new AbortController();
+    const t = setTimeout(() => assez.abort(), 8000);
+    const eu = await tenir({ signal: assez.signal });
+    clearTimeout(t);
+    if (!eu) await tenir({ steal: true });
+  })();
+  return prise;
+}
+function laisserLaMain() {
+  lacher?.();
+  lacher = null;
+  prise = null;
+}
+function fermerIci() {
+  const ouvert = !!cleDonnees;
+  cleDonnees = null;
+  brute = null;
+  memoire.clear();
+  imagesEnMemoire.clear();
+  laisserLaMain();
+  if (ouvert) window.dispatchEvent(new Event(OUVERT_AILLEURS));
+  prevenir();
+}
+
 let cleDonnees: CryptoKey | null = null;
 let brute: Uint8Array | null = null;
 const memoire = new Map<string, unknown>();
@@ -173,8 +231,17 @@ export function lire<T>(cle: string): T | null {
 /** Les clés du coffre qui commencent ainsi (« ecole: »…). */
 export const cles = (prefixe: string) => [...memoire.keys()].filter((k) => k.startsWith(prefixe));
 
-/** Écrire (null efface) : la mémoire tout de suite, l'appareil (chiffré) peu après. */
-export function ecrire(cle: string, v: unknown) {
+/** Un texte est en train d'être tapé (pas un bouton, une liste ou une case à cocher). */
+const enTrainDeTaper = () => {
+  const a = document.activeElement;
+  return a instanceof HTMLTextAreaElement || (a instanceof HTMLInputElement && !["button", "checkbox", "file", "radio"].includes(a.type));
+};
+/**
+ * Écrire (null efface) : la mémoire tout de suite, l'appareil (chiffré) peu après. `geste` : la personne
+ * vient d'enregistrer, de toucher, de scanner : écrit aussitôt. Dans un lycée de 600 agents, un enfant
+ * ajouté puis la page rechargée dans la seconde était perdu (20/12/2026).
+ */
+export function ecrire(cle: string, v: unknown, geste = false) {
   if (!cleDonnees || gele) return;
   if (v === null || v === undefined) memoire.delete(cle);
   else memoire.set(cle, v);
@@ -183,7 +250,7 @@ export function ecrire(cle: string, v: unknown) {
   // quitter l'application écrit tout de suite)
   enAttente.set(
     cle,
-    setTimeout(() => void enregistrer(cle), (tailles.get(cle) ?? 0) > 300_000 ? 1000 : 250),
+    setTimeout(() => void enregistrer(cle), geste && !enTrainDeTaper() ? 20 : (tailles.get(cle) ?? 0) > 300_000 ? 1000 : 250),
   );
 }
 /** Le poids du dernier enregistrement de chaque clé, en caractères. */
@@ -269,15 +336,19 @@ export async function lireImage(cle: string): Promise<ImagePapier | null> {
  */
 let sansFiche = new Set<string>();
 export async function nettoyerImages(servent: () => Set<string>) {
+  const k = cleDonnees;
+  if (!k || gele) return;
   try {
     const sur = (await requete<IDBValidKey[]>(DONNEES, "readonly", (s) => s.getAllKeys(IDBKeyRange.bound(PIECE, APRES_PIECE)))).map((k) => String(k).slice(PIECE.length));
+    // (fermé entre-temps : les fiches ne sont plus en mémoire, toutes les images sembleraient inutiles)
+    if (cleDonnees !== k) return;
     const gardees = servent();
     const libres = new Set([...sur, ...imagesEnMemoire.keys()].filter((k) => !gardees.has(k)));
     const finies = [...libres].filter((k) => sansFiche.has(k));
     sansFiche = libres;
-    for (const k of finies) {
-      imagesEnMemoire.delete(k);
-      await requete(DONNEES, "readwrite", (s) => s.delete(PIECE + k));
+    for (const x of finies) {
+      imagesEnMemoire.delete(x);
+      await requete(DONNEES, "readwrite", (s) => s.delete(PIECE + x));
     }
   } catch {
     /* refait à la prochaine synchronisation */
@@ -390,6 +461,7 @@ export const codeAcceptable = (c: string) => c.trim().length >= 6;
 /** Premier usage : le recenseur choisit son code ; le coffre est créé et ouvert. */
 export async function creer(code: string, utilisateur: string, identifiant: string) {
   if (!codeAcceptable(code)) throw new Error("Le code doit avoir au moins 6 chiffres.");
+  await prendreLaMain();
   const sel = aleatoire(16);
   brute = aleatoire(32);
   const cleCode = await cleDuCode(code.trim(), sel, TOURS);
@@ -421,6 +493,7 @@ export async function ouvrirAvecCode(code: string): Promise<{ ok: true } | { ok:
     return { ok: false, restants: ESSAIS_MAX - essais };
   }
   if (m.essais) await ecrireMeta({ ...m, essais: 0 });
+  await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;
   await chargerTout(cleDonnees);
@@ -465,6 +538,7 @@ export async function ouvrirAvecSecours(cleB64: string) {
     throw new Error("La clé de secours ne correspond pas à cet appareil : appelez la DGRHAS.");
   }
   await ecrireMeta({ ...m, essais: 0 });
+  await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;
   await chargerTout(cleDonnees);
@@ -552,6 +626,7 @@ export async function reprendre(utilisateur: string): Promise<boolean> {
     await oublierReprise();
     return false;
   }
+  await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;
   await chargerTout(cleDonnees);
@@ -568,6 +643,7 @@ export async function verrouiller() {
   brute = null;
   memoire.clear();
   imagesEnMemoire.clear();
+  laisserLaMain();
   // (après : plus rien ne peut la recréer, la clé n'est plus en mémoire)
   await oublierReprise();
   prevenir();
@@ -811,6 +887,7 @@ export async function ouvrirAvecEmpreinte() {
     brute = new Uint8Array(await dechiffrer(await cleBrute(secret), e));
   }
   if (m.essais) await ecrireMeta({ ...m, essais: 0 });
+  await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;
   await chargerTout(cleDonnees);

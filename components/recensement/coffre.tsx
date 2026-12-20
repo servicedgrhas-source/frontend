@@ -19,6 +19,7 @@ type Etat =
   | { e: "oubli"; identifiant: string; secours: boolean }
   | { e: "nouveauCode" }
   | { e: "autre"; identifiant: string }
+  | { e: "ailleurs" }
   | { e: "efface"; pourquoi: string; fermer: boolean }
   | { e: "ouvert" };
 
@@ -87,6 +88,8 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
     // Mission arrêtée pendant que le coffre est fermé : l'écran le dit
     const aEffacer = () => void relire();
     window.addEventListener(APPAREIL_A_EFFACER, aEffacer);
+    const ailleurs = () => setEtat({ e: "ailleurs" });
+    window.addEventListener(coffre.OUVERT_AILLEURS, ailleurs);
     // Verrouillé après 5 minutes sans être regardé (appareil posé, oublié, pris) ; moins : rien à retaper
     let cache = 0;
     const vu = () => {
@@ -110,6 +113,7 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
     return () => {
       window.removeEventListener(APPAREIL_EFFACE, efface);
       window.removeEventListener(APPAREIL_A_EFFACER, aEffacer);
+      window.removeEventListener(coffre.OUVERT_AILLEURS, ailleurs);
       document.removeEventListener("visibilitychange", vu);
       clearInterval(regarde);
       window.removeEventListener("pagehide", auRevoir);
@@ -154,6 +158,18 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
         {proposerEmpreinte && <ProposerEmpreinte fermer={() => setProposerEmpreinte(false)} />}
         {children}
       </>
+    );
+
+  // L'application installée et un onglet du navigateur : une seule fenêtre travaille à la fois
+  if (etat.e === "ailleurs")
+    return cadre(
+      "Ouvert dans une autre fenêtre",
+      <>
+        <p>Le recensement est ouvert dans une autre fenêtre de cet appareil. Ce que vous avez saisi ici est gardé.</p>
+        <Bouton variante="principal" chargement={occupe} onClick={() => void agir(relire)}>
+          Continuer ici
+        </Bouton>
+      </>,
     );
 
   // Code oublié : le mot de passe du compte (avec le réseau) rouvre les données

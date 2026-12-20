@@ -7,7 +7,7 @@
 const VERSION = "sigrhas-3";
 const PAGE_TERRAIN = "/recensement/terrain";
 /** Les outils lourds (le scanner de documents, OpenCV) : gardés à part, pris une fois avec la base. */
-const OUTILS = "sigrhas-outils-4"; // (changer le numéro reprend les outils : leurs en-têtes sont gardés avec eux)
+const OUTILS = "sigrhas-outils-6"; // (changer le numéro reprend les outils : leurs en-têtes sont gardés avec eux)
 
 self.addEventListener("install", (e) => {
   self.skipWaiting();

@@ -13,7 +13,7 @@ export type Point = { x: number; y: number };
 
 const FICHIERS = ["/outils/scanner-travailleur.js", "/outils/opencv-4.10.0.js"];
 // (le même nom que dans sw.js ; changer le numéro reprend les outils)
-const CACHE = "sigrhas-outils-4";
+const CACHE = "sigrhas-outils-6";
 
 /** Prendre l'outil sur l'appareil (avec la base) : rien si déjà là. */
 export async function garderScanner(): Promise<boolean> {
@@ -30,6 +30,17 @@ export async function garderScanner(): Promise<boolean> {
 
 let travailleur: Worker | null = null;
 let suivant = 1;
+let repos: ReturnType<typeof setTimeout> | undefined;
+/** Sans travail depuis une minute et demie, l'outil est fermé : il rend sa mémoire au téléphone (20/12/2026). */
+function arreterOutil() {
+  clearTimeout(repos);
+  travailleur?.terminate();
+  travailleur = null;
+  pret = null;
+  const restants = [...attentes.values()];
+  attentes.clear();
+  for (const a of restants) a.ko(new Error("Le scanner n’a pas répondu."));
+}
 const attentes = new Map<number, { ok: (v: Record<string, unknown>) => void; ko: (e: Error) => void }>();
 
 function appeler(type: string, donnees: Record<string, unknown> = {}, transfert: Transferable[] = []): Promise<Record<string, unknown>> {
@@ -50,8 +61,29 @@ function appeler(type: string, donnees: Record<string, unknown> = {}, transfert:
     };
   }
   const id = suivant++;
-  return new Promise((ok, ko) => {
-    attentes.set(id, { ok, ko });
+  clearTimeout(repos);
+  return new Promise<Record<string, unknown>>((ok, ko) => {
+    // (un téléphone à court de mémoire arrête l'outil sans prévenir : on n'attend pas sans fin)
+    const trop = setTimeout(() => {
+      attentes.delete(id);
+      ko(new Error("Le scanner n’a pas répondu."));
+      arreterOutil();
+    }, 60_000);
+    const fini = () => {
+      clearTimeout(trop);
+      clearTimeout(repos);
+      if (!attentes.size) repos = setTimeout(arreterOutil, 90_000);
+    };
+    attentes.set(id, {
+      ok: (v) => {
+        fini();
+        ok(v);
+      },
+      ko: (e) => {
+        fini();
+        ko(e);
+      },
+    });
     travailleur!.postMessage({ id, type, ...donnees }, transfert);
   });
 }
@@ -78,52 +110,105 @@ export async function enCanevas(f: Blob, max: number): Promise<HTMLCanvasElement
   return c;
 }
 
+/** Une image déjà prête (adresse « data: ») dans un canevas ; la sécurité du site interdit de la lire avec « fetch ». */
+export async function canevasDe(image: string): Promise<HTMLCanvasElement> {
+  const img = new Image();
+  img.src = image;
+  await img.decode();
+  const c = document.createElement("canvas");
+  c.width = img.naturalWidth;
+  c.height = img.naturalHeight;
+  c.getContext("2d")!.drawImage(img, 0, 0);
+  return c;
+}
+
+/** Une copie plus petite (le grand côté à « max » points). */
+export function reduire(c: HTMLCanvasElement, max: number): HTMLCanvasElement {
+  const k = Math.min(1, max / Math.max(c.width, c.height));
+  const p = document.createElement("canvas");
+  p.width = Math.max(1, Math.round(c.width * k));
+  p.height = Math.max(1, Math.round(c.height * k));
+  const g = p.getContext("2d")!;
+  g.imageSmoothingQuality = "high";
+  g.drawImage(c, 0, 0, p.width, p.height);
+  return p;
+}
+
+/** Le détail gardé de la photo : moins sur un téléphone qui a peu de mémoire (20/12/2026). */
+export function detailPhoto(): number {
+  const go = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  return go === undefined ? 2400 : go <= 2 ? 2000 : go <= 3 ? 2400 : 2800;
+}
+
 const imageDe = (c: HTMLCanvasElement) => c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
 
-/** Les coins de la feuille dans la photo (null : pas trouvés, on prend presque toute la photo). */
+/** Les coins de la feuille dans la photo (null : pas trouvés, on prend toute la photo). */
 export async function trouverFeuille(photo: HTMLCanvasElement): Promise<Point[] | null> {
-  const k = Math.min(1, 600 / Math.max(photo.width, photo.height));
-  const petit = document.createElement("canvas");
-  petit.width = Math.round(photo.width * k);
-  petit.height = Math.round(photo.height * k);
-  petit.getContext("2d")!.drawImage(photo, 0, 0, petit.width, petit.height);
+  const petit = reduire(photo, 600);
+  const k = petit.width / photo.width;
   const r = await appeler("detecter", { image: imageDe(petit) });
   const coins = r.coins as Point[] | null;
   return coins ? coins.map((p) => ({ x: p.x / k, y: p.y / k })) : null;
 }
 
-/** Les coins par défaut : la photo entière, un peu en retrait. */
-export const coinsParDefaut = (c: HTMLCanvasElement): Point[] => {
-  const m = Math.round(Math.min(c.width, c.height) * 0.04);
-  return [
-    { x: m, y: m },
-    { x: c.width - m, y: m },
-    { x: c.width - m, y: c.height - m },
-    { x: m, y: c.height - m },
-  ];
-};
+/** Les coins par défaut : la photo entière (en retrait, une feuille qui la remplit perdait ses bords). */
+export const coinsParDefaut = (c: HTMLCanvasElement): Point[] => [
+  { x: 0, y: 0 },
+  { x: c.width, y: 0 },
+  { x: c.width, y: c.height },
+  { x: 0, y: c.height },
+];
 
-/** Couper, redresser, nettoyer : la page « comme scannée ». */
-export async function redresserPage(photo: HTMLCanvasElement, coins: Point[]): Promise<HTMLCanvasElement> {
+export interface PageRedressee {
+  canevas: HTMLCanvasElement;
+  /** La photo paraît floue, ou trop sombre : à vérifier avant de la garder. */
+  doute: "floue" | "sombre" | null;
+}
+
+/** Couper, redresser, nettoyer : la page « comme scannée » (brut : sans nettoyage, la photo telle quelle). */
+export async function redresserPage(photo: HTMLCanvasElement, coins: Point[], brut = false): Promise<PageRedressee> {
   const img = imageDe(photo);
-  const r = await appeler("redresser", { image: img, coins }, [img.data.buffer]);
+  // Un cheveu à l'intérieur de la feuille (un demi pour cent) : la table ne dessine plus de trait autour.
+  // Un coin posé sur le bord de la photo y reste : la feuille continue peut-être au-delà
+  const [mx, my] = [coins.reduce((s, p) => s + p.x, 0) / 4, coins.reduce((s, p) => s + p.y, 0) / 4];
+  const auBord = (p: Point) => p.x < 3 || p.y < 3 || p.x > photo.width - 3 || p.y > photo.height - 3;
+  const dedans = coins.map((p) => (auBord(p) ? p : { x: p.x + (mx - p.x) * 0.01, y: p.y + (my - p.y) * 0.01 }));
+  const r = await appeler("redresser", { image: img, coins: dedans, brut }, [img.data.buffer]);
   const sortie = r.image as ImageData;
   const c = document.createElement("canvas");
   c.width = sortie.width;
   c.height = sortie.height;
   c.getContext("2d")!.putImageData(sortie, 0, 0);
-  return c;
+  const { nettete, clarte } = r as { nettete?: number; clarte?: number };
+  return { canevas: c, doute: (clarte ?? 255) < 60 ? "sombre" : (nettete ?? 1) < 0.028 ? "floue" : null };
 }
 
-/** Une page tournée d'un quart de tour (à droite). */
-export function tourner(c: HTMLCanvasElement): HTMLCanvasElement {
+/** Sans l'outil, ou s'il n'y arrive pas : la photo coupée au plus près des coins. */
+export function couperPhoto(photo: HTMLCanvasElement, coins: Point[]): HTMLCanvasElement {
+  const xs = coins.map((p) => p.x);
+  const ys = coins.map((p) => p.y);
+  const [x, y] = [Math.max(0, Math.min(...xs)), Math.max(0, Math.min(...ys))];
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(Math.min(photo.width, Math.max(...xs)) - x));
+  c.height = Math.max(1, Math.round(Math.min(photo.height, Math.max(...ys)) - y));
+  c.getContext("2d")!.drawImage(photo, -x, -y);
+  return reduire(c, 1700);
+}
+
+/** Une vignette légère : montrée à la place de la page entière, elle est nette et ne pèse rien en mémoire. */
+export const vignette = async (image: string) => reduire(reduire(await canevasDe(image), 500), 160).toDataURL("image/jpeg", 0.7);
+
+/** Une copie tournée de « tour » quarts de tour (vers la droite). */
+export function tourner(c: HTMLCanvasElement, tour: number): HTMLCanvasElement {
+  if (!(tour % 4)) return c;
   const t = document.createElement("canvas");
-  t.width = c.height;
-  t.height = c.width;
+  const debout = tour % 2 === 0;
+  t.width = debout ? c.width : c.height;
+  t.height = debout ? c.height : c.width;
   const g = t.getContext("2d")!;
-  g.translate(t.width, 0);
-  g.rotate(Math.PI / 2);
-  g.drawImage(c, 0, 0);
+  g.translate(t.width / 2, t.height / 2);
+  g.rotate((tour * Math.PI) / 2);
+  g.drawImage(c, -c.width / 2, -c.height / 2);
   return t;
 }
 
@@ -142,9 +227,10 @@ const enBase64 = (o: Uint8Array) => {
 
 /**
  * Le PDF des pages (A4, chaque page posée entière au milieu ; une page couchée donne une feuille
- * couchée). Écrit à la main : des images JPEG telles quelles (DCTDecode), sans bibliothèque.
+ * couchée). Écrit à la main : des images JPEG telles quelles (DCTDecode), sans bibliothèque. Une page
+ * tournée l'est par le PDF, sans refaire son image (« tour » : quarts de tour vers la droite).
  */
-export function pdfDesPages(pages: { jpeg: string; largeur: number; hauteur: number }[]): string {
+export function pdfDesPages(pages: { jpeg: string; largeur: number; hauteur: number; tour?: number }[]): string {
   const morceaux: Uint8Array[] = [];
   const decalages: number[] = [];
   let taille = 0;
@@ -165,11 +251,20 @@ export function pdfDesPages(pages: { jpeg: string; largeur: number; hauteur: num
   objet(1, "<< /Type /Catalog /Pages 2 0 R >>");
   objet(2, `<< /Type /Pages /Count ${n} /Kids [${pages.map((_, i) => `${feuille(i)} 0 R`).join(" ")}] >>`);
   pages.forEach((p, i) => {
-    const couchee = p.largeur > p.hauteur;
-    const [pl, ph] = couchee ? [841.89, 595.28] : [595.28, 841.89];
-    const k = Math.min(pl / p.largeur, ph / p.hauteur);
-    const [l, h] = [p.largeur * k, p.hauteur * k];
-    const dessin = `q ${l.toFixed(2)} 0 0 ${h.toFixed(2)} ${((pl - l) / 2).toFixed(2)} ${((ph - h) / 2).toFixed(2)} cm /Im0 Do Q`;
+    const tour = (p.tour ?? 0) % 4;
+    const [vl, vh] = tour % 2 ? [p.hauteur, p.largeur] : [p.largeur, p.hauteur];
+    const [pl, ph] = vl > vh ? [841.89, 595.28] : [595.28, 841.89];
+    const k = Math.min(pl / vl, ph / vh);
+    const [l, h] = [vl * k, vh * k];
+    const [x, y] = [(pl - l) / 2, (ph - h) / 2];
+    // (où va l'image : droite, un quart à droite, retournée, un quart à gauche)
+    const place = [
+      [l, 0, 0, h, x, y],
+      [0, -h, l, 0, x, y + h],
+      [-l, 0, 0, -h, x + l, y + h],
+      [0, h, -l, 0, x + l, y],
+    ][tour];
+    const dessin = `q ${place.map((v) => v.toFixed(2)).join(" ")} cm /Im0 Do Q`;
     objet(feuille(i), `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pl} ${ph}] /Resources << /XObject << /Im0 ${feuille(i) + 2} 0 R >> >> /Contents ${feuille(i) + 1} 0 R >>`);
     objet(feuille(i) + 1, `<< /Length ${dessin.length} >>\nstream\n${dessin}\nendstream`);
     const img = octets(p.jpeg);
