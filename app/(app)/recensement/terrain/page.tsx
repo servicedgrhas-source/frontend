@@ -9,7 +9,7 @@ import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terr
 import { aChoisirEnRomains, CaseOuvrir, ChoixAnnee, ChoixDate, ChoixListe, ChoixRomain, enRomains, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
 import { BoutonsAppareil, CoffreTerrain } from "@/components/recensement/coffre";
@@ -21,7 +21,7 @@ import { CYCLES } from "@/lib/ecoles";
 import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
 import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
 import { accesDonne } from "@/lib/espaces";
-import { cles, ecrire, effacerTout, fixerEffacement, lire, noterEnAttente, noterServeur, surAvantEffacement } from "@/lib/coffre-terrain";
+import { cles, ecrire, effacerTout, fixerEffacement, garderImage, lire, lireImage, nettoyerImages, noterEnAttente, noterServeur, reglerRangement, surAvantEffacement } from "@/lib/coffre-terrain";
 import { emailFaux, matriculeFaux } from "@/lib/controles-saisie";
 import { ecrireReference, lireReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
@@ -228,14 +228,15 @@ interface TypePiece {
   /** Une par ligne de cette rubrique (enfants, affectations) : elle se scanne devant sa ligne. */
   nombreSelon?: string | null;
 }
-/** La photo d'une pièce prise sur place, chiffrée sur l'appareil jusqu'à l'envoi. */
+/**
+ * La photo d'une pièce prise sur place, chiffrée sur l'appareil jusqu'à l'envoi. Ici, seulement sa
+ * trace : l'image (et le PDF d'un document scanné) est rangée à part dans le coffre, lue au moment de
+ * la montrer ou de l'envoyer. Dans la fiche, elle était réécrite à chaque lettre tapée (19/12/2026).
+ */
 interface PhotoPiece {
   cle: string;
   type: string;
-  /** L'image réduite (JPEG), en texte (un document scanné : sa première page). */
-  image: string;
-  /** Document scanné (plusieurs pages, 15/12/2026) : le PDF, en texte, et son nombre de pages. */
-  pdf?: string;
+  /** Document scanné : son nombre de pages. */
   pages?: number;
   /** La ligne que la pièce concerne (1 = le premier enfant, la première affectation). */
   ligne?: number;
@@ -470,14 +471,31 @@ interface EcoleListe {
 }
 
 // Tout ce que la mission garde est dans le coffre chiffré de l'appareil (lib/coffre-terrain)
-const ecolesTelechargees = (): { id: number; nom: string; enAttente: number; le: string; terminee: boolean; aCorriger: number; vus: number; agents: number }[] => {
-  const l: { id: number; nom: string; enAttente: number; le: string; terminee: boolean; aCorriger: number; vus: number; agents: number }[] = [];
+interface ResumeEcole {
+  id: number;
+  nom: string;
+  enAttente: number;
+  le: string;
+  terminee: boolean;
+  aCorriger: number;
+  vus: number;
+  agents: number;
+}
+// (gardé tant que l'école n'a pas changé : une mission a des centaines d'écoles, ce compte revient sans cesse)
+const resumes = new WeakMap<Etat, ResumeEcole>();
+function resumeEcole(e: Etat): ResumeEcole {
+  const deja = resumes.get(e);
+  if (deja) return deja;
+  const agents = e.lignes.filter((x) => !x.aussi);
+  const r = { id: e.paquet.ecole.id, nom: e.paquet.ecole.nom, enAttente: nombreEnAttente(e), le: e.paquet.telechargeLe, terminee: ecoleTerminee(e), aCorriger: e.lignes.filter(enRouge).length + (e.refus?.length ?? 0), vus: agents.filter(vu).length, agents: agents.length };
+  resumes.set(e, r);
+  return r;
+}
+const ecolesTelechargees = (): ResumeEcole[] => {
+  const l: ResumeEcole[] = [];
   for (const k of cles("ecole:")) {
     const e = lire<Etat>(k);
-    if (e) {
-      const agents = e.lignes.filter((x) => !x.aussi);
-      l.push({ id: e.paquet.ecole.id, nom: e.paquet.ecole.nom, enAttente: nombreEnAttente(e), le: e.paquet.telechargeLe, terminee: ecoleTerminee(e), aCorriger: e.lignes.filter(enRouge).length + (e.refus?.length ?? 0), vus: agents.filter(vu).length, agents: agents.length });
-    }
+    if (e) l.push(resumeEcole(e));
   }
   // D'abord celles à corriger ou à envoyer, puis les commencées, puis les autres ; les terminées à la fin
   const rang = (x: (typeof l)[number]) => (x.aCorriger ? 0 : x.enAttente ? 1 : x.terminee ? 4 : x.vus ? 2 : 3);
@@ -603,7 +621,23 @@ function apresEnvoi(l: Ligne, r: { id?: number }, s: Ligne): Ligne {
   };
 }
 const changees = (l: Ligne) => Object.keys(l.valeurs).filter((k) => (l.valeurs[k] ?? "") !== (l.origine[k] ?? ""));
-const aEnvoyer = (e: Pick<Etat, "lignes">) => e.lignes.filter((l) => !l.brouillon && (l.nouveau || l.rattacher || !!l.presence || (l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || (l.bureau !== undefined && !!l.agentId) || l.statut !== l.statutOrigine || changees(l).length));
+/**
+ * Une ligne ne change jamais sur place : chaque saisie en fait une nouvelle. Ce qu'on en déduit est donc
+ * gardé avec elle, et une lettre tapée dans une fiche ne refait le calcul que pour cette fiche (19/12/2026 :
+ * avant, pour les 600 agents d'un lycée, plusieurs fois).
+ */
+function parObjet<T extends object, R>(f: (x: T) => R): (x: T) => R {
+  const m = new WeakMap<T, { r: R }>();
+  return (x) => {
+    let v = m.get(x);
+    if (!v) m.set(x, (v = { r: f(x) }));
+    return v.r;
+  };
+}
+/** Son nom et son matricule, prêts pour la recherche. */
+const ligneCherchable = parObjet((l: Ligne) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) }));
+const ligneAEnvoyer = parObjet((l: Ligne) => !l.brouillon && (!!l.nouveau || !!l.rattacher || !!l.presence || (!!l.aVerifier && !l.aVerifierEnvoye && !!l.agentId) || (l.bureau !== undefined && !!l.agentId) || l.statut !== l.statutOrigine || changees(l).length > 0));
+const aEnvoyer = (e: Pick<Etat, "lignes">) => e.lignes.filter(ligneAEnvoyer);
 /** Ce que le serveur reçoit pour les lignes d'une école (« Envoyer », et l'envoi avant effacement). */
 const modificationsDe = (e: Etat) =>
   aEnvoyer(e).map((l) => {
@@ -817,6 +851,68 @@ function changerInfra(e: Etat, c: ChangementInfra): Etat {
  * du début : un bâtiment, une unité, une position notés pendant l'envoi disparaissaient.
  */
 let relireOuverte: (() => void) | null = null;
+
+/** Ce que toutes les écoles partagent (les rubriques et leurs listes) : gardé une seule fois sur l'appareil. */
+type Commun = Pick<Paquet, "colonnes" | "statuts" | "referentiels" | "pieces">;
+const COMMUN = ["colonnes", "statuts", "referentiels", "pieces"] as const;
+/** Le texte d'une ligne ou d'un paquet inchangé n'est pas refait : une lettre tapée ne coûte que sa ligne. */
+const enJson = parObjet((o: object) => JSON.stringify(o));
+const sansCommun = (p: object) => Object.fromEntries(Object.entries(p).filter(([k]) => !(COMMUN as readonly string[]).includes(k)));
+const paquetLeger = parObjet((p: Paquet) => JSON.stringify(sansCommun(p)));
+reglerRangement({
+  dAbord: ["base:colonnes"],
+  texte: (cle, v) => {
+    if (/^base:\d+$/.test(cle)) return JSON.stringify(sansCommun(v as object));
+    if (!cle.startsWith("ecole:")) return JSON.stringify(v);
+    const { paquet, lignes, ...reste } = v as Etat;
+    // (seulement ce qui est bien la copie commune : un paquet plus ancien ou plus récent garde le sien)
+    const c = lire<Commun>("base:colonnes");
+    const partage = !!c && COMMUN.every((k) => paquet[k] === c[k]);
+    const r = JSON.stringify(reste);
+    return `{"paquet":${partage ? paquetLeger(paquet) : enJson(paquet)},"lignes":[${lignes.map(enJson).join(",")}]${r === "{}" ? "}" : `,${r.slice(1)}`}`;
+  },
+  relire: (cle, v) => {
+    if (/^base:\d+$/.test(cle)) return COMMUN.some((k) => k in (v as object)) ? { v: sansCommun(v as object), reecrire: true } : { v };
+    if (!cle.startsWith("ecole:")) return { v };
+    const e = v as Etat;
+    const c = lire<Commun>("base:colonnes");
+    let reecrire = false;
+    if (!e.paquet.colonnes) Object.assign(e.paquet, c ?? { colonnes: [], statuts: [] });
+    else if (c && COMMUN.every((k) => JSON.stringify(e.paquet[k]) === enCommun(c, k))) {
+      for (const k of COMMUN) Object.assign(e.paquet, { [k]: c[k] });
+      reecrire = true;
+    }
+    // Photos prises avant le 19/12/2026 : l'image était dans la fiche, elle va à part
+    for (const l of e.lignes)
+      for (const x of (l.photos ?? []) as (PhotoPiece & { image?: string; pdf?: string })[])
+        if (x.image) {
+          garderImage(x.cle, { image: x.image, pdf: x.pdf });
+          delete x.image;
+          delete x.pdf;
+          reecrire = true;
+        }
+    return { v: e, reecrire };
+  },
+});
+/** Les rubriques et leurs listes reçues du serveur. Pareilles qu'avant : rien à réécrire (false). */
+function poserCommun(c: Commun): boolean {
+  const neuf: Commun = { colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces };
+  const avant = lire<Commun>("base:colonnes");
+  if (avant && COMMUN.every((k) => JSON.stringify(neuf[k]) === enCommun(avant, k))) return false;
+  ecrire("base:colonnes", neuf);
+  for (const k of cles("ecole:")) {
+    const e = lire<Etat>(k);
+    if (e) changerEtat(e.paquet.ecole.id, (x) => ({ ...x, paquet: { ...x.paquet, ...neuf } }));
+  }
+  return true;
+}
+/** Le texte de la partie commune, fait une fois (il sert à comparer des centaines d'écoles). */
+const textesCommuns = new WeakMap<Commun, Map<string, string | undefined>>();
+function enCommun(c: Commun, k: (typeof COMMUN)[number]) {
+  let m = textesCommuns.get(c);
+  if (!m) textesCommuns.set(c, (m = new Map(COMMUN.map((x) => [x, JSON.stringify(c[x])]))));
+  return m.get(k);
+}
 function changerEtat(id: number, f: (e: Etat) => Etat) {
   const k = `ecole:${id}`;
   const e = lire<Etat>(k);
@@ -991,7 +1087,10 @@ async function envoyerPhotos(e: Etat) {
     fd.append("ecoleId", String(e.paquet.ecole.id));
     if (ph.ligne) fd.append("ligne", String(ph.ligne));
     if (ph.remplace) fd.append("remplace", "1");
-    fd.append("fichier", ph.pdf ? new File([enOctets(ph.pdf)], `piece-${ph.cle}.pdf`, { type: "application/pdf" }) : new File([enOctets(ph.image)], `piece-${ph.cle}.jpg`, { type: "image/jpeg" }));
+    // (l'image est lue à l'instant de partir : six en mémoire au plus, pas toutes)
+    const papier = await lireImage(ph.cle);
+    if (!papier) throw new ErreurApi("Ce papier n’est plus lisible sur l’appareil : reprenez la photo.", 422);
+    fd.append("fichier", papier.pdf ? new File([enOctets(papier.pdf)], `piece-${ph.cle}.pdf`, { type: "application/pdf" }) : new File([enOctets(papier.image)], `piece-${ph.cle}.jpg`, { type: "image/jpeg" }));
     return api.post(`/recensement/terrain/agent/${id}/piece`, fd);
   });
   travail.forEach((t, k) => {
@@ -1001,6 +1100,35 @@ async function envoyerPhotos(e: Etat) {
     else coupure ??= x.erreur;
   });
   return { faites, refus, coupure };
+}
+/** Un papier pris : ses images vont tout de suite dans le coffre, à part ; la fiche n'en garde que la trace. */
+function nouveauPapier(type: string, d: { image: string; pdf?: string; pages?: number }, plus: Pick<PhotoPiece, "ligne" | "remplace"> = {}): PhotoPiece {
+  const cle = `ph${Date.now()}`;
+  garderImage(cle, { image: d.image, pdf: d.pdf });
+  return { cle, type, ...plus, pages: d.pages, le: new Date().toISOString() };
+}
+/** Les papiers encore attachés à une fiche : les images des autres ne servent plus. */
+function photosGardees() {
+  const s = new Set<string>();
+  for (const k of cles("ecole:")) for (const l of lire<Etat>(k)?.lignes ?? []) for (const x of l.photos ?? []) s.add(x.cle);
+  return s;
+}
+/** L'image d'un papier pris, lue dans le coffre quand elle est à l'écran. */
+function ImagePapierPris({ cle, alt, className }: { cle: string; alt: string; className: string }) {
+  const [image, setImage] = useState<{ cle: string; src: string | null } | null>(null);
+  useEffect(() => {
+    let fini = false;
+    lireImage(cle)
+      .catch(() => null)
+      .then((x) => !fini && setImage({ cle, src: x?.image ?? null }));
+    return () => {
+      fini = true;
+    };
+  }, [cle]);
+  const src = image?.cle === cle ? image.src : null;
+  // (gardée sur l'appareil, pas une image du site : la balise simple suffit)
+  // eslint-disable-next-line @next/next/no-img-element
+  return src ? <img src={src} alt={alt} className={className} /> : <span role="img" aria-label={alt} className={cx(className, "block bg-zinc-100")} />;
 }
 /** Les photos parties quittent l'appareil ; les refusées restent, avec le motif. */
 const apresPhotos = (e: Etat, r: { faites: Set<string>; refus: Map<string, string> }): Etat => ({
@@ -1235,25 +1363,59 @@ function rangerPaquet(brut: PaquetBase, dansMission: boolean): boolean {
   return true;
 }
 
-/** Les départements de la mission ont changé : les écoles passent d'un rangement à l'autre. */
-function appliquerMission(mission: number[]) {
+/** Ce qui a changé dans la mission, dit une fois au recenseur (jusqu'à « J'ai compris »). */
+interface AvisMission {
+  ajoutes: { nom: string; structures: number }[];
+  retires: { nom: string; aEnvoyer: number }[];
+}
+/**
+ * Les départements de la mission ont changé : les écoles passent d'un rangement à l'autre. Toute la
+ * base du pays est déjà sur l'appareil : rien à retélécharger. Une école retirée qui attend encore
+ * l'envoi reste telle quelle, avec tout ce qui y a été saisi.
+ */
+function appliquerMission(departements: { id: number; nom: string }[]) {
   const info = lire<InfoBase>("base:info");
-  if (!info || JSON.stringify([...info.mission].sort()) === JSON.stringify([...mission].sort())) return;
-  for (const k of idsBase()) {
-    const p = lire<PaquetBase>(k);
-    if (p && mission.includes(p.ecole.departementId ?? 0)) rangerPaquet(p, true);
-  }
+  if (!info) return;
+  const mission = departements.map((d) => d.id);
+  const nouveaux = departements.filter((d) => !info.mission.includes(d.id));
+  const partis = info.mission.filter((d) => !mission.includes(d));
+  const nombre = new Map<number, number>();
+  if (nouveaux.length)
+    for (const k of idsBase()) {
+      const p = lire<PaquetBase>(k);
+      const d = p?.ecole.departementId ?? 0;
+      if (p && mission.includes(d) && rangerPaquet(p, true)) nombre.set(d, (nombre.get(d) ?? 0) + 1);
+    }
+  const restent = new Map<number, number>();
   for (const k of cles("ecole:")) {
     const e = lire<Etat>(k);
-    if (e && !e.ici && !mission.includes(e.paquet.ecole.departementId ?? 0)) {
-      const { colonnes: _c, statuts: _s, ...brut } = e.paquet;
-      void _c;
-      void _s;
-      rangerPaquet(brut, false);
-    }
+    const d = e?.paquet.ecole.departementId ?? 0;
+    if (!e || e.ici || mission.includes(d)) continue;
+    const { colonnes: _c, statuts: _s, referentiels: _r, pieces: _p, ...brut } = e.paquet;
+    void [_c, _s, _r, _p];
+    if (!rangerPaquet(brut, false)) restent.set(d, (restent.get(d) ?? 0) + nombreEnAttente(e));
   }
+  if (!nouveaux.length && !partis.length) return;
   ecrire("base:info", { ...info, mission });
+  // (au tout premier téléchargement, rien à annoncer)
+  if (!info.complete) return;
+  const noms = new Map([...tousDepartements(), { id: 0, nom: "Administration centrale" }].map((d) => [d.id, d.nom]));
+  const avis: AvisMission = {
+    ajoutes: nouveaux.map((d) => ({ nom: d.nom, structures: nombre.get(d.id) ?? 0 })),
+    retires: partis.map((d) => ({ nom: noms.get(d) ?? "un département", aEnvoyer: restent.get(d) ?? 0 })),
+  };
+  ecrire("mission:avis", avis);
+  window.dispatchEvent(new CustomEvent(MISSION_CHANGEE));
 }
+/** La mission reçue du serveur : gardée, et les écoles de l'appareil rangées d'après elle. */
+async function recevoirMission(m: MissionT) {
+  ecrire("mission", m);
+  await fixerEffacement(m.effacerApres ?? null);
+  if (m.aujourdhui) await noterServeur(m.aujourdhui);
+  appliquerMission(m.departements ?? []);
+}
+/** Événement : la mission reçue n'est plus la même (la carte et la liste se relisent). */
+const MISSION_CHANGEE = "dgrhas:terrain-mission";
 
 /** Les paquets de ces écoles, par lots de 100 (la barre avance, la coupure ne fait rien perdre). */
 async function prendreEcoles(ids: number[], mission: number[], apresLot?: (paquets: PaquetBase[]) => void) {
@@ -1284,7 +1446,7 @@ async function telechargerBase(suivre: (p: ProgresBase) => void, toutReprendre =
     if (mission) {
       // Les colonnes du formulaire, les écoles et inspections du département (recherche d'une école)
       const r = await api.get<Departement>(`/recensement/terrain/departement/${d.id}`);
-      ecrire("base:colonnes", { colonnes: r.colonnes, statuts: r.statuts, referentiels: r.referentiels, pieces: (r as { pieces?: TypePiece[] }).pieces });
+      poserCommun({ colonnes: r.colonnes, statuts: r.statuts, referentiels: r.referentiels, pieces: (r as { pieces?: TypePiece[] }).pieces });
       ecrire("ecoles", [...(lire<EcoleListe[]>("ecoles") ?? []).filter((e) => e.departementId !== d.id), ...r.structures]);
       for (const p of r.paquets) rangerPaquet(p, true);
       ecrire(`departement:${d.id}`, { le: r.telechargeLe, ecoles: r.paquets.length, agents: r.paquets.reduce((n, p) => n + p.agents.length, 0), gardees: 0 });
@@ -1297,7 +1459,7 @@ async function telechargerBase(suivre: (p: ProgresBase) => void, toutReprendre =
       const gradeModal = anciens?.colonnes.find((x) => x.code === "GRADE")?.choix?.length;
       if (!anciens || !gradeModal) {
         const c = await api.get<{ colonnes: Colonne[]; statuts: Paquet["statuts"]; referentiels?: RefsEcole; pieces?: TypePiece[] }>("/recensement/terrain/colonnes");
-        ecrire("base:colonnes", { colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces });
+        poserCommun(c);
       }
       await prendreEcoles(reste, plan.mission, (paquets) => {
         paquets.forEach((p) => faites.add(p.ecole.id));
@@ -1495,23 +1657,15 @@ function synchroniserBase(): Promise<ResultatSynchro | null> {
     // écraserait des diplômes déjà connus)
     let colonnesChangees = false;
     try {
+      // La mission a pu changer depuis (un département ajouté ou retiré) : sans attendre le retour à la liste
+      const m = await api.get<MissionT>("/recensement/terrain/mission");
+      if (m.recenseur) await recevoirMission(m);
       const c = await api.get<{ colonnes: Colonne[]; statuts: Paquet["statuts"]; referentiels?: RefsEcole; pieces?: TypePiece[] }>("/recensement/terrain/colonnes");
-      const anciens = lire<{ colonnes: Colonne[] }>("base:colonnes");
-      const avant = anciens?.colonnes;
-      colonnesChangees = !!avant && (
-        avant.map((x) => x.code).join("|") !== c.colonnes.map((x) => x.code).join("|")
-        || JSON.stringify(avant) !== JSON.stringify(c.colonnes)
-      );
-      ecrire("base:colonnes", { colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces });
-      for (const k of cles("ecole:")) {
-        const e = lire<Etat>(k);
-        if (!e) continue;
-        ecrire(k, { ...e, paquet: { ...e.paquet, colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces } });
-      }
-      for (const k of idsBase()) {
-        const p = lire<PaquetBase>(k);
-        if (p) ecrire(k, { ...p, colonnes: c.colonnes, statuts: c.statuts, referentiels: c.referentiels, pieces: c.pieces });
-      }
+      const avant = lire<Commun>("base:colonnes");
+      // Une colonne ajoutée ou retirée : les écoles sont à reprendre. Un choix de plus dans une liste (un
+      // grade, une spécialité) : la liste suffit (19/12/2026 : tout le pays se retéléchargeait)
+      colonnesChangees = !!avant && avant.colonnes.map((x) => x.code).join("|") !== c.colonnes.map((x) => x.code).join("|");
+      poserCommun(c);
     } catch {
       /* gardées telles quelles */
     }
@@ -1540,7 +1694,7 @@ function synchroniserBase(): Promise<ResultatSynchro | null> {
       .filter(([id, e]) => colonnesChangees || locales.get(Number(id)) !== e)
       .map(([id]) => Number(id))
       .filter((id) => id !== ecoleOuverte);
-    await prendreEcoles(changees, info.mission);
+    await prendreEcoles(changees, lire<InfoBase>("base:info")?.mission ?? info.mission);
     // Écoles fermées ou retirées de la base : retirées de l'appareil (sauf si des lignes attendent)
     for (const id of locales.keys()) {
       if (id in srv.ecoles || id === ecoleOuverte) continue;
@@ -1550,7 +1704,8 @@ function synchroniserBase(): Promise<ResultatSynchro | null> {
     }
     const res = { le: srv.le, envoyees, refusees, majEcoles: changees.length };
     compterEnAttente();
-    ecrire("base:info", { ...info, synchro: srv.le, ecoles: Object.keys(srv.ecoles).length });
+    ecrire("base:info", { ...(lire<InfoBase>("base:info") ?? info), synchro: srv.le, ecoles: Object.keys(srv.ecoles).length });
+    void nettoyerImages(photosGardees);
     ecrire("base:derniere", res);
     return res;
   })().finally(() => {
@@ -1563,7 +1718,16 @@ const SYNCHRO_FAITE = "dgrhas:terrain-synchro";
 /** Événement : synchroniser dès que possible (une école vient d'être quittée). */
 const SYNCHRO_DEMANDEE = "dgrhas:terrain-synchro-demandee";
 /** Les noms écrits plusieurs fois dans la liste de l'école (souvent un doublon de la base). */
-const nomCle = (n: string | undefined) => (n ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z]/g, "");
+const clesDesNoms = new Map<string, string>();
+const nomCle = (n: string | undefined) => {
+  if (!n) return "";
+  let c = clesDesNoms.get(n);
+  if (c === undefined) {
+    if (clesDesNoms.size > 20_000) clesDesNoms.clear();
+    clesDesNoms.set(n, (c = n.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z]/g, "")));
+  }
+  return c;
+};
 function homonymes(lignes: Ligne[]) {
   const n = new Map<string, number>();
   for (const l of lignes) {
@@ -1700,11 +1864,8 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
       .get<MissionT>("/recensement/terrain/mission")
       .then(async (x) => {
         if (!x.recenseur || fini) return;
-        ecrire("mission", x);
         setM(x);
-        await fixerEffacement(x.effacerApres ?? null);
-        if (x.aujourdhui) await noterServeur(x.aujourdhui);
-        appliquerMission((x.departements ?? []).map((d) => d.id));
+        await recevoirMission(x);
         if (!lire<InfoBase>("base:info")?.complete) await charger(false);
         else await synchroniser();
       })
@@ -1718,10 +1879,19 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
   useEffect(() => {
     const f = (e: Event) => {
       setSynchro((e as CustomEvent<ResultatSynchro>).detail);
+      setM(lire<MissionT>("mission"));
+      relire((n) => n + 1);
+    };
+    const mission = () => {
+      setM(lire<MissionT>("mission"));
       relire((n) => n + 1);
     };
     window.addEventListener(SYNCHRO_FAITE, f);
-    return () => window.removeEventListener(SYNCHRO_FAITE, f);
+    window.addEventListener(MISSION_CHANGEE, mission);
+    return () => {
+      window.removeEventListener(SYNCHRO_FAITE, f);
+      window.removeEventListener(MISSION_CHANGEE, mission);
+    };
   }, []);
 
   if (!m?.recenseur) return enLigne ? <p className="text-[13px] text-zinc-500">Lecture de votre mission…</p> : <Alerte ton="jaune">Connectez-vous une première fois avec le réseau pour recevoir votre mission.</Alerte>;
@@ -1822,6 +1992,7 @@ function CarteMission({
             </div>
           </div>
         )}
+        <AvisDeMission />
         <RetoursControle enLigne={enLigne} />
         {/* (la liste des structures n'est pas montrée au recenseur : celles à corriger s'ouvrent d'ici, 19/12/2026) */}
         {aCorriger > 0 && (
@@ -1892,6 +2063,42 @@ function CarteMission({
         )}
       </div>
     </Carte>
+  );
+}
+
+/** Un département ajouté ou retiré pendant la mission : ce que cela change, dit une fois. */
+function AvisDeMission() {
+  const avis = lire<AvisMission>("mission:avis");
+  const [, relire] = useState(0);
+  if (!avis) return null;
+  const perdus = avis.retires.filter((d) => d.aEnvoyer);
+  return (
+    <div className="space-y-2 rounded-xl bg-marque-50 p-3 text-[14px] text-marque-900 ring-1 ring-marque-200">
+      <p className="font-semibold">Votre mission a changé</p>
+      {avis.ajoutes.map((d) => (
+        <p key={d.nom}>
+          <strong>{d.nom}</strong> est ajouté : {d.structures} structure(s) prêtes, sans rien télécharger.
+        </p>
+      ))}
+      {avis.retires.map((d) => (
+        <p key={d.nom}>
+          <strong>{d.nom}</strong> est retiré : ses structures ne sont plus à recenser.
+        </p>
+      ))}
+      {perdus.map((d) => (
+        <p key={d.nom} className="rounded-lg bg-or-50 px-2.5 py-2 text-or-900 ring-1 ring-or-300">
+          {d.aEnvoyer} information(s) de {d.nom} ne sont pas encore parties. Elles restent sur l’appareil : appelez la DGRHAS pour qu’elle vous rende ce département le temps de l’envoi.
+        </p>
+      ))}
+      <Bouton
+        onClick={() => {
+          ecrire("mission:avis", null);
+          relire((n) => n + 1);
+        }}
+      >
+        <CheckCircle2 /> J’ai compris
+      </Bouton>
+    </div>
   );
 }
 
@@ -2000,7 +2207,9 @@ function Reseau({ enLigne }: { enLigne: boolean }) {
  */
 const listeDeLaMission = (): EcoleListe[] => {
   const parId = new Map<number, EcoleListe>();
-  for (const e of lire<EcoleListe[]>("ecoles") ?? []) parId.set(e.id, e);
+  // (la liste reçue au téléchargement garde les départements d'alors : celui retiré depuis n'y est plus à faire)
+  const mission = lire<InfoBase>("base:info")?.mission;
+  for (const e of lire<EcoleListe[]>("ecoles") ?? []) if (!mission || mission.includes(e.departementId ?? 0)) parId.set(e.id, e);
   for (const k of cles("ecole:")) {
     const x = lire<Etat>(k)?.paquet.ecole;
     if (!x || parId.has(x.id)) continue;
@@ -2024,7 +2233,11 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
       setTour((t) => t + 1);
     };
     window.addEventListener(SYNCHRO_FAITE, f);
-    return () => window.removeEventListener(SYNCHRO_FAITE, f);
+    window.addEventListener(MISSION_CHANGEE, f);
+    return () => {
+      window.removeEventListener(SYNCHRO_FAITE, f);
+      window.removeEventListener(MISSION_CHANGEE, f);
+    };
   }, [recenseur]);
   const [charge, setCharge] = useState<number | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
@@ -2520,13 +2733,6 @@ function TypeAvecAutre({ valeur, changer, types, vide, nom, className }: { valeu
   );
 }
 
-/**
- * Ce qui est rempli sans avoir touché « Ajouter » (19/12/2026) : « Enregistrer » l'ajoute (faux s'il
- * manque quelque chose : l'écran reste et le dit), « Retour » demande.
- */
-interface SaisieEnCours {
-  ajouter: () => boolean;
-}
 /** Le premier nom libre : « Salle 3 », pas un nom déjà pris après une suppression. */
 function nomLibre(debut: string, pris: string[], n = 1) {
   const deja = new Set(pris.map((x) => x.trim().toLowerCase()));
@@ -2534,18 +2740,47 @@ function nomLibre(debut: string, pris: string[], n = 1) {
   return `${debut} ${n}`;
 }
 
-function AjoutBatiment({ refs, ajouter, pris, noter }: { refs?: RefsEcole; pris: string[]; noter?: (f: SaisieEnCours | null) => void; ajouter: (b: { cle: string; nom: string; type?: string; etat?: string; position?: Position }) => void }) {
+/**
+ * Ajouter un bâtiment, une salle, une classe (20/12/2026) : dans une fenêtre, comme une unité de
+ * l'organigramme. L'écran reste la liste de ce qui existe ; on ne remplit que ce qu'on ajoute.
+ */
+function FenetreAjout({ titre, rempli, fermer, pied, children }: { titre: string; rempli: boolean; fermer: () => void; pied: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <FeuilleBas titre={titre} demande fermer={() => (!rempli || confirm("Fermer sans ajouter ? Ce que vous venez de remplir sera perdu.")) && fermer()} pied={pied}>
+      <div className="space-y-3 pb-1">{children}</div>
+    </FeuilleBas>
+  );
+}
+/** Les deux boutons d'une salle ou d'une classe : ajouter, ou ajouter et passer à la suivante. */
+function BoutonsAjout({ libelle, ajouter, encore }: { libelle: string; ajouter: () => void; encore?: () => void }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Bouton variante="principal" className="h-12 w-full text-[16px]" onClick={ajouter}>
+        <Plus /> {libelle}
+      </Bouton>
+      {encore && (
+        <Bouton className="h-11 w-full text-[15px]" onClick={encore}>
+          Ajouter, puis en faire une autre
+        </Bouton>
+      )}
+    </div>
+  );
+}
+const CHAMP_AJOUT = "mt-1 h-11 w-full text-[15px]";
+const ETIQUETTE_AJOUT = "block text-[13px] font-medium text-zinc-700";
+
+type BatimentAjoute = NonNullable<Etat["nouveauxBatiments"]>[number];
+/** Un bâtiment ou une annexe découvert sur place : son nom, son type, son état, et sa position prélevée ici. */
+function FenetreBatiment({ refs, etats, pris, ajouter, fermer }: { refs?: RefsEcole; etats: { code: string; libelle: string }[]; pris: string[]; ajouter: (b: BatimentAjoute) => void; fermer: () => void }) {
   const [nom, setNom] = useState("");
   const [type, setType] = useState("");
   const [etatB, setEtatB] = useState("BON");
   const [encours, setEncours] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
-  const [erreurGps, setErreurGps] = useState(false);
-  const dejaPris = pris.some((x) => x.trim().toLowerCase() === nom.trim().toLowerCase());
   const valider = async (avecPosition: boolean) => {
-    setErreurGps(false);
-    if (!nom.trim()) return setErreur("Donnez un nom au bâtiment (ex. Bâtiment A, Annexe de Kimba).");
-    if (dejaPris) return setErreur(`« ${nom.trim()} » existe déjà ici : donnez-lui un autre nom.`);
+    const n = nom.replace(/\s+/g, " ").trim();
+    if (!n) return setErreur("Donnez un nom au bâtiment (ex. Bâtiment A, Annexe de Kimba).");
+    if (pris.some((x) => x.trim().toLowerCase() === n.toLowerCase())) return setErreur(`« ${n} » existe déjà ici : donnez-lui un autre nom.`);
     setErreur(null);
     let position: Position | undefined;
     if (avecPosition) {
@@ -2554,37 +2789,181 @@ function AjoutBatiment({ refs, ajouter, pris, noter }: { refs?: RefsEcole; pris:
         const g = await preleverPosition();
         position = { latitude: g.latitude, longitude: g.longitude, precisionGps: g.precision, localiseLe: new Date().toISOString() };
       } catch (e) {
+        return setErreur(`${(e as Error).message} Ou touchez « Ajouter sans position ».`);
+      } finally {
         setEncours(false);
-        setErreurGps(true);
-        return setErreur((e as Error).message);
       }
-      setEncours(false);
     }
-    ajouter({ cle: `b${Date.now()}`, nom: nom.trim(), type: type || undefined, etat: etatB, position });
-    setNom("");
+    ajouter({ cle: `b${Date.now()}`, nom: n, type: type || undefined, etat: etatB, position });
+    fermer();
   };
-  useEffect(() => {
-    noter?.(nom.trim() ? { ajouter: () => (void valider(false), !dejaPris) } : null);
-    return () => noter?.(null);
-  });
   return (
-    <div className="mb-3 space-y-2">
-      <Saisie value={nom} onChange={(e) => (setNom(e.target.value), setErreur(null))} placeholder="Nom : Bâtiment B, Annexe…" className="h-11 w-full text-[15px]" aria-label="Nom du nouveau bâtiment" />
-      <div className="grid gap-2 sm:grid-cols-2">
-        <TypeAvecAutre className="h-11 w-full text-[14px]" valeur={type} changer={setType} types={refs?.typesBatiment ?? []} vide="Type (facultatif)" nom="Type de bâtiment" />
-        <Liste className="h-11 w-full text-[14px]" value={etatB} onChange={(e) => setEtatB(e.target.value)} aria-label="État du bâtiment" options={(refs?.etats ?? [{ code: "BON", libelle: "Bon état" }]).map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
+    <FenetreAjout
+      titre="Ajouter un bâtiment"
+      rempli={!!nom.trim() || !!type}
+      fermer={fermer}
+      pied={
+        <div className="flex flex-col gap-2">
+          <Bouton variante="principal" className="h-12 w-full text-[16px]" chargement={encours} onClick={() => void valider(true)} title="Vous êtes devant ce bâtiment : sa position est prise ici">
+            <MapPinned /> {encours ? "Recherche de la position…" : "Ajouter, avec la position d’ici"}
+          </Bouton>
+          <Bouton className="h-11 w-full text-[15px]" disabled={encours} onClick={() => void valider(false)}>
+            Ajouter sans position
+          </Bouton>
+        </div>
+      }
+    >
+      {erreur && <Alerte>{erreur}</Alerte>}
+      <label className={ETIQUETTE_AJOUT}>
+        Nom
+        <Saisie autoFocus className={CHAMP_AJOUT} value={nom} onChange={(e) => (setNom(e.target.value), setErreur(null))} placeholder="Bâtiment B, Annexe de Kimba…" aria-label="Nom du nouveau bâtiment" />
+      </label>
+      <div className={ETIQUETTE_AJOUT}>
+        Type <span className="font-normal text-zinc-400">· facultatif</span>
+        <TypeAvecAutre className={CHAMP_AJOUT} valeur={type} changer={setType} types={refs?.typesBatiment ?? []} vide="— Choisir —" nom="Type de bâtiment" />
       </div>
-      <div className="flex flex-wrap gap-2">
-        <Bouton variante="principal" chargement={encours} disabled={!nom.trim()} onClick={() => void valider(true)} title="Vous êtes devant ce bâtiment : sa position est prise ici">
-          <MapPinned /> Ajouter, avec la position d’ici
-        </Bouton>
-        <Bouton disabled={!nom.trim() || encours} onClick={() => void valider(false)}>
-          <Plus /> Ajouter sans position
-        </Bouton>
+      <label className={ETIQUETTE_AJOUT}>
+        État
+        <Liste className={CHAMP_AJOUT} value={etatB} onChange={(e) => setEtatB(e.target.value)} aria-label="État du bâtiment" options={etats.map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
+      </label>
+    </FenetreAjout>
+  );
+}
+
+/** Une salle, ou plusieurs pareilles d'un coup. */
+function FenetreSalle({ refs, etats, debut, batiments, pris, ajouter, fermer }: { refs?: RefsEcole; etats: { code: string; libelle: string }[]; debut: string; batiments: { valeur: string; libelle: string }[]; pris: string[]; ajouter: (l: NouvelleSalle[]) => void; fermer: () => void }) {
+  // (un seul bâtiment : c'est forcément celui-là)
+  const [salle, setSalle] = useState<Omit<NouvelleSalle, "cle">>({ nom: "", batiment: batiments.length === 1 ? batiments[0].valeur : "", type: "", capacite: "", etat: "BON" });
+  const [combien, setCombien] = useState("");
+  const [rempli, setRempli] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [faite, setFaite] = useState<string | null>(null);
+  const maj = (c: Partial<Omit<NouvelleSalle, "cle">>) => (setSalle((x) => ({ ...x, ...c })), setRempli(true), setErreur(null), setFaite(null));
+  const n = Math.min(50, Math.max(1, Number(combien) || 1));
+  const valider = (encore: boolean) => {
+    const nom = salle.nom.replace(/\s+/g, " ").trim();
+    if (n === 1 && nom && pris.some((x) => x.trim().toLowerCase() === nom.toLowerCase())) return setErreur(`« ${nom} » existe déjà ici : donnez-lui un autre nom (ex. ${nom} B).`);
+    const noms = [...pris];
+    const liste: NouvelleSalle[] = Array.from({ length: n }, (_, k) => {
+      const libre = n === 1 && nom ? nom : nomLibre(debut, noms, pris.length + 1);
+      noms.push(libre);
+      return { ...salle, type: salle.type || (debut === "Bureau" ? "Bureau" : ""), cle: `s${Date.now()}${k}`, nom: libre };
+    });
+    ajouter(liste);
+    if (!encore) return fermer();
+    setSalle((x) => ({ ...x, nom: "" }));
+    setRempli(false);
+    setFaite(liste[0].nom);
+  };
+  return (
+    <FenetreAjout titre="Ajouter une salle" rempli={rempli} fermer={fermer} pied={<BoutonsAjout libelle={n > 1 ? `Ajouter ${n} salles pareilles` : "Ajouter la salle"} ajouter={() => valider(false)} encore={n > 1 ? undefined : () => valider(true)} />}>
+      {erreur && <Alerte>{erreur}</Alerte>}
+      {faite && <Alerte ton="vert">« {faite} » ajoutée. Remplissez la suivante.</Alerte>}
+      {n === 1 && (
+        <label className={ETIQUETTE_AJOUT}>
+          Nom
+          <Saisie className={CHAMP_AJOUT} value={salle.nom} onChange={(e) => maj({ nom: e.target.value })} placeholder={nomLibre(debut, pris, pris.length + 1)} />
+        </label>
+      )}
+      <label className={ETIQUETTE_AJOUT}>
+        Dans le bâtiment
+        <Liste className={CHAMP_AJOUT} value={salle.batiment} onChange={(e) => maj({ batiment: e.target.value })} options={[{ valeur: "", libelle: batiments.length ? "— Choisir —" : "Aucun bâtiment noté" }, ...batiments]} />
+      </label>
+      <div className={ETIQUETTE_AJOUT}>
+        Type
+        <TypeAvecAutre className={CHAMP_AJOUT} valeur={salle.type} changer={(v) => maj({ type: v })} types={(refs?.typesSalle ?? []).filter((t) => t !== "Salle de classe")} vide={debut === "Bureau" ? "Bureau" : "Salle de classe"} nom="Type de salle" />
       </div>
-      {encours && <p className="text-[12px] text-marque-700">Recherche de la position…</p>}
-      {erreur && <p className="text-[12px] text-rouge-700">{erreur}{erreurGps ? " Ou « Ajouter sans position »." : ""}</p>}
-    </div>
+      <div className="grid grid-cols-2 gap-2">
+        <label className={ETIQUETTE_AJOUT}>
+          Places assises
+          <Saisie className={CHAMP_AJOUT} inputMode="numeric" value={salle.capacite} onChange={(e) => maj({ capacite: e.target.value.replace(/\D/g, "") })} placeholder="ex. 50" />
+        </label>
+        <label className={ETIQUETTE_AJOUT}>
+          État
+          <Liste className={CHAMP_AJOUT} value={salle.etat} onChange={(e) => maj({ etat: e.target.value })} options={etats.map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
+        </label>
+      </div>
+      <label className={ETIQUETTE_AJOUT}>
+        Plusieurs salles pareilles ? Combien <span className="font-normal text-zinc-400">· facultatif</span>
+        <Saisie className={CHAMP_AJOUT} inputMode="numeric" value={combien} onChange={(e) => (setCombien(e.target.value.replace(/\D/g, "")), setRempli(true), setErreur(null))} placeholder="1" aria-label="Nombre de salles pareilles" />
+      </label>
+    </FenetreAjout>
+  );
+}
+
+/** Une classe de l'année : son niveau (ou ses niveaux), ses effectifs, sa salle. */
+function FenetreClasse({ niveaux, salles, pris, niveauxPris, ajouter, fermer }: { niveaux: { code: string; libelle: string }[]; salles: { valeur: string; libelle: string }[]; pris: string[]; niveauxPris: string[]; ajouter: (c: NouvelleClasse) => void; fermer: () => void }) {
+  const VIDE: Omit<NouvelleClasse, "cle"> = { niveau: "", nom: "", salle: "", effectif: "", effectifFilles: "", autresNiveaux: [] };
+  const [classe, setClasse] = useState(VIDE);
+  // Classe multigrade (17/12/2026) : plusieurs niveaux dans la même classe
+  const [multigrade, setMultigrade] = useState(false);
+  const [rempli, setRempli] = useState(false);
+  const [erreur, setErreur] = useState<string | null>(null);
+  const [faite, setFaite] = useState<string | null>(null);
+  const maj = (c: Partial<Omit<NouvelleClasse, "cle">>) => (setClasse((x) => ({ ...x, ...c })), setRempli(true), setErreur(null), setFaite(null));
+  const nomPropose = (niveau: string) => {
+    if (!niveau) return "";
+    const seul = niveaux.find((x) => x.code === niveau)?.libelle ?? niveau;
+    return niveauxPris.includes(niveau) || pris.some((x) => x.trim().toLowerCase() === seul.toLowerCase()) ? nomLibre(seul, pris, 2) : seul;
+  };
+  const valider = (encore: boolean) => {
+    if (!classe.niveau) return setErreur("Choisissez le niveau de la classe.");
+    if (multigrade && !classe.autresNiveaux?.length) return setErreur("Classe multigrade : touchez les autres niveaux de la classe.");
+    const nom = classe.nom.trim() || nomPropose(classe.niveau);
+    if (pris.some((x) => x.trim().toUpperCase() === nom.toUpperCase())) return setErreur(`La classe « ${nom} » existe déjà : donnez-lui un autre nom (ex. ${nom} B).`);
+    if (classe.effectif && classe.effectifFilles && Number(classe.effectifFilles) > Number(classe.effectif)) return setErreur("Plus de filles que d’élèves : vérifiez les effectifs.");
+    ajouter({ ...classe, nom, cle: `c${Date.now()}` });
+    if (!encore) return fermer();
+    setClasse(VIDE);
+    setMultigrade(false);
+    setRempli(false);
+    setFaite(nom);
+  };
+  return (
+    <FenetreAjout titre="Ajouter une classe" rempli={rempli} fermer={fermer} pied={<BoutonsAjout libelle="Ajouter la classe" ajouter={() => valider(false)} encore={() => valider(true)} />}>
+      {erreur && <Alerte>{erreur}</Alerte>}
+      {faite && <Alerte ton="vert">« {faite} » ajoutée. Remplissez la suivante.</Alerte>}
+      <label className={ETIQUETTE_AJOUT}>
+        Niveau
+        <Liste className={CHAMP_AJOUT} value={classe.niveau} onChange={(e) => maj({ niveau: e.target.value, nom: "", autresNiveaux: (classe.autresNiveaux ?? []).filter((n) => n !== e.target.value) })} options={[{ valeur: "", libelle: "— Choisir —" }, ...niveaux.map((n) => ({ valeur: n.code, libelle: n.libelle }))]} />
+      </label>
+      <label className="flex cursor-pointer items-center gap-2 text-[14px] text-zinc-700">
+        <input type="checkbox" className="size-4" checked={multigrade} onChange={(e) => (setMultigrade(e.target.checked), maj(e.target.checked ? {} : { autresNiveaux: [] }))} />
+        Classe multigrade (plusieurs niveaux ensemble)
+      </label>
+      {multigrade && (
+        <div className="flex flex-wrap gap-1.5">
+          {niveaux
+            .filter((n) => n.code !== classe.niveau)
+            .map((n) => {
+              const oui = classe.autresNiveaux?.includes(n.code);
+              return (
+                <button key={n.code} type="button" aria-pressed={oui} className={cx("cursor-pointer rounded-lg px-3 py-2 text-[14px] ring-1", oui ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200")} onClick={() => maj({ autresNiveaux: oui ? (classe.autresNiveaux ?? []).filter((y) => y !== n.code) : [...(classe.autresNiveaux ?? []), n.code] })}>
+                  {n.libelle}
+                </button>
+              );
+            })}
+        </div>
+      )}
+      <label className={ETIQUETTE_AJOUT}>
+        Nom de la classe
+        <Saisie className={CHAMP_AJOUT} value={classe.nom} onChange={(e) => maj({ nom: e.target.value })} placeholder={nomPropose(classe.niveau) || "ex. CM1 A"} />
+      </label>
+      <div className="grid grid-cols-2 gap-2">
+        <label className={ETIQUETTE_AJOUT}>
+          Élèves
+          <Saisie className={CHAMP_AJOUT} inputMode="numeric" value={classe.effectif} onChange={(e) => maj({ effectif: e.target.value.replace(/\D/g, "") })} placeholder="ex. 62" />
+        </label>
+        <label className={ETIQUETTE_AJOUT}>
+          dont filles
+          <Saisie className={CHAMP_AJOUT} inputMode="numeric" value={classe.effectifFilles} onChange={(e) => maj({ effectifFilles: e.target.value.replace(/\D/g, "") })} placeholder="ex. 30" />
+        </label>
+      </div>
+      <label className={ETIQUETTE_AJOUT}>
+        Dans la salle
+        <Liste className={CHAMP_AJOUT} value={classe.salle} onChange={(e) => maj({ salle: e.target.value })} options={[{ valeur: "", libelle: salles.length ? "— Choisir —" : "Aucune salle notée" }, ...salles]} />
+      </label>
+    </FenetreAjout>
   );
 }
 
@@ -2593,7 +2972,7 @@ function AjoutBatiment({ refs, ajouter, pris, noter }: { refs?: RefsEcole; pris:
  * ses salles (dans quel bâtiment, type, capacité, état), et ses classes de l'année (niveau,
  * effectifs, salle). Tout se saisit sur place, même sans réseau, et part avec « Envoyer ».
  */
-function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: { etat: Etat; noter?: (f: SaisieEnCours | null) => void; setEtat: (f: (e: Etat) => Etat) => void; partie?: "batiments" | "salles" | "classes"; enregistrerPosition: (batiment: number | null) => (pos: { latitude: number | null; longitude: number | null; precision?: number | null }) => Promise<void> }) {
+function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; partie?: "batiments" | "salles" | "classes"; enregistrerPosition: (batiment: number | null) => (pos: { latitude: number | null; longitude: number | null; precision?: number | null }) => Promise<void> }) {
   const p = etat.paquet;
   const refs = lire<{ referentiels?: RefsEcole }>("base:colonnes")?.referentiels ?? p.referentiels;
   const etats = refs?.etats ?? [{ code: "BON", libelle: "Bon état" }];
@@ -2617,72 +2996,13 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
   const eleves = classes.reduce((n, c) => n + (c.effectif ?? 0), 0) + nc.reduce((n, c) => n + (Number(c.effectif) || 0), 0);
   const filles = classes.reduce((n, c) => n + (c.effectifFilles ?? 0), 0) + nc.reduce((n, c) => n + (Number(c.effectifFilles) || 0), 0);
 
-  // Une salle
-  const [salle, setSalle] = useState<Omit<NouvelleSalle, "cle">>({ nom: "", batiment: "", type: "", capacite: "", etat: "BON" });
-  const [combien, setCombien] = useState("");
-  const [erreurSalle, setErreurSalle] = useState<string | null>(null);
-  // (quelque chose de rempli depuis le dernier ajout : « Enregistrer » l'ajoute aussi)
-  const [salleRemplie, setSalleRemplie] = useState(false);
-  const remplirSalle = (c: Partial<Omit<NouvelleSalle, "cle">>) => (setSalle((x) => ({ ...x, ...c })), setSalleRemplie(true), setErreurSalle(null));
-  const debutSalle = estEcole ? "Salle" : "Bureau";
-  const salleProposee = nomLibre(debutSalle, noms.salle, noms.salle.length + 1);
-  const ajouterSalles = () => {
-    const n = Math.min(50, Math.max(1, Number(combien) || 1));
-    const nom = salle.nom.replace(/\s+/g, " ").trim();
-    if (n === 1 && nom && noms.salle.some((x) => x.trim().toLowerCase() === nom.toLowerCase())) {
-      setErreurSalle(`« ${nom} » existe déjà ici : donnez-lui un autre nom (ex. ${nom} B).`);
-      return false;
-    }
-    const pris = [...noms.salle];
-    const liste: NouvelleSalle[] = Array.from({ length: n }, (_, k) => {
-      const libre = n === 1 && nom ? nom : nomLibre(debutSalle, pris, noms.salle.length + 1);
-      pris.push(libre);
-      return { ...salle, type: salle.type || (estEcole ? "" : "Bureau"), cle: `s${Date.now()}${k}`, nom: libre };
-    });
-    setEtat((e) => ({ ...e, nouvellesSalles: [...(e.nouvellesSalles ?? []), ...liste] }));
-    setSalle((x) => ({ ...x, nom: "" }));
-    setCombien("");
-    setErreurSalle(null);
-    setSalleRemplie(false);
-    return true;
-  };
-  // Une classe
-  const [classe, setClasse] = useState<Omit<NouvelleClasse, "cle">>({ niveau: "", nom: "", salle: "", effectif: "", effectifFilles: "" });
-  // Classe multigrade (17/12/2026) : plusieurs niveaux dans la même classe
-  const [multigrade, setMultigrade] = useState(false);
   const niveauxDe = (c: { niveau: string; autresNiveaux?: string[] }) => [c.niveau, ...(c.autresNiveaux ?? [])].map(libelleNiveau).join(" + ");
-  const nomPropose = (niveau: string) => {
-    if (!niveau) return "";
-    const seul = libelleNiveau(niveau);
-    return noms.classe.some((x) => x.trim().toLowerCase() === seul.toLowerCase()) || [...classes, ...nc].some((c) => c.niveau === niveau) ? nomLibre(seul, noms.classe, 2) : seul;
-  };
-  const [erreurClasse, setErreurClasse] = useState<string | null>(null);
-  const [classeRemplie, setClasseRemplie] = useState(false);
-  const remplirClasse = (c: Partial<Omit<NouvelleClasse, "cle">>) => (setClasse((x) => ({ ...x, ...c })), setClasseRemplie(true), setErreurClasse(null));
-  const refuserClasse = (t: string) => {
-    setErreurClasse(t);
-    return false;
-  };
-  const ajouterClasse = () => {
-    if (!classe.niveau) return refuserClasse("Choisissez le niveau de la classe.");
-    if (multigrade && !classe.autresNiveaux?.length) return refuserClasse("Classe multigrade : touchez les autres niveaux de la classe.");
-    const nom = classe.nom.trim() || nomPropose(classe.niveau);
-    if (noms.classe.some((x) => x.trim().toUpperCase() === nom.toUpperCase())) return refuserClasse(`La classe « ${nom} » existe déjà : donnez-lui un autre nom (ex. ${nom} B).`);
-    if (classe.effectif && classe.effectifFilles && Number(classe.effectifFilles) > Number(classe.effectif)) return refuserClasse("Plus de filles que d’élèves : vérifiez les effectifs.");
-    setErreurClasse(null);
-    setEtat((e) => ({ ...e, nouvellesClasses: [...(e.nouvellesClasses ?? []), { ...classe, nom, cle: `c${Date.now()}` }] }));
-    setClasse((x) => ({ ...x, nom: "", effectif: "", effectifFilles: "", autresNiveaux: [] }));
-    setMultigrade(false);
-    setClasseRemplie(false);
-    return true;
-  };
-  // « Enregistrer » en bas de l'écran (19/12/2026) : une salle ou une classe remplie sans avoir touché
-  // « Ajouter » était perdue alors que l'écran disait « Enregistré »
-  useEffect(() => {
-    if (partie !== "salles" && partie !== "classes") return;
-    noter?.(partie === "salles" ? (salleRemplie ? { ajouter: ajouterSalles } : null) : classeRemplie ? { ajouter: ajouterClasse } : null);
-    return () => noter?.(null);
-  });
+  const [fenetre, setFenetre] = useState<"batiment" | "salle" | "classe" | null>(null);
+  const boutonAjout = (quoi: "batiment" | "salle" | "classe", libelle: string) => (
+    <Bouton variante="principal" className="h-11 w-full text-[15px] sm:w-auto" onClick={() => setFenetre(quoi)}>
+      <Plus /> {libelle}
+    </Bouton>
+  );
   // Retirer ce qui n'est pas encore parti (18/12/2026) : les salles notées dans ce bâtiment restent,
   // sans bâtiment, les classes notées dans cette salle restent, sans salle (sinon elles attendraient
   // pour toujours un bâtiment, une salle qui ne partira jamais)
@@ -2693,7 +3013,6 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
       nouvellesSalles: (e.nouvellesSalles ?? []).filter((x) => x.cle !== cle).map((x) => (x.batiment === `cle:${cle}` ? { ...x, batiment: "" } : x)),
       nouvellesClasses: (e.nouvellesClasses ?? []).filter((x) => x.cle !== cle).map((x) => (x.salle === `cle:${cle}` ? { ...x, salle: "" } : x)),
     }));
-  const champ = "mt-1 h-11 w-full text-[15px]";
   const changer = (quoi: QuoiInfra, id: number) => (c: { nom?: string; supprimer?: boolean }) => setEtat((e) => changerInfra(e, { quoi, id, ...c }));
   // (pas encore envoyé : on change seulement la ligne gardée sur l'appareil)
   const renommerNouveau = (cle: string) => (c: { nom?: string; supprimer?: boolean }) =>
@@ -2710,9 +3029,9 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
     <>
       {(!partie || partie === "batiments") && (
       <Carte titre={`Bâtiments (${p.batiments.length + nb.length})`}>
-        <AjoutBatiment refs={refs} pris={noms.batiment} noter={partie === "batiments" ? noter : undefined} ajouter={(b) => setEtat((e) => ({ ...e, nouveauxBatiments: [...(e.nouveauxBatiments ?? []), b] }))} />
+        {boutonAjout("batiment", "Ajouter un bâtiment")}
         {!!nb.length && (
-          <ul className="mb-2 divide-y divide-zinc-100">
+          <ul className="mt-2 divide-y divide-zinc-100">
             {nb.map((b) => (
               <li key={b.cle} className="flex flex-wrap items-center gap-2 py-2 text-[13px]">
                 <span className="font-medium">{b.nom}</span>
@@ -2725,7 +3044,7 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
           </ul>
         )}
         {!p.batiments.length ? (
-          !nb.length && <p className="text-[13px] text-zinc-500">Aucun bâtiment enregistré. Une annexe, même ailleurs, en fait partie : ajoutez-la ici, avec sa position.</p>
+          !nb.length && <p className="mt-2 text-[13px] text-zinc-500">Aucun bâtiment enregistré. Une annexe, même ailleurs, en fait partie : ajoutez-la ici, avec sa position.</p>
         ) : (
           <ul className="divide-y divide-zinc-100">
             {p.batiments.map((b) => (
@@ -2746,42 +3065,8 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
       )}
       {(!partie || partie === "salles") && (
       <Carte titre={`Salles (${salles.length + ns.length})`}>
-        <div className="space-y-2">
-          <div className="grid gap-2 sm:grid-cols-2">
-            <label className="block text-[12px] font-medium text-zinc-600">
-              Nom
-              <Saisie className={champ} value={salle.nom} onChange={(e) => remplirSalle({ nom: e.target.value })} placeholder={salleProposee} />
-            </label>
-            <label className="block text-[12px] font-medium text-zinc-600">
-              Dans le bâtiment
-              <Liste className={champ} value={salle.batiment} onChange={(e) => setSalle((x) => ({ ...x, batiment: e.target.value }))} options={[{ valeur: "", libelle: choixBatiments.length ? "— Choisir —" : "Aucun bâtiment noté" }, ...choixBatiments]} />
-            </label>
-            <label className="block text-[12px] font-medium text-zinc-600">
-              Type
-              <TypeAvecAutre className={champ} valeur={salle.type} changer={(v) => remplirSalle({ type: v })} types={(refs?.typesSalle ?? []).filter((t) => t !== "Salle de classe")} vide={estEcole ? "Salle de classe" : "Bureau"} nom="Type de salle" />
-            </label>
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block text-[12px] font-medium text-zinc-600">
-                Places assises
-                <Saisie className={champ} inputMode="numeric" value={salle.capacite} onChange={(e) => remplirSalle({ capacite: e.target.value.replace(/\D/g, "") })} placeholder="ex. 50" />
-              </label>
-              <label className="block text-[12px] font-medium text-zinc-600">
-                État
-                <Liste className={champ} value={salle.etat} onChange={(e) => setSalle((x) => ({ ...x, etat: e.target.value }))} options={etats.map((x) => ({ valeur: x.code, libelle: x.libelle }))} />
-              </label>
-            </div>
-          </div>
-          {erreurSalle && <Alerte>{erreurSalle}</Alerte>}
-          <div className="flex flex-wrap items-center gap-2">
-            <Bouton variante="principal" onClick={ajouterSalles}>
-              <Plus /> {Number(combien) > 1 ? `Ajouter ${Math.min(50, Number(combien))} salles pareilles` : "Ajouter la salle"}
-            </Bouton>
-            <label className="flex items-center gap-2 text-[13px] text-zinc-600">
-              ou plusieurs d’un coup :
-              <Saisie className="h-10 w-20 text-center text-[15px]" inputMode="numeric" value={combien} onChange={(e) => (setCombien(e.target.value.replace(/\D/g, "")), setSalleRemplie(true))} placeholder="nb" aria-label="Nombre de salles pareilles" />
-            </label>
-          </div>
-        </div>
+        {boutonAjout("salle", "Ajouter une salle")}
+        {!ns.length && !salles.length && <p className="mt-2 text-[13px] text-zinc-500">Aucune salle enregistrée.</p>}
         {(!!ns.length || !!salles.length) && (
           <ul className="mt-3 divide-y divide-zinc-100 text-[13px]">
             {ns.map((x) => (
@@ -2810,57 +3095,9 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
         {!niveaux.length ? (
           <Alerte ton="jaune">{!refs?.niveaux || !Object.keys(refs.niveaux).length ? "La liste des niveaux n’est pas encore sur cet appareil : avec le réseau, revenez aux écoles et touchez « Synchroniser maintenant » (dans « Détails »), puis rouvrez l’école." : "Le cycle de cette école n’est pas connu dans la base : les classes ne peuvent pas être ajoutées ici. Dites-le dans « Ce que vous constatez sur l’école » (ex. « c’est un collège ») ; la DGRHAS corrigera."}</Alerte>
         ) : (
-          <div className="space-y-2">
-            {erreurClasse && <Alerte>{erreurClasse}</Alerte>}
-            <div className="grid gap-2 sm:grid-cols-2">
-              <div>
-                <label className="block text-[12px] font-medium text-zinc-600">
-                Niveau
-                <Liste className={champ} value={classe.niveau} onChange={(e) => remplirClasse({ niveau: e.target.value, nom: "", autresNiveaux: (classe.autresNiveaux ?? []).filter((n) => n !== e.target.value) })} options={[{ valeur: "", libelle: "— Choisir —" }, ...niveaux.map((n) => ({ valeur: n.code, libelle: n.libelle }))]} />
-                </label>
-                <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-[13px] font-normal text-zinc-700">
-                  <input type="checkbox" className="size-4" checked={multigrade} onChange={(e) => (setMultigrade(e.target.checked), !e.target.checked && setClasse((x) => ({ ...x, autresNiveaux: [] })))} />
-                  Classe multigrade (plusieurs niveaux ensemble)
-                </label>
-                {multigrade && (
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {niveaux
-                      .filter((n) => n.code !== classe.niveau)
-                      .map((n) => {
-                        const pris = classe.autresNiveaux?.includes(n.code);
-                        return (
-                          <button key={n.code} type="button" className={cx("cursor-pointer rounded-lg px-2.5 py-1.5 text-[13px] ring-1", pris ? "bg-marque-600 text-white ring-marque-600" : "bg-white ring-zinc-200")} onClick={() => setClasse((x) => ({ ...x, autresNiveaux: pris ? (x.autresNiveaux ?? []).filter((y) => y !== n.code) : [...(x.autresNiveaux ?? []), n.code] }))}>
-                            {n.libelle}
-                          </button>
-                        );
-                      })}
-                  </div>
-                )}
-              </div>
-              <label className="block text-[12px] font-medium text-zinc-600">
-                Nom de la classe
-                <Saisie className={champ} value={classe.nom} onChange={(e) => remplirClasse({ nom: e.target.value })} placeholder={nomPropose(classe.niveau) || "ex. CM1 A"} />
-              </label>
-              <div className="grid grid-cols-2 gap-2">
-                <label className="block text-[12px] font-medium text-zinc-600">
-                  Élèves
-                  <Saisie className={champ} inputMode="numeric" value={classe.effectif} onChange={(e) => remplirClasse({ effectif: e.target.value.replace(/\D/g, "") })} placeholder="ex. 62" />
-                </label>
-                <label className="block text-[12px] font-medium text-zinc-600">
-                  dont filles
-                  <Saisie className={champ} inputMode="numeric" value={classe.effectifFilles} onChange={(e) => remplirClasse({ effectifFilles: e.target.value.replace(/\D/g, "") })} placeholder="ex. 30" />
-                </label>
-              </div>
-              <label className="block text-[12px] font-medium text-zinc-600">
-                Dans la salle
-                <Liste className={champ} value={classe.salle} onChange={(e) => remplirClasse({ salle: e.target.value })} options={[{ valeur: "", libelle: choixSalles.length ? "— Choisir —" : "Aucune salle notée" }, ...choixSalles]} />
-              </label>
-            </div>
-            <Bouton variante="principal" onClick={ajouterClasse}>
-              <Plus /> Ajouter la classe
-            </Bouton>
-          </div>
+          boutonAjout("classe", "Ajouter une classe")
         )}
+        {!!niveaux.length && !nc.length && !classes.length && <p className="mt-2 text-[13px] text-zinc-500">Aucune classe enregistrée pour cette année.</p>}
         {(!!nc.length || !!classes.length) && (
           <ul className="mt-3 divide-y divide-zinc-100 text-[13px]">
             {nc.map((c) => (
@@ -2884,6 +3121,9 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie, noter }: {
         )}
       </Carte>
       )}
+      {fenetre === "batiment" && <FenetreBatiment refs={refs} etats={etats} pris={noms.batiment} fermer={() => setFenetre(null)} ajouter={(b) => setEtat((e) => ({ ...e, nouveauxBatiments: [...(e.nouveauxBatiments ?? []), b] }))} />}
+      {fenetre === "salle" && <FenetreSalle refs={refs} etats={etats} debut={estEcole ? "Salle" : "Bureau"} batiments={choixBatiments} pris={noms.salle} fermer={() => setFenetre(null)} ajouter={(l) => setEtat((e) => ({ ...e, nouvellesSalles: [...(e.nouvellesSalles ?? []), ...l] }))} />}
+      {fenetre === "classe" && <FenetreClasse niveaux={niveaux} salles={choixSalles} pris={noms.classe} niveauxPris={[...classes, ...nc].map((c) => c.niveau)} fermer={() => setFenetre(null)} ajouter={(c) => setEtat((e) => ({ ...e, nouvellesClasses: [...(e.nouvellesClasses ?? []), c] }))} />}
     </>
   );
 }
@@ -3477,11 +3717,6 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const [sortir, setSortir] = useState(false);
   useRetourTelephone(true, () => setSortir(true), true);
   // Téléphone : la partie de la structure ouverte en plein écran (null : le menu)
-  // Une salle, une classe, un bâtiment rempli mais pas encore ajouté : « Enregistrer » l'ajoute
-  const saisieEnCours = useRef<SaisieEnCours | null>(null);
-  const noterSaisie = useCallback((f: SaisieEnCours | null) => {
-    saisieEnCours.current = f;
-  }, []);
   const [section, setSection] = useState<"etat" | "organigramme" | "batiments" | "salles" | "classes" | "horaires" | "adresse" | "position" | null>(null);
   const [vue, setVue] = useState<"grille" | "fiche">(() => (typeof window !== "undefined" && window.innerWidth < 768 ? "fiche" : "grille"));
   const [manques, setManques] = useState(true);
@@ -3584,7 +3819,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
   const listeFiltree = (nonVusSeulement ? etat.lignes.filter((l) => l.brouillon || (!vu(l) && !l.nouveau)) : etat.lignes).filter((l) => !l.retire && (!filtreUnite || l.brouillon || (l.agentId !== null && filtreUnite.ids.includes(l.bureau ?? l.bureauEnvoye ?? uniteDe.get(l.agentId) ?? -1))));
   // Recherche très tolérante (fautes, sons, mots dans le désordre) ; la ligne qu'on ajoute reste visible
   const cherche = q.trim().length >= 2;
-  const listeVue = cherche ? [...listeFiltree.filter((l) => l.brouillon), ...chercher(q, listeFiltree.filter((l) => !l.brouillon).map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 500, false, 0.5).map((x) => x.item)] : listeFiltree;
+  const listeVue = cherche ? [...listeFiltree.filter((l) => l.brouillon), ...chercher(q, listeFiltree.filter((l) => !l.brouillon).map(ligneCherchable), 500, false, 0.5).map((x) => x.item)] : listeFiltree;
   const voirAgents = (nom: string, ids: number[] | null) => {
     setFiltreUnite(ids ? { nom, ids } : null);
     setQ("");
@@ -3689,7 +3924,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       await api.put(batiment ? `/etablissements/${p.ecole.id}/batiments/${batiment}/localisation` : `/etablissements/${p.ecole.id}/localisation`, pos);
     } catch (e) {
       // Réseau annoncé mais qui ne passe pas (signal faible, Wi-Fi sans Internet) : gardée, pas perdue
-      if (!(e instanceof ErreurApi) || e.statut !== 0) throw e;
+      if (!(e instanceof ErreurApi) || (e.statut !== 0 && e.statut < 500)) throw e;
       local();
       setMessage({ ton: "jaune", texte: "Le réseau ne passe pas : position gardée sur l’appareil, elle partira avec « Envoyer »." });
       return;
@@ -3937,18 +4172,10 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
               }
               position={laStructure}
               retour="Retour"
-              fermer={() => {
-                const quoi = { batiments: "le bâtiment", salles: "la salle", classes: "la classe" }[section as string];
-                // (incomplet : on reste, l'écran dit ce qui manque)
-                if (saisieEnCours.current && confirm(`Garder ${quoi} que vous venez de remplir ?`) && !saisieEnCours.current.ajouter()) return;
-                setSection(null);
-              }}
+              fermer={() => setSection(null)}
               enregistrer={() => {
-                const rempli = saisieEnCours.current;
-                if (rempli && !rempli.ajouter()) return;
                 setSection(null);
-                const quoi = { batiments: "Bâtiment ajouté", salles: "Salle ajoutée", classes: "Classe ajoutée" }[section as string];
-                setMessage({ ton: "vert", texte: rempli && quoi ? `${quoi}, enregistré${section === "batiments" ? "" : "e"} sur l’appareil.` : "Enregistré sur l’appareil." });
+                setMessage({ ton: "vert", texte: "Enregistré sur l’appareil." });
               }}
             >
               <div className="space-y-3 p-3">
@@ -3958,7 +4185,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                     <ConstatSurEcole etat={etat} setEtat={setEtat} creerFiche={creerFicheDe} />
                   </>
                 )}
-                {(section === "batiments" || section === "salles" || section === "classes") && <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} partie={section} noter={noterSaisie} />}
+                {(section === "batiments" || section === "salles" || section === "classes") && <Infrastructure etat={etat} setEtat={setEtat} enregistrerPosition={enregistrerPosition} partie={section} />}
                 {section === "organigramme" && <Organigramme etat={etat} setEtat={setEtat} voirAgents={voirAgents} />}
                 {section === "horaires" && p.edt && <EmploiDuTempsEcole etat={etat} setEtat={setEtat} edt={p.edt} partie="horaires" />}
                 {section === "adresse" && <AdresseStructure etat={etat} setEtat={setEtat} />}
@@ -4140,10 +4367,12 @@ const etatsDe = (type: string | null | undefined) => ((type ?? "ETABLISSEMENT") 
 
 /** Ce que l'équipe constate sur l'école elle-même : la DGRHAS vérifie et corrige la fiche de l'école. */
 /** Les départements du pays (copie des référentiels gardée par la coquille). */
+let departementsLus: { texte: string; liste: { id: number; nom: string }[] } | null = null;
 function tousDepartements(): { id: number; nom: string }[] {
   try {
-    const r = JSON.parse(localStorage.getItem("dgrhas.referentiels") ?? "{}") as { departements?: { id: number; nom: string }[] };
-    return r.departements ?? [];
+    const texte = localStorage.getItem("dgrhas.referentiels") ?? "{}";
+    if (departementsLus?.texte !== texte) departementsLus = { texte, liste: (JSON.parse(texte) as { departements?: { id: number; nom: string }[] }).departements ?? [] };
+    return departementsLus.liste;
   } catch {
     return [];
   }
@@ -4188,11 +4417,18 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
   // (une inspection, un service, une direction : ni cycle ni inspection à vérifier)
   const estEcole = (e.type ?? "ETABLISSEMENT") === "ETABLISSEMENT";
   const corr = etat.constatEcole?.correction;
-  const [mode, setMode] = useState<"question" | "juste" | "corriger">(corr || (!estEcole && etat.constatEcole?.nomSurPlace) ? "corriger" : "question");
+  const [mode, setMode] = useState<"question" | "juste" | "corriger">(corr || etat.constatEcole?.nomSurPlace ? "corriger" : "question");
   const deps = tousDepartements();
   const depVu = corr?.departementId ?? e.departementId;
   const ecoles = lire<EcoleListe[]>("ecoles") ?? [];
-  const inspections = ecoles.filter((x) => x.type === "INSPECTION" && x.departementId === depVu);
+  // (celles de la mission, et celles d'un département ajouté depuis : toute la base est sur l'appareil)
+  const inspections = useMemo(() => {
+    const l = new Map(ecoles.filter((x) => x.type === "INSPECTION" && x.departementId === depVu).map((x) => [x.id, x]));
+    for (const x of [...cles("ecole:").map((k) => lire<Etat>(k)?.paquet.ecole), ...idsBase().map((k) => lire<PaquetBase>(k)?.ecole)])
+      if (x?.type === "INSPECTION" && x.departementId === depVu && !l.has(x.id)) l.set(x.id, { id: x.id, type: "INSPECTION", nom: x.nom, sigle: x.sigle, cycle: x.cycle, localite: x.localite, departementId: x.departementId, actif: true });
+    return [...l.values()].sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [depVu]);
   // Les localités connues de ce département (écoles sur l'appareil)
   const localites = useMemo(() => {
     const l = new Set<string>();
@@ -4252,10 +4488,12 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
     .filter(([k]) => !["ETABLISSEMENT", "GROUPE"].includes(k) && /DGRHAS/.test(k) === dgrhas)
     .map(([valeur, t]) => ({ valeur, libelle: t.libelle }));
   const corrigeNom = !!etat.constatEcole?.nomSurPlace;
+  const nomEnvoye = etat.constatEcole?.nomSurPlace === undefined && e.constat?.nomSurPlace !== e.nom ? e.constat?.nomSurPlace : null;
   // Une direction, un service, une inspection (18/12/2026) : son nom, son sigle, son type et ce à quoi
   // elle est rattachée ; ni localité ni département, qui ne disent rien pour la centrale
   const lignes: [string, string][] = estEcole
     ? [
+        ["Nom", e.nom],
         ["Localité", e.localite || "non notée"],
         ["Département", e.departementId !== null && e.departementId !== undefined ? nomDepartement(e.departementId) : "non noté"],
         ["Cycle", e.cycle ? (CYCLES[e.cycle as keyof typeof CYCLES] ?? e.cycle) : "non noté"],
@@ -4278,6 +4516,15 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
               </li>
             ))}
           </ul>
+          {/* (déjà envoyé : dit ici, pour ne pas le saisir deux fois, 20/12/2026) */}
+          {nomEnvoye && (
+            <p className="mt-2 flex items-start gap-1.5 text-[13px] text-marque-700">
+              <CheckCircle2 className="mt-0.5 size-4 shrink-0" />
+              <span>
+                Nom déjà signalé à la DGRHAS : <strong>{nomEnvoye}</strong>
+              </span>
+            </p>
+          )}
         </div>
         {/* L'inspection : toujours visible, changée en la cherchant parmi celles du département (17/12/2026) */}
         {estEcole && (
@@ -4346,6 +4593,10 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
           <div className="space-y-3">
             <p className="text-[13px] text-zinc-600">Changez seulement ce qui est faux. La DGRHAS vérifiera, puis corrigera la base.</p>
             <label className="block text-[13px] font-medium text-zinc-700">
+              Nom de l’école
+              <Saisie className="mt-1 h-11 w-full text-[15px]" value={nomVu} onChange={(x) => changerNom(x.target.value)} />
+            </label>
+            <label className="block text-[13px] font-medium text-zinc-700">
               Dans quelle localité est l’école ?
               <TypeAvecAutre className="mt-1 h-11 w-full text-[15px]" valeur={corr?.localite ?? e.localite ?? ""} changer={(v) => maj("localite", v.trim())} types={localites} vide="— Choisir —" nom="Localité" />
             </label>
@@ -4361,7 +4612,7 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
             </label>
             </>
             )}
-            {corr ? (
+            {corr || corrigeNom ? (
               <p className="text-[13px] text-or-800">Correction gardée : elle partira avec « Envoyer ».</p>
             ) : (
               <p className="text-[13px] text-zinc-500">Rien de changé pour l’instant.</p>
@@ -4371,6 +4622,7 @@ function BienNotee({ etat, setEtat }: { etat: Etat; setEtat: (f: (e: Etat) => Et
                 type="button"
                 className="cursor-pointer text-[13px] text-zinc-500 underline"
                 onClick={() => {
+                  changerNom(e.nom);
                   setEtat((s) => ({ ...s, constatEcole: constatNet({ ...s.constatEcole, correction: undefined }) }));
                   setMode("juste");
                 }}
@@ -4527,9 +4779,9 @@ function ChoixInspection({ inspections, departement, cycleEcole, actuelle, chois
 function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; creerFiche: (nom: string) => void }) {
   const serveur = etat.paquet.ecole.constat;
   const saisi = etat.constatEcole;
-  const v = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation") => saisi?.[k] ?? serveur?.[k] ?? "";
+  const v = (k: "etat" | "responsable" | "telephone" | "observation") => saisi?.[k] ?? serveur?.[k] ?? "";
   // Revenu au texte déjà envoyé (ou à rien) : plus rien à envoyer pour cette case (18/12/2026)
-  const changer = (k: "etat" | "nomSurPlace" | "responsable" | "telephone" | "observation", x: string) =>
+  const changer = (k: "etat" | "responsable" | "telephone" | "observation", x: string) =>
     setEtat((e) => {
       const c: Record<string, unknown> = { ...e.constatEcole, [k]: x };
       if (x.trim() === (e.paquet.ecole.constat?.[k] ?? "").trim()) delete c[k];
@@ -4543,13 +4795,7 @@ function ConstatSurEcole({ etat, setEtat, creerFiche }: { etat: Etat; setEtat: (
           {(etat.paquet.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "L’école aujourd’hui" : "La structure aujourd’hui"}
           <Liste className="mt-1 h-11 w-full text-[15px]" value={v("etat")} onChange={(e) => changer("etat", e.target.value)} options={[{ valeur: "", libelle: "— Choisir —" }, ...etatsDe(etat.paquet.ecole.type).map((x) => ({ valeur: x.code, libelle: x.libelle }))]} />
         </label>
-        {/* (une structure : son nom se corrige dans « État de la structure », 18/12/2026) */}
-        {ecole && (
-          <label className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
-            Nom écrit sur place (seulement s’il est différent de « {etat.paquet.ecole.nom} »)
-            <Saisie className="mt-1 h-11 w-full text-[15px]" value={v("nomSurPlace")} onChange={(e) => changer("nomSurPlace", e.target.value)} placeholder="Ex. : EPP Moukondo II" />
-          </label>
-        )}
+        {/* (son nom se corrige au-dessus, avec le reste : une école comme une structure, 20/12/2026) */}
         {/* Le chef est un agent : son téléphone est dans sa fiche, plus de case à part (18/12/2026) */}
         <ChoixResponsable etat={etat} poste={etat.paquet.ecole.posteResponsable} valeur={v("responsable")} taper={(x) => changer("responsable", x)} choisir={(nom, tel, cle) =>
             setEtat((e) => ({
@@ -4759,7 +5005,7 @@ function useDejaConnus(q: string, etat: Etat, enLigne: boolean, max = 4) {
   const assez = q.trim().length >= 3;
   const dansAnnuaire = useMemo(() => (assez ? rechercherAnnuaire(q, p.ecole.departementId, max).filter((l) => !etat.lignes.some((x) => x.agentId === l[0])) : []), [assez, q, p.ecole.departementId, etat.lignes, max]);
   const ici = useMemo(
-    () => (assez ? chercher(q, etat.lignes.filter((l) => !l.brouillon).map((l) => ({ item: l, prepare: preparer(`${l.valeurs.NOMS_PRENOMS ?? ""} ${l.valeurs.MATRICULE_SOLDE ?? ""}`) })), 3).map((x) => x.item) : []),
+    () => (assez ? chercher(q, etat.lignes.filter((l) => !l.brouillon).map(ligneCherchable), 3).map((x) => x.item) : []),
     [assez, q, etat.lignes],
   );
   useEffect(() => {
@@ -5139,14 +5385,13 @@ interface OutilsCase {
   specialites: Proposition[];
   ddeppsa: string | null;
 }
-function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, lignes: Ligne[]): OutilsCase {
+const autreChefDe = (p: Paquet, l: Ligne, lignes: Ligne[]) => chefsDesBureaux(p, lignes).get(bureauDe(p, l))?.find((x) => x.cle !== l.cle)?.valeurs.NOMS_PRENOMS ?? null;
+function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, autreChef: string | null): OutilsCase {
   const dep = tousDepartements().find((d) => d.id === p.ecole.departementId)?.nom;
-  const bureau = bureauDe(p, l);
-  const chef = lignes.find((x) => x.cle !== l.cle && !x.retire && !x.aussi && !ficheSansSuite(x) && bureauDe(p, x) === bureau && (x.rang === 0 || estChef(x.valeurs.FONCTION_STRUCTURE, lieuDe(p, l).poste)));
   return {
     paquet: p,
     lieu: lieuDe(p, l),
-    autreChef: chef?.valeurs.NOMS_PRENOMS ?? null,
+    autreChef,
     actes: (type) => actesDe(p, l, setEtat, type),
     grades: p.colonnes.find((x) => x.code === "GRADE")?.choix ?? [],
     specialites: p.colonnes.find((x) => x.code === "SPECIALITE")?.choix ?? [],
@@ -5376,7 +5621,7 @@ function FenetreMemePersonne({ ligne, etat, setEtat, fermer }: { ligne: Ligne; e
   const nom = ligne.valeurs.NOMS_PRENOMS || "cet agent";
   const cherche = q.trim().length >= 2;
   const trouvees = cherche
-    ? chercher(q, autres.map((x) => ({ item: x, prepare: preparer(`${x.valeurs.NOMS_PRENOMS ?? ""} ${x.valeurs.MATRICULE_SOLDE ?? ""}`) })), 20, false, 0.45).map((x) => x.item)
+    ? chercher(q, autres.map(ligneCherchable), 20, false, 0.45).map((x) => x.item)
     : // Rien de tapé : ceux qui portent le même nom, s'il y en a
       autres.filter((x) => nomCle(x.valeurs.NOMS_PRENOMS).length >= 6 && nomCle(x.valeurs.NOMS_PRENOMS) === nomCle(ligne.valeurs.NOMS_PRENOMS));
   // (ce qui est coché reste visible quand on cherche un autre nom)
@@ -5455,7 +5700,7 @@ function FenetreMemePersonne({ ligne, etat, setEtat, fermer }: { ligne: Ligne; e
 function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
   const deja = ligne.photos?.find((x) => x.type === ACTE_DECES) ?? null;
   const [date, setDate] = useState(ligne.presence === "DECEDE" ? (ligne.dateDeces ?? "") : "");
-  const [acte, setActe] = useState<Pick<PhotoPiece, "image" | "pdf" | "pages"> | null>(deja);
+  const [acte, setActe] = useState<DocumentScanne | PhotoPiece | null>(deja);
   const [scan, setScan] = useState(false);
   const ne = /^\d{4}-\d{2}-\d{2}/.test(ligne.valeurs.DATE_NAISSANCE ?? "") ? ligne.valeurs.DATE_NAISSANCE.slice(0, 10) : "";
   const faux = date && date > new Date().toISOString().slice(0, 10) ? "Cette date est dans le futur." : date && ne && date < ne ? "Cette date est avant sa date de naissance." : null;
@@ -5472,7 +5717,7 @@ function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (
               observation: l.presence === "DECEDE" ? l.observation : "",
               ...SANS_PRECISION,
               dateDeces: date,
-              photos: acte ? [...(sansActeDeces(l) ?? []), acte === deja && deja ? deja : { cle: `ph${Date.now()}`, type: ACTE_DECES, image: acte.image, pdf: acte.pdf, pages: acte.pages, le: new Date().toISOString() }] : sansActeDeces(l),
+              photos: acte ? [...(sansActeDeces(l) ?? []), "cle" in acte ? acte : nouveauPapier(ACTE_DECES, acte)] : sansActeDeces(l),
               erreur: undefined,
             }
           : l,
@@ -5495,8 +5740,12 @@ function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (
           </div>
           {acte ? (
             <div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-2">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={acte.image} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
+              {"cle" in acte ? (
+                <ImagePapierPris cle={acte.cle} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={acte.image} alt="Acte de décès scanné" className="h-16 w-12 rounded-md object-cover ring-1 ring-zinc-200" />
+              )}
               <span className="min-w-0 flex-1 text-[14px] text-encre">Acte scanné{(acte.pages ?? 1) > 1 ? ` (${acte.pages} pages)` : ""}</span>
               <button type="button" onClick={() => setScan(true)} className="cursor-pointer px-2 py-2 text-[13px] font-medium text-marque-700">
                 Reprendre
@@ -5567,9 +5816,11 @@ function ResumeConstat({ ligne, etat, setEtat, ouvrir, petit }: { ligne: Ligne; 
 }
 
 /** Grille : présent, absent ce jour, parti, inconnu ici (parti et inconnu : un signalement à la DGRHAS). */
-function ChoixPresence({ ligne, etat, setEtat, idCase, auClavier }: { ligne: Ligne; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; idCase: string; auClavier: (e: React.KeyboardEvent<HTMLElement>) => void }) {
+function ChoixPresence({ ligne, ecole, setEtat, idCase, auClavier }: { ligne: Ligne; ecole: number; setEtat: (f: (e: Etat) => Etat) => void; idCase: string; auClavier: (e: React.KeyboardEvent<HTMLElement>) => void }) {
   const [fenetre, setFenetre] = useState<"DECEDE" | "DOUBLON" | null>(null);
   if (ligne.nouveau) return <span className="px-2 text-[12px] text-zinc-400" title="Ajouté sur place : il est présent">présent</span>;
+  // (l'école telle qu'elle est maintenant, lue ici : la donner à chaque ligne les redessinait toutes)
+  const etat = lire<Etat>(`ecole:${ecole}`);
   const choix = ligne.aussi ? [AUSSI_ICI, ...PRESENCES.filter((x) => x.code === "ABSENT")] : PRESENCES;
   const p = choix.find((x) => x.code === ligne.presence);
   return (
@@ -5593,9 +5844,9 @@ function ChoixPresence({ ligne, etat, setEtat, idCase, auClavier }: { ligne: Lig
         </option>
       ))}
     </select>
-    <ResumeConstat ligne={ligne} etat={etat} setEtat={setEtat} ouvrir={setFenetre} petit />
+    {etat && <ResumeConstat ligne={ligne} etat={etat} setEtat={setEtat} ouvrir={setFenetre} petit />}
     {fenetre === "DECEDE" && <FenetreDeces ligne={ligne} setEtat={setEtat} fermer={() => setFenetre(null)} />}
-    {fenetre === "DOUBLON" && <FenetreMemePersonne ligne={ligne} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+    {fenetre === "DOUBLON" && etat && <FenetreMemePersonne ligne={ligne} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
     </>
   );
 }
@@ -5645,9 +5896,28 @@ function Precision({ ligne, setEtat, grande }: { ligne: Ligne; setEtat: (f: (e: 
 
 
 /** Le bureau d'un agent sur l'appareil : choisi ici, sinon celui de la base (la structure elle-même s'il n'en a pas). */
+const unitesDesAgents = parObjet((agents: Paquet["agents"]) => new Map(agents.map((a) => [a.id, a.uniteId])));
 function bureauDe(paquet: Paquet, l: Ligne): number {
-  return l.bureau ?? l.bureauEnvoye ?? paquet.agents.find((a) => a.id === l.agentId)?.uniteId ?? paquet.ecole.id;
+  return l.bureau ?? l.bureauEnvoye ?? (l.agentId === null ? undefined : unitesDesAgents(paquet.agents).get(l.agentId)) ?? paquet.ecole.id;
 }
+/**
+ * Le chef de chaque bureau, d'après les lignes de la liste : les deux premiers suffisent (un chef ne se
+ * signale pas lui-même). Fait une fois par liste, pas une fois par agent.
+ */
+const chefsDesBureaux = (paquet: Paquet, lignes: Ligne[]) => {
+  const deja = chefsGardes.get(lignes);
+  if (deja?.paquet === paquet) return deja.chefs;
+  const chefs = new Map<number, Ligne[]>();
+  for (const x of lignes) {
+    if (x.retire || x.aussi || ficheSansSuite(x) || (x.rang !== 0 && !x.valeurs.FONCTION_STRUCTURE)) continue;
+    const b = bureauDe(paquet, x);
+    const la = chefs.get(b) ?? [];
+    if (la.length < 2 && (x.rang === 0 || estChef(x.valeurs.FONCTION_STRUCTURE, lieuDe(paquet, x).poste))) chefs.set(b, [...la, x]);
+  }
+  chefsGardes.set(lignes, { paquet, chefs });
+  return chefs;
+};
+const chefsGardes = new WeakMap<Ligne[], { paquet: Paquet; chefs: Map<number, Ligne[]> }>();
 const POSTE_DU_TYPE: Record<string, string> = { BUREAU: "Chef de bureau", BUREAU_DGRHAS: "Chef de bureau", SERVICE: "Chef de service", SERVICE_DGRHAS: "Chef de service" };
 /** Là où il travaille, pour choisir sa fonction : son bureau, sinon la structure visitée. */
 function lieuDe(paquet: Paquet, l: Ligne): LieuFonction {
@@ -5814,7 +6084,7 @@ function actesDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, t
     garder: (n, d) =>
       changer((x) => ({
         ...x,
-        photos: [...(x.photos ?? []).filter((ph) => !celle(ph, n)), { cle: `ph${Date.now()}`, type, ...(n ? { ligne: n } : (x.piecesPrises ?? []).includes(type) || (x.photos ?? []).some((ph) => celle(ph, n)) ? { remplace: true } : {}), image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }],
+        photos: [...(x.photos ?? []).filter((ph) => !celle(ph, n)), nouveauPapier(type, d, n ? { ligne: n } : (x.piecesPrises ?? []).includes(type) || (x.photos ?? []).some((ph) => celle(ph, n)) ? { remplace: true } : {})],
       })),
     // La ligne s'en va : sa pièce pas encore partie aussi, et celles d'après remontent d'un rang
     retirer: (n) =>
@@ -6334,7 +6604,15 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
   }));
 const ecrireStatut = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, v: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, statut: v } : l)) }));
 const retirer = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) => setEtat((e) => ({ ...e, lignes: e.lignes.filter((l) => l.cle !== cle) }));
-const manquantes = (p: Paquet, l: Ligne) => p.colonnes.filter((c) => obligatoire(c, l) && !l.valeurs[c.code]).length;
+const manquantsGardes = new WeakMap<Ligne, { c: Colonne[]; codes: string[] }>();
+const codesManquants = (p: Paquet, l: Ligne) => {
+  const deja = manquantsGardes.get(l);
+  if (deja?.c === p.colonnes) return deja.codes;
+  const codes = p.colonnes.filter((c) => obligatoire(c, l) && !l.valeurs[c.code]).map((c) => c.code);
+  manquantsGardes.set(l, { c: p.colonnes, codes });
+  return codes;
+};
+const manquantes = (p: Paquet, l: Ligne) => codesManquants(p, l).length;
 /** Ce qui manque, en mots (« téléphone, diplôme »). */
 /** Le nom de chaque partie de la fiche. */
 const PARTIES_FICHE: Record<string, string> = {
@@ -6406,6 +6684,123 @@ const ceQuiManque = (p: Paquet, l: Ligne) =>
 
 /* ------------------------------ Vue grille (comme Excel) ------------------------------ */
 
+/**
+ * Une ligne de la grille, gardée telle quelle tant que rien ne change pour cet agent (19/12/2026) :
+ * une lettre tapée ne redessine que sa ligne, pas les cases de toute l'école.
+ */
+interface PropsLigneGrille {
+  l: Ligne;
+  r: number;
+  p: Paquet;
+  setEtat: (f: (e: Etat) => Etat) => void;
+  manques: boolean;
+  enLigne: boolean;
+  /** Seulement pour la ligne qu'on ajoute (elle cherche si l'agent est déjà connu). */
+  etat: Etat | null;
+  memeNom: boolean;
+  autreChef: string | null;
+  /** Les lignes fusionnées dans celle-ci : quand elles changent, elle se redessine. */
+  fusions: string;
+  auClavier: (e: React.KeyboardEvent<HTMLElement>, r: number, k: number) => void;
+  setPhotosDe: (cle: string | null) => void;
+}
+const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLigne, etat, memeNom, autreChef, auClavier, setPhotosDe }: PropsLigneGrille) {
+  const m = manquantes(p, l);
+  const pieces = piecesDe(p);
+  const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
+  const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
+  const outils = outilsDe(p, l, setEtat, autreChef);
+  return (
+    <Fragment>
+    <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.brouillon && "bg-marque-50/60", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
+      <td className={cx("sticky left-0 z-[1] border-b border-zinc-100 px-1 py-1", l.brouillon ? "bg-marque-50" : "bg-white")}>
+        {/* Une ligne qu'on ajoute : la croix rouge devant, « Enregistrer » au bout (15/12/2026) */}
+        <div className="flex items-start gap-1">
+          {l.brouillon && <RetirerLigne ligne={l} setEtat={setEtat} />}
+          <div className="min-w-0 flex-1">{nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={(e) => auClavier(e, r, 0)} outils={outils} />}</div>
+        </div>
+        <div className="flex flex-wrap gap-1 px-1 pt-0.5">
+          {l.nouveau && <Badge ton="bleu">nouveau</Badge>}
+          {l.aControler && <Badge ton="jaune" titre="Ajouté par une équipe : il est dans la base, en attente de la décision du DG (rejeté, il disparaîtra des tablettes)">ajouté, en contrôle</Badge>}
+          {l.rattacher && !l.aussi && <Badge ton="bleu">arrive ici</Badge>}
+          {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
+          <BadgeRang ligne={l} />
+          <BadgeVu ligne={l} />
+          {memeNom && (
+            <Badge ton="rouge" titre={MARQUE_HOMONYME}>
+              même nom qu’une autre ligne
+            </Badge>
+          )}
+          {l.erreur && !l.semblables?.length && <span className="text-[11px] text-rouge-700">{l.erreur}</span>}
+          {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
+        </div>
+      </td>
+      <td className="border-b border-zinc-100 px-1 py-1">
+        <select data-case={`${r}-1`} onKeyDown={(e) => auClavier(e, r, 1)} className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", !l.statut ? "border-2 border-rouge-500 bg-rouge-50" : l.statut !== l.statutOrigine ? "border-or-300 bg-or-50" : "border-transparent")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} aria-label="Statut">
+          {!l.statut && <option value="">— Choisir —</option>}
+          {p.statuts.map((s) => (
+            <option key={s.code} value={s.code}>
+              {s.libelle}
+            </option>
+          ))}
+        </select>
+      </td>
+      <td className="border-b border-zinc-100 px-1 py-1">
+        <ChoixPresence ligne={l} ecole={p.ecole.id} setEtat={setEtat} idCase={`${r}-2`} auClavier={(e) => auClavier(e, r, 2)} />
+        <Precision ligne={l} setEtat={setEtat} />
+        <UniteAVerifier ligne={l} setEtat={setEtat} paquet={p} />
+      </td>
+      {cols.map((c, k) => (
+        <td key={c.code} className="border-b border-zinc-100 px-1 py-1">
+          {horsSujet(c, l) ? (
+            <span className="block px-1.5 py-1.5 text-[13px] text-zinc-300" title="Sans objet pour cet agent">—</span>
+          ) : (
+            <Case c={c} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} idCase={`${r}-${k + 3}`} auClavier={(e) => auClavier(e, r, k + 3)} outils={outils} />
+          )}
+        </td>
+      ))}
+      <td className="border-b border-zinc-100 px-2 py-1.5 text-[12px] whitespace-nowrap">
+        {l.brouillon ? (
+          <Bouton variante="principal" onClick={() => enregistrerLigne(setEtat, l.cle)}>
+            <CheckCircle2 /> Enregistrer
+          </Bouton>
+        ) : (
+          <>
+        {m ? <span className="text-rouge-700">manque {m}</span> : <span className="text-marque-700">complet</span>}
+        {modifiee(l) && (
+          <button type="button" title="Annuler ce que vous avez saisi sur cette ligne (elle revient comme dans la base)" className="ml-2 cursor-pointer text-[12px] text-zinc-500 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
+            annuler
+          </button>
+        )}
+        {(l.nouveau || l.rattacher) && (
+          <RetirerLigne ligne={l} setEtat={setEtat} />
+        )}
+        {pieces.length > 0 && (
+          <button type="button" title="Photo d’un papier de l’agent (diplôme, acte…), facultatif" aria-label="Photo d’un papier de l’agent" className="ml-2 inline-flex cursor-pointer items-center gap-1 text-zinc-500 hover:text-marque-700" onClick={() => setPhotosDe(l.cle)}>
+            <Camera className="inline size-4" /> Photo
+            {l.photos?.length ? <span className="ml-0.5 text-[11px] font-medium text-or-700">{l.photos.length}</span> : null}
+          </button>
+        )}
+          </>
+        )}
+      </td>
+    </tr>
+    {/* En tapant le nom : est-il déjà dans la base ? */}
+    {l.brouillon && etat && (
+      <tr>
+        <td colSpan={cols.length + 4} className="border-b border-zinc-100 bg-marque-50/60 px-2 pb-2">
+          <div className="sticky left-2 max-w-3xl">
+            <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
+          </div>
+        </td>
+      </tr>
+    )}
+    </Fragment>
+  );
+});
+
+/** Les lignes dessinées d'abord ; la suite vient toute seule en descendant. */
+const LIGNES_PAR_FOIS = 40;
 function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
   const p = etat.paquet;
   const table = useRef<HTMLTableElement>(null);
@@ -6414,14 +6809,27 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
   const pieces = piecesDe(p);
   const lignePhotos = photosDe ? etat.lignes.find((x) => x.cle === photosDe) : undefined;
   // Entrée : la même colonne, ligne suivante (Maj+Entrée : au-dessus) ; Tab avance naturellement
-  const auClavier = (r: number, k: number) => (e: React.KeyboardEvent<HTMLElement>) => {
+  const auClavier = useCallback((e: React.KeyboardEvent<HTMLElement>, r: number, k: number) => {
     if (e.key !== "Enter") return;
     e.preventDefault();
     const cible = table.current?.querySelector<HTMLElement>(`[data-case="${r + (e.shiftKey ? -1 : 1)}-${k}"]`);
     cible?.focus();
-  };
-  const vides = (code: string) => etat.lignes.filter((l) => !l.valeurs[code] && obligatoire(p.colonnes.find((c) => c.code === code)!, l)).length;
+  }, []);
+  // Combien d'agents attendent chaque rubrique (écrit dans l'en-tête de la colonne)
+  const comptes = new Map<string, number>();
+  if (manques) for (const l of etat.lignes) for (const code of codesManquants(p, l)) comptes.set(code, (comptes.get(code) ?? 0) + 1);
+  const vides = (code: string) => comptes.get(code) ?? 0;
   const memes = homonymes(etat.lignes);
+  const avecFusions = etat.lignes.some((x) => x.presence === "DOUBLON");
+  // Une école de 600 agents fait 30 000 cases : on en dessine 40 lignes, la suite en descendant
+  const [montrees, setMontrees] = useState(LIGNES_PAR_FOIS);
+  const suite = useRef<HTMLTableRowElement>(null);
+  useEffect(() => {
+    if (!suite.current) return;
+    const o = new IntersectionObserver((x) => x.some((y) => y.isIntersecting) && setMontrees((n) => n + LIGNES_PAR_FOIS), { root: table.current?.parentElement, rootMargin: "1500px 0px" });
+    o.observe(suite.current);
+    return () => o.disconnect();
+  }, [montrees, lignes.length]);
   return (
     <div className="overflow-auto rounded-2xl border border-zinc-200 bg-white" style={{ maxHeight: "70vh" }}>
       <table ref={table} className="min-w-full border-separate border-spacing-0 text-left">
@@ -6444,99 +6852,30 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
           </tr>
         </thead>
         <tbody>
-          {lignes.map((l, r) => {
-            const m = manquantes(p, l);
-            const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
-            const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
-            const outils = outilsDe(p, l, setEtat, etat.lignes);
-            return (
-              <Fragment key={l.cle}>
-              <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.brouillon && "bg-marque-50/60", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
-                <td className={cx("sticky left-0 z-[1] border-b border-zinc-100 px-1 py-1", l.brouillon ? "bg-marque-50" : "bg-white")}>
-                  {/* Une ligne qu'on ajoute : la croix rouge devant, « Enregistrer » au bout (15/12/2026) */}
-                  <div className="flex items-start gap-1">
-                    {l.brouillon && <RetirerLigne ligne={l} setEtat={setEtat} />}
-                    <div className="min-w-0 flex-1">{nom && <Case c={nom} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, nom.code, v)} manques={manques} idCase={`${r}-0`} auClavier={auClavier(r, 0)} outils={outils} />}</div>
-                  </div>
-                  <div className="flex flex-wrap gap-1 px-1 pt-0.5">
-                    {l.nouveau && <Badge ton="bleu">nouveau</Badge>}
-                    {l.aControler && <Badge ton="jaune" titre="Ajouté par une équipe : il est dans la base, en attente de la décision du DG (rejeté, il disparaîtra des tablettes)">ajouté, en contrôle</Badge>}
-                    {l.rattacher && !l.aussi && <Badge ton="bleu">arrive ici</Badge>}
-                    {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
-                    <BadgeRang ligne={l} />
-                    <BadgeVu ligne={l} />
-                    {memes.has(nomCle(l.valeurs.NOMS_PRENOMS)) && (
-                      <Badge ton="rouge" titre={MARQUE_HOMONYME}>
-                        même nom qu’une autre ligne
-                      </Badge>
-                    )}
-                    {l.erreur && !l.semblables?.length && <span className="text-[11px] text-rouge-700">{l.erreur}</span>}
-                    {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
-                  </div>
-                </td>
-                <td className="border-b border-zinc-100 px-1 py-1">
-                  <select data-case={`${r}-1`} onKeyDown={auClavier(r, 1)} className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", !l.statut ? "border-2 border-rouge-500 bg-rouge-50" : l.statut !== l.statutOrigine ? "border-or-300 bg-or-50" : "border-transparent")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} aria-label="Statut">
-                    {!l.statut && <option value="">— Choisir —</option>}
-                    {p.statuts.map((s) => (
-                      <option key={s.code} value={s.code}>
-                        {s.libelle}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="border-b border-zinc-100 px-1 py-1">
-                  <ChoixPresence ligne={l} etat={etat} setEtat={setEtat} idCase={`${r}-2`} auClavier={auClavier(r, 2)} />
-                  <Precision ligne={l} setEtat={setEtat} />
-                  <UniteAVerifier ligne={l} setEtat={setEtat} paquet={p} />
-                </td>
-                {cols.map((c, k) => (
-                  <td key={c.code} className="border-b border-zinc-100 px-1 py-1">
-                    {horsSujet(c, l) ? (
-                      <span className="block px-1.5 py-1.5 text-[13px] text-zinc-300" title="Sans objet pour cet agent">—</span>
-                    ) : (
-                      <Case c={c} ligne={l} maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} idCase={`${r}-${k + 3}`} auClavier={auClavier(r, k + 3)} outils={outils} />
-                    )}
-                  </td>
-                ))}
-                <td className="border-b border-zinc-100 px-2 py-1.5 text-[12px] whitespace-nowrap">
-                  {l.brouillon ? (
-                    <Bouton variante="principal" onClick={() => enregistrerLigne(setEtat, l.cle)}>
-                      <CheckCircle2 /> Enregistrer
-                    </Bouton>
-                  ) : (
-                    <>
-                  {m ? <span className="text-rouge-700">manque {m}</span> : <span className="text-marque-700">complet</span>}
-                  {modifiee(l) && (
-                    <button type="button" title="Annuler ce que vous avez saisi sur cette ligne (elle revient comme dans la base)" className="ml-2 cursor-pointer text-[12px] text-zinc-500 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
-                      annuler
-                    </button>
-                  )}
-                  {(l.nouveau || l.rattacher) && (
-                    <RetirerLigne ligne={l} setEtat={setEtat} />
-                  )}
-                  {pieces.length > 0 && (
-                    <button type="button" title="Photo d’un papier de l’agent (diplôme, acte…), facultatif" aria-label="Photo d’un papier de l’agent" className="ml-2 inline-flex cursor-pointer items-center gap-1 text-zinc-500 hover:text-marque-700" onClick={() => setPhotosDe(l.cle)}>
-                      <Camera className="inline size-4" /> Photo
-                      {l.photos?.length ? <span className="ml-0.5 text-[11px] font-medium text-or-700">{l.photos.length}</span> : null}
-                    </button>
-                  )}
-                    </>
-                  )}
-                </td>
-              </tr>
-              {/* En tapant le nom : est-il déjà dans la base ? */}
-              {l.brouillon && (
-                <tr>
-                  <td colSpan={cols.length + 4} className="border-b border-zinc-100 bg-marque-50/60 px-2 pb-2">
-                    <div className="sticky left-2 max-w-3xl">
-                      <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
-                    </div>
-                  </td>
-                </tr>
-              )}
-              </Fragment>
-            );
-          })}
+          {lignes.slice(0, montrees).map((l, r) => (
+            <LigneGrille
+              key={l.cle}
+              l={l}
+              r={r}
+              p={p}
+              setEtat={setEtat}
+              manques={manques}
+              enLigne={enLigne}
+              etat={l.brouillon ? etat : null}
+              memeNom={memes.has(nomCle(l.valeurs.NOMS_PRENOMS))}
+              autreChef={autreChefDe(p, l, etat.lignes)}
+              fusions={avecFusions ? fusionneesIci(etat, l).map((x) => x.cle).join(" ") : ""}
+              auClavier={auClavier}
+              setPhotosDe={setPhotosDe}
+            />
+          ))}
+          {lignes.length > montrees && (
+            <tr ref={suite}>
+              <td colSpan={p.colonnes.length + 3} className="px-3 py-3 text-[13px] text-zinc-500">
+                Encore {lignes.length - montrees} agent(s)…
+              </td>
+            </tr>
+          )}
         </tbody>
       </table>
       {lignePhotos && (
@@ -6575,7 +6914,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
     setErreur(null);
     try {
       const image = await reduireImage(f);
-      majPhotos((l) => [...l.filter((x) => x.type !== "PHOTO"), { cle: `ph${Date.now()}`, type: "PHOTO", image, le: new Date().toISOString() }]);
+      majPhotos((l) => [...l.filter((x) => x.type !== "PHOTO"), nouveauPapier("PHOTO", { image })]);
     } catch {
       setErreur("Cette photo n’a pas pu être lue : reprenez-la.");
     } finally {
@@ -6633,11 +6972,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
       {vue && prise && (
         <FeuilleBas titre={libelle(vue.type)} fermer={() => setVue(null)}>
           <div className="space-y-4">
-            {attendue && (
-              // (photo gardée sur l'appareil, pas une image du site : la balise simple suffit)
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={attendue.image} alt={libelle(vue.type)} className="mx-auto max-h-64 rounded-xl object-contain ring-1 ring-zinc-200" />
-            )}
+            {attendue && <ImagePapierPris cle={attendue.cle} alt={libelle(vue.type)} className="mx-auto max-h-64 min-h-40 rounded-xl object-contain ring-1 ring-zinc-200" />}
             <p className="text-[16px] text-encre">{attendue ? "Déjà pris, pas encore envoyé." : "Déjà pris et envoyé."} Si vous le reprenez, la nouvelle photo remplace celle-ci.</p>
             <div className="grid grid-cols-2 gap-2">
               <Bouton className="h-12 w-full text-[16px]" onClick={() => setVue(null)}>
@@ -6680,7 +7015,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
                 if (l.cle !== ligne.cle) return l;
                 const avant = l.photos ?? [];
                 const remplace = (l.piecesPrises ?? []).includes(papier) || avant.some((y) => y.type === papier);
-                return { ...l, photos: [...avant.filter((y) => y.type !== papier || !!y.ligne), { cle: `ph${Date.now()}`, type: papier, ...(remplace ? { remplace } : {}), image: d.image, pdf: d.pdf, pages: d.pages, le: new Date().toISOString() }] };
+                return { ...l, photos: [...avant.filter((y) => y.type !== papier || !!y.ligne), nouveauPapier(papier, d, remplace ? { remplace } : {})] };
               }),
             }));
             setVue(null);
@@ -6692,9 +7027,7 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
         <ul className="flex flex-wrap gap-3">
           {photos.map((x) => (
             <li key={x.cle} className="w-24 space-y-1 text-[11px]">
-              {/* (photo gardée sur l'appareil, pas une image du site : la balise simple suffit) */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={x.image} alt={libelle(x.type)} className="h-20 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
+              <ImagePapierPris cle={x.cle} alt={libelle(x.type)} className="h-20 w-24 rounded-lg object-cover ring-1 ring-zinc-200" />
               <div className="leading-tight text-zinc-600">
                 {libelle(x.type)}
                 {x.ligne ? ` · n° ${x.ligne}` : ""}
@@ -6718,10 +7051,46 @@ function PhotosPieces({ ligne, setEtat, pieces }: { ligne: Ligne; setEtat: (f: (
  * la bouillabaisse ») : d'abord la liste des gens, un état clair sur chaque ligne ; on touche une
  * personne, sa fiche s'ouvre en plein écran avec, en bas, « Précédent · Enregistrer · Suivant ».
  */
+const nomsDesUnites = parObjet((agents: Paquet["agents"]) => new Map(agents.map((a) => [a.id, a.unite])));
+/**
+ * Un agent dans la liste du téléphone. Redessiné seulement quand il change (19/12/2026) ; hors de l'écran,
+ * le téléphone ne le met même pas en page (« content-visibility »).
+ */
+const LigneListe = memo(function LigneListe({ x, p, unite }: { x: Ligne; p: Paquet; unite: string | null }) {
+  const m = ficheSansSuite(x) ? 0 : manquantes(p, x);
+  const c = x.presence || x.constat?.presence || "";
+  return (
+    <li className="[contain-intrinsic-size:auto_66px] [content-visibility:auto]">
+      <button type="button" data-ouvrir={x.cle} className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-zinc-50 active:bg-zinc-100">
+        <span
+          className={cx(
+            "flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
+            x.brouillon ? "bg-marque-100 text-marque-800" : c === "PRESENT" || c === "AUSSI_ICI" ? "bg-marque-600 text-white" : c ? "bg-or-100 text-or-800" : "bg-zinc-100 text-zinc-500",
+          )}
+        >
+          {x.brouillon ? <UserPlus className="size-4" /> : c === "PRESENT" || c === "AUSSI_ICI" ? <CheckCircle2 className="size-5" /> : (x.valeurs.NOMS_PRENOMS || "?").trim().charAt(0).toUpperCase()}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[15px] font-medium text-encre">{x.brouillon ? x.valeurs.NOMS_PRENOMS || "Nouvel agent (à enregistrer)" : x.valeurs.NOMS_PRENOMS || "?"}</span>
+          {enRouge(x) && <span className="block truncate text-[13px] font-medium text-rouge-700">À corriger : {x.erreur || x.photos?.find((y) => y.erreur)?.erreur}</span>}
+          {x.brouillon && <span className="block truncate text-[13px] font-medium text-or-700">Pas enregistré : {!x.valeurs.NOMS_PRENOMS?.trim() ? "écrivez son nom" : !x.statut ? "choisissez son statut" : "touchez pour finir"}</span>}
+          <span className="block truncate text-[13px] text-zinc-500">
+            {c ? libellePresence(c) : x.nouveau ? "Nouveau" : "Présence à dire"}
+            {m > 0 && <span className="text-or-700"> · {m} rubrique{m > 1 ? "s" : ""} vide{m > 1 ? "s" : ""}</span>}
+            {x.valeurs.FONCTION_STRUCTURE || x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION_STRUCTURE || x.valeurs.FONCTION}` : ""}
+          </span>
+          {unite && <span className="block truncate text-[12px] text-marque-700">{unite}</span>}
+        </span>
+        <ArrowRight className="size-4 shrink-0 text-zinc-300" />
+      </button>
+    </li>
+  );
+});
+
 function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; lignes: Ligne[]; setEtat: (f: (e: Etat) => Etat) => void; manques: boolean; enLigne: boolean }) {
   const p = etat.paquet;
   // L'unité de chaque agent (un bureau de la DGRHAS…), montrée sous son nom
-  const uniteDe = new Map(p.agents.map((a) => [a.id, a.unite]));
+  const uniteDe = nomsDesUnites(p.agents);
   const [filtre, setFiltre] = useState<"afaire" | "faits" | "tous">("tous");
   const [ouverte, setOuvertePur] = useState<string | null>(null);
   // L'étape de la fiche ouverte (et le sens du glissement) : chaque agent commence à la première
@@ -6826,37 +7195,16 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
       {!liste.length ? (
         <Vide>{filtre === "afaire" ? "Plus rien à faire : chaque agent a sa présence dite et sa fiche remplie." : filtre === "faits" ? "Aucun agent terminé pour l’instant." : "Aucun agent ici."}</Vide>
       ) : (
-        <ul className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white">
-          {liste.map((x) => {
-            const m = ficheSansSuite(x) ? 0 : manquantes(p, x);
-            const c = x.presence || x.constat?.presence || "";
-            return (
-              <li key={x.cle}>
-                <button type="button" onClick={() => ouvrir(x.cle)} className="flex w-full cursor-pointer items-center gap-3 px-3 py-3 text-left hover:bg-zinc-50 active:bg-zinc-100">
-                  <span
-                    className={cx(
-                      "flex size-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold",
-                      x.brouillon ? "bg-marque-100 text-marque-800" : c === "PRESENT" || c === "AUSSI_ICI" ? "bg-marque-600 text-white" : c ? "bg-or-100 text-or-800" : "bg-zinc-100 text-zinc-500",
-                    )}
-                  >
-                    {x.brouillon ? <UserPlus className="size-4" /> : c === "PRESENT" || c === "AUSSI_ICI" ? <CheckCircle2 className="size-5" /> : (x.valeurs.NOMS_PRENOMS || "?").trim().charAt(0).toUpperCase()}
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] font-medium text-encre">{x.brouillon ? x.valeurs.NOMS_PRENOMS || "Nouvel agent (à enregistrer)" : x.valeurs.NOMS_PRENOMS || "?"}</span>
-                    {enRouge(x) && <span className="block truncate text-[13px] font-medium text-rouge-700">À corriger : {x.erreur || x.photos?.find((y) => y.erreur)?.erreur}</span>}
-                    {x.brouillon && <span className="block truncate text-[13px] font-medium text-or-700">Pas enregistré : {!x.valeurs.NOMS_PRENOMS?.trim() ? "écrivez son nom" : !x.statut ? "choisissez son statut" : "touchez pour finir"}</span>}
-                    <span className="block truncate text-[13px] text-zinc-500">
-                      {c ? libellePresence(c) : x.nouveau ? "Nouveau" : "Présence à dire"}
-                      {m > 0 && <span className="text-or-700"> · {m} rubrique{m > 1 ? "s" : ""} vide{m > 1 ? "s" : ""}</span>}
-                      {x.valeurs.FONCTION_STRUCTURE || x.valeurs.FONCTION ? ` · ${x.valeurs.FONCTION_STRUCTURE || x.valeurs.FONCTION}` : ""}
-                    </span>
-                    {x.agentId !== null && (x.bureau ?? x.bureauEnvoye) !== undefined ? <span className="block truncate text-[12px] text-marque-700">{nomBureau(p, (x.bureau ?? x.bureauEnvoye)!)}</span> : x.agentId !== null && uniteDe.get(x.agentId) && <span className="block truncate text-[12px] text-marque-700">{uniteDe.get(x.agentId)}</span>}
-                  </span>
-                  <ArrowRight className="size-4 shrink-0 text-zinc-300" />
-                </button>
-              </li>
-            );
-          })}
+        <ul
+          className="divide-y divide-zinc-100 overflow-hidden rounded-2xl border border-zinc-200 bg-white"
+          onClick={(e) => {
+            const cle = (e.target as HTMLElement).closest<HTMLElement>("[data-ouvrir]")?.dataset.ouvrir;
+            if (cle) ouvrir(cle);
+          }}
+        >
+          {liste.map((x) => (
+            <LigneListe key={x.cle} x={x} p={p} unite={x.agentId === null ? null : (x.bureau ?? x.bureauEnvoye) !== undefined ? nomBureau(p, (x.bureau ?? x.bureauEnvoye)!) : (uniteDe.get(x.agentId) ?? null)} />
+          ))}
         </ul>
       )}
       <p className="flex items-center gap-1.5 text-[12px] text-zinc-500">
@@ -7089,7 +7437,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
   const memes = homonymes(etat.lignes);
   const etape = etapes[n];
   if (!etape) return null;
-  const outils = outilsDe(p, l, setEtat, etat.lignes);
+  const outils = outilsDe(p, l, setEtat, autreChefDe(p, l, etat.lignes));
   // Ce qui est rempli mais ne va pas (e-mail, matricule, nombre d'enfants) : rappelé à la fin
   const faux = p.colonnes.filter((c) => aRevoir(c, l, p)).map((c) => c.libelle.toLowerCase());
   const rubrique = (c: Colonne) => {

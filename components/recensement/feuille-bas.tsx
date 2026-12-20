@@ -33,10 +33,11 @@ function useZoneVisible() {
 
 /**
  * Centrée sur un grand écran. `haut` et `pied` ne défilent pas (la recherche, le bouton principal) ;
- * `pleine` : toujours la même hauteur (une liste qui se filtre ne fait pas sauter la fenêtre).
+ * `pleine` : toujours la même hauteur (une liste qui se filtre ne fait pas sauter la fenêtre) ;
+ * `demande` : `fermer` peut poser une question et laisser la fenêtre ouverte (le retour du téléphone aussi).
  */
-export function FeuilleBas({ titre, fermer, children, haut, pied, pleine }: { titre: string; fermer: () => void; children: React.ReactNode; haut?: React.ReactNode; pied?: React.ReactNode; pleine?: boolean }) {
-  useRetourTelephone(true, fermer);
+export function FeuilleBas({ titre, fermer, children, haut, pied, pleine, demande }: { titre: string; fermer: () => void; children: React.ReactNode; haut?: React.ReactNode; pied?: React.ReactNode; pleine?: boolean; demande?: boolean }) {
+  useRetourTelephone(true, fermer, demande);
   useBloquerDefilement();
   const zone = useZoneVisible();
   useEffect(() => {

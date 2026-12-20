@@ -7,7 +7,7 @@
  * les cases de sa semaine. Tout reste sur l'appareil et part avec « Envoyer ».
  */
 import { CheckCircle2, ChevronDown, Eraser, Search, UserRound, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alerte, Badge, Bouton, Carte, Liste, Modale, cx } from "@/components/ui";
 import { chercher, preparer } from "@/lib/recherche-souple";
 import { api, ErreurApi } from "@/lib/api";
@@ -150,7 +150,6 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
   const admin = !!edt.administratif;
   const [jours, setJours] = useState<Record<number, HoraireJour>>(() => horairesDepart(edt));
   const [duree, setDuree] = useState(() => lireReglages(edt.creneaux).duree);
-  const [depart] = useState(() => enTexte(horairesDepart(edt)) + "|" + lireReglages(edt.creneaux).duree);
   const travailles = Object.keys(jours)
     .map(Number)
     .sort((a, b) => a - b);
@@ -163,7 +162,7 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
     return [...m.values()].sort((a, b) => minutes(a.debut) - minutes(b.debut));
   }, [admin, jours, duree, travailles]);
   const texte = creneaux.map((c) => `${c.debut}-${c.fin}`).join(", ");
-  const change = enTexte(jours) + "|" + duree !== depart;
+  const choisi = enTexte(jours) + "|" + duree;
   const nomJour = (j: number) => JOURS[j].toLowerCase();
   const probleme = (() => {
     if (!travailles.length) return admin ? "Choisissez au moins un jour de travail." : "Choisissez au moins un jour de cours.";
@@ -185,11 +184,16 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
     const horaires = Object.fromEntries(travailles.map((j) => [String(j), { ...jours[j], pauses: [...jours[j].pauses].sort((a, b) => minutes(a.debut) - minutes(b.debut)) }]));
     changer({ ...edt, jours: travailles, creneaux, horaires, propres: true }, { ...attente, reglages: { jours: travailles, creneaux: texte, heuresEnseignant: edt.heuresEnseignant, horaires } });
   };
-  // Gardés sur l'appareil dès qu'ils changent (sur téléphone, « Enregistrer » fermait sans garder)
+  // Gardés sur l'appareil dès qu'ils changent (sur téléphone, « Enregistrer » fermait sans garder).
+  // Comparés au dernier choix gardé : 45 min touché par erreur puis 55 min remis, c'est 55 (20/12/2026)
+  const garde = useRef<string | null>(null);
   useEffect(() => {
-    if (change && !probleme) garder();
+    if (garde.current === null) garde.current = choisi;
+    if (garde.current === choisi || probleme) return;
+    garde.current = choisi;
+    garder();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enTexte(jours), duree]);
+  }, [choisi]);
   const majJour = (j: number, f: (h: HoraireJour) => HoraireJour | null) =>
     setJours((x) => {
       const n = { ...x };
@@ -217,7 +221,11 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
         </div>
         {!admin && (
           <div>
-            <div className="mb-1.5 text-[12px] font-medium text-zinc-600">Durée d’une heure de cours</div>
+            <div className="text-[12px] font-medium text-zinc-600">Un cours dure combien de minutes ici ?</div>
+            <p className="mb-1.5 text-[12px] text-zinc-500">
+              Demandez au chef d’établissement.{" "}
+              {travailles.length > 0 && coursDuJour(jours[travailles[0]], duree).length > 1 ? `Avec ${duree} min, les cours vont de ${coursDuJour(jours[travailles[0]], duree).slice(0, 2).map((c) => `${c.debut} à ${c.fin}`).join(", puis de ")}…` : "Cela découpe la journée en cases dans l’emploi du temps."}
+            </p>
             <div className="flex flex-wrap gap-2">
               {[45, 50, 55, 60].map((d) => (
                 <button key={d} type="button" className={puce(duree === d)} onClick={() => setDuree(d)}>
@@ -396,12 +404,13 @@ export function PlagesEnseignants({
                 </div>
                 {message && <Alerte ton="jaune">{message}</Alerte>}
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[34rem] table-fixed border-collapse text-[12px]">
+                  {/* (les heures restent à gauche quand on glisse vers le samedi, 20/12/2026) */}
+                  <table className="w-full min-w-[34rem] table-fixed border-separate border-spacing-0 border-t border-zinc-200 text-[12px]">
                     <thead>
                       <tr>
-                        <th className="w-16 border border-zinc-200 bg-zinc-50 px-1 py-1.5">Heure</th>
+                        <th className="sticky left-0 z-10 w-16 border-x border-b border-zinc-200 bg-zinc-50 px-1 py-1.5 shadow-[4px_0_6px_-4px_rgba(0,0,0,0.18)]">Heure</th>
                         {edt.jours.map((j) => (
-                          <th key={j} className="border border-zinc-200 bg-zinc-50 px-1 py-1.5">
+                          <th key={j} className="border-r border-b border-zinc-200 bg-zinc-50 px-1 py-1.5">
                             <span className="sm:hidden">{COURT[j]}</span>
                             <span className="hidden sm:inline">{JOURS[j]}</span>
                           </th>
@@ -411,7 +420,7 @@ export function PlagesEnseignants({
                     <tbody>
                       {edt.creneaux.map((c) => (
                         <tr key={c.debut}>
-                          <td className="border border-zinc-200 px-1 py-1 text-center leading-tight text-zinc-600 tabular-nums">
+                          <td className="sticky left-0 z-10 border-x border-b border-zinc-200 bg-white px-1 py-1 text-center leading-tight text-zinc-600 tabular-nums shadow-[4px_0_6px_-4px_rgba(0,0,0,0.18)]">
                             {c.debut}
                             <br />
                             {c.fin}
@@ -422,9 +431,9 @@ export function PlagesEnseignants({
                             // Hors des horaires de ce jour (un samedi qui finit à midi) : pas de cours
                             const h = edt.horaires?.[String(j)];
                             if (!p && h && !coursDuJour(h, minutes(c.fin) - minutes(c.debut)).some((x) => x.debut === c.debut))
-                              return <td key={j} className="border border-zinc-200 bg-zinc-100" title="Pas de cours à cette heure ce jour-là" />;
+                              return <td key={j} className="border-r border-b border-zinc-200 bg-zinc-100" title="Pas de cours à cette heure ce jour-là" />;
                             return (
-                              <td key={j} className="border border-zinc-200 p-0">
+                              <td key={j} className="border-r border-b border-zinc-200 p-0">
                                 <button
                                   type="button"
                                   onClick={() => poser(j, c)}

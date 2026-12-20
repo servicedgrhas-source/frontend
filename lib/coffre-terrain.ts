@@ -19,7 +19,8 @@
  *   (sauf 30 jours après la fin) ; et pas si sa date semble fausse.
  *
  * Une fois ouvert, le coffre est lu en mémoire : `lire` et `ecrire` sont immédiats ; l'écriture
- * chiffrée suit en arrière-plan.
+ * chiffrée suit en arrière-plan. Les images des papiers scannés, lourdes, restent à part sur l'appareil
+ * et ne sont lues qu'au moment de les montrer ou de les envoyer (19/12/2026).
  */
 
 const BASE = "dgrhas-terrain";
@@ -130,6 +131,24 @@ let brute: Uint8Array | null = null;
 const memoire = new Map<string, unknown>();
 const enAttente = new Map<string, ReturnType<typeof setTimeout>>();
 const ecouteurs = new Set<() => void>();
+
+/**
+ * Ce que la page allège avant d'écrire (une liste commune à toutes les écoles n'est gardée qu'une fois)
+ * et remet en lisant. Sans cela, chaque école portait sa copie : 170 Mo réécrits à chaque
+ * synchronisation et 900 Mo de mémoire à l'ouverture, de quoi arrêter un petit téléphone (19/12/2026).
+ */
+interface Rangement {
+  /** Lus avant tout le reste (ce que les autres partagent). */
+  dAbord: string[];
+  /** Le texte à écrire pour cette valeur. */
+  texte: (cle: string, v: unknown) => string;
+  /** La valeur lue, complétée. `reecrire` : l'enregistrement est encore à l'ancienne façon, trop lourd. */
+  relire: (cle: string, v: unknown) => { v: unknown; reecrire?: boolean };
+}
+let rangement: Rangement | null = null;
+export const reglerRangement = (r: Rangement) => {
+  rangement = r;
+};
 /**
  * Juste après un effacement demandé par la DGRHAS : plus rien ne s'écrit (une page encore ouverte
  * ne doit pas réécrire ce qui vient d'être effacé), jusqu'à ce que la personne continue.
@@ -160,27 +179,108 @@ export function ecrire(cle: string, v: unknown) {
   if (v === null || v === undefined) memoire.delete(cle);
   else memoire.set(cle, v);
   clearTimeout(enAttente.get(cle));
+  // (une école de 600 agents pèse plus d'un Mo : réécrite à la fin du mot, pas à chaque pause d'un doigt ;
+  // quitter l'application écrit tout de suite)
   enAttente.set(
     cle,
-    setTimeout(() => void enregistrer(cle), 250),
+    setTimeout(() => void enregistrer(cle), (tailles.get(cle) ?? 0) > 300_000 ? 1000 : 250),
   );
 }
+/** Le poids du dernier enregistrement de chaque clé, en caractères. */
+const tailles = new Map<string, number>();
 
-async function enregistrer(cle: string) {
+/** Les écritures d'un même enregistrement se suivent : jamais une ancienne version par-dessus la nouvelle. */
+const ecritures = new Map<string, Promise<void>>();
+function enregistrer(cle: string): Promise<void> {
   enAttente.delete(cle);
+  const p = (ecritures.get(cle) ?? Promise.resolve())
+    .then(() => ecrireUn(cle))
+    .finally(() => {
+      if (ecritures.get(cle) === p) ecritures.delete(cle);
+    });
+  ecritures.set(cle, p);
+  return p;
+}
+async function ecrireUn(cle: string) {
   const k = cleDonnees;
   if (!k || gele) return;
   const v = memoire.get(cle);
   try {
     if (v === undefined) await requete(DONNEES, "readwrite", (s) => s.delete(cle));
     else {
-      const c = await chiffrer(k, enc.encode(JSON.stringify(v)));
+      const texte = rangement ? rangement.texte(cle, v) : JSON.stringify(v);
+      tailles.set(cle, texte.length);
+      const c = await chiffrer(k, enc.encode(texte));
+      // (tout effacé, ou le coffre fermé, pendant le chiffrement)
+      if (gele || cleDonnees !== k) return;
       await requete(DONNEES, "readwrite", (s) => s.put(c, cle));
     }
   } catch {
     // Mémoire pleine : la valeur reste en mémoire tant que la page est ouverte. On le DIT tout de
     // suite (sinon, l'application fermée, la saisie serait perdue sans que personne le sache)
     if (typeof window !== "undefined") window.dispatchEvent(new Event(MEMOIRE_PLEINE));
+  }
+}
+
+/* ------------------------------ Les images des papiers (à part) ------------------------------ */
+
+const PIECE = "piece:";
+/** Juste après « piece: » dans l'ordre des clés : les bornes pour les lire toutes, ou les laisser. */
+const APRES_PIECE = "piece;";
+/** L'image d'un papier pris sur place (un document scanné : sa première page) et le PDF s'il y en a un. */
+export interface ImagePapier {
+  image: string;
+  pdf?: string;
+}
+/** Pas encore sur l'appareil (le temps de l'écrire, ou mémoire pleine) : on les lit d'ici. */
+const imagesEnMemoire = new Map<string, ImagePapier>();
+const imagesEnCours = new Set<Promise<void>>();
+
+/** Ranger tout de suite les images d'un papier, chiffrées, hors de la fiche. */
+export function garderImage(cle: string, v: ImagePapier) {
+  imagesEnMemoire.set(cle, v);
+  const p = ecrireImage(cle, v).finally(() => imagesEnCours.delete(p));
+  imagesEnCours.add(p);
+}
+async function ecrireImage(cle: string, v: ImagePapier) {
+  const k = cleDonnees;
+  if (!k || gele) return;
+  try {
+    const c = await chiffrer(k, enc.encode(JSON.stringify(v)));
+    if (gele || cleDonnees !== k) return;
+    await requete(DONNEES, "readwrite", (s) => s.put(c, PIECE + cle));
+    imagesEnMemoire.delete(cle);
+  } catch {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event(MEMOIRE_PLEINE));
+  }
+}
+/** Lire les images d'un papier (null : introuvables sur l'appareil). */
+export async function lireImage(cle: string): Promise<ImagePapier | null> {
+  const ici = imagesEnMemoire.get(cle);
+  if (ici) return ici;
+  const k = cleDonnees;
+  if (!k) return null;
+  const c = await requete<Chiffre | undefined>(DONNEES, "readonly", (s) => s.get(PIECE + cle));
+  return c ? (JSON.parse(dec.decode(await dechiffrer(k, c))) as ImagePapier) : null;
+}
+/**
+ * Effacer les images qui ne servent plus (parties au serveur, retirées). Seulement celles qui ne
+ * servaient déjà plus au passage précédent : jamais celle qu'on vient de prendre.
+ */
+let sansFiche = new Set<string>();
+export async function nettoyerImages(servent: () => Set<string>) {
+  try {
+    const sur = (await requete<IDBValidKey[]>(DONNEES, "readonly", (s) => s.getAllKeys(IDBKeyRange.bound(PIECE, APRES_PIECE)))).map((k) => String(k).slice(PIECE.length));
+    const gardees = servent();
+    const libres = new Set([...sur, ...imagesEnMemoire.keys()].filter((k) => !gardees.has(k)));
+    const finies = [...libres].filter((k) => sansFiche.has(k));
+    sansFiche = libres;
+    for (const k of finies) {
+      imagesEnMemoire.delete(k);
+      await requete(DONNEES, "readwrite", (s) => s.delete(PIECE + k));
+    }
+  } catch {
+    /* refait à la prochaine synchronisation */
   }
 }
 
@@ -196,26 +296,68 @@ async function garderDurablement() {
 export async function vider() {
   const liste = [...enAttente.keys()];
   liste.forEach((k) => clearTimeout(enAttente.get(k)));
-  await Promise.all(liste.map(enregistrer));
+  await Promise.all([...liste.map(enregistrer), ...ecritures.values(), rangerImagesRestantes()]);
+}
+/** Une image que l'appareil n'a pas pu écrire (mémoire pleine) est réessayée. */
+async function rangerImagesRestantes() {
+  await Promise.all(imagesEnCours);
+  for (const [cle, v] of [...imagesEnMemoire]) await ecrireImage(cle, v);
 }
 
+/** Lus par petits lots : tout prendre d'un coup doublait la mémoire au moment le plus lourd. */
+const LOT = 150;
 async function chargerTout(k: CryptoKey) {
   const d = await db();
-  const paires = await new Promise<[string, Chiffre][]>((ok, ko) => {
-    const t = d.transaction(DONNEES, "readonly");
-    const s = t.objectStore(DONNEES);
-    const ks = s.getAllKeys();
-    const vs = s.getAll();
-    t.oncomplete = () => ok((ks.result as string[]).map((x, i) => [x, vs.result[i] as Chiffre]));
-    t.onerror = () => ko(t.error);
-  });
-  memoire.clear();
-  for (const [cle, c] of paires) {
+  const aReecrire: string[] = [];
+  const poser = async (cle: string, c: Chiffre) => {
     try {
-      memoire.set(cle, JSON.parse(dec.decode(await dechiffrer(k, c))));
+      const brut: unknown = JSON.parse(dec.decode(await dechiffrer(k, c)));
+      const r = rangement ? rangement.relire(cle, brut) : { v: brut };
+      memoire.set(cle, r.v);
+      if (r.reecrire) aReecrire.push(cle);
     } catch {
       /* enregistrement abîmé : ignoré */
     }
+  };
+  memoire.clear();
+  for (const cle of rangement?.dAbord ?? []) {
+    const c = await requete<Chiffre | undefined>(DONNEES, "readonly", (s) => s.get(cle));
+    if (c) await poser(cle, c);
+  }
+  // Tout, sauf les images des papiers (avant, puis après elles dans l'ordre des clés)
+  for (const [bas, haut] of [["", PIECE], [APRES_PIECE, "\uffff"]]) {
+    for (let dernier = bas; ; ) {
+      const plage = IDBKeyRange.bound(dernier, haut, true, true);
+      const [ks, vs] = await new Promise<[string[], Chiffre[]]>((ok, ko) => {
+        const t = d.transaction(DONNEES, "readonly");
+        const s = t.objectStore(DONNEES);
+        const a = s.getAllKeys(plage, LOT);
+        const b = s.getAll(plage, LOT);
+        t.oncomplete = () => ok([a.result as string[], b.result as Chiffre[]]);
+        t.onerror = () => ko(t.error);
+      });
+      await Promise.all(ks.map((cle, i) => (memoire.has(cle) ? null : poser(cle, vs[i]))));
+      if (ks.length < LOT) break;
+      dernier = ks[ks.length - 1];
+    }
+  }
+  if (aReecrire.length) void alleger(aReecrire);
+}
+/** Les enregistrements faits à l'ancienne façon sont réécrits, plus légers, sans gêner le travail. */
+async function alleger(cles: string[]) {
+  const k = cleDonnees;
+  // (la base du pays d'abord : elle libère la place dont les images ont besoin, à part)
+  const pays = cles.filter((c) => c.startsWith("base:"));
+  for (const liste of [pays, cles.filter((c) => !c.startsWith("base:"))]) {
+    for (let i = 0; i < liste.length; i += 20) {
+      if (!k || cleDonnees !== k || gele) return;
+      await Promise.all(liste.slice(i, i + 20).map(enregistrer));
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    if (liste !== pays) continue;
+    await rangerImagesRestantes();
+    // (une image n'a pas pu être écrite à part : les fiches gardent la leur, on réessaiera)
+    if (imagesEnMemoire.size) return;
   }
 }
 
@@ -425,6 +567,7 @@ export async function verrouiller() {
   cleDonnees = null;
   brute = null;
   memoire.clear();
+  imagesEnMemoire.clear();
   // (après : plus rien ne peut la recréer, la clé n'est plus en mémoire)
   await oublierReprise();
   prevenir();
@@ -437,6 +580,7 @@ export async function effacerTout() {
   cleDonnees = null;
   brute = null;
   memoire.clear();
+  imagesEnMemoire.clear();
   try {
     await requete(DONNEES, "readwrite", (s) => s.clear());
     await requete(META, "readwrite", (s) => s.clear());
@@ -467,6 +611,7 @@ export async function effacerDonnees(): Promise<boolean> {
   enAttente.forEach((t) => clearTimeout(t));
   enAttente.clear();
   memoire.clear();
+  imagesEnMemoire.clear();
   let vide = false;
   try {
     await requete(DONNEES, "readwrite", (s) => s.clear());

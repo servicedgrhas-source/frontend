@@ -448,6 +448,7 @@ function Creation({ departements, joursApres, fermer, apres }: { departements: D
 
 function Edition({ x, departements, fermer, apres }: { x: Recenseur; departements: DepartementMission[]; fermer: () => void; apres: () => void }) {
   const [f, setF] = useState({ nom: x.nom, code: x.code, departements: x.departements, debut: x.debut ?? "", fin: x.fin ?? "", telephones: x.telephones.join("\n") });
+  const retires = departements.filter((d) => x.departements.includes(d.id) && !f.departements.includes(d.id)).map((d) => d.nom);
   const [envoi, setEnvoi] = useState(false);
   const [erreur, setErreur] = useState<string | null>(null);
   const enregistrer = async () => {
@@ -477,6 +478,11 @@ function Edition({ x, departements, fermer, apres }: { x: Recenseur; departement
         <Champ libelle="Départements de la mission">
           <ChoixDepartements departements={departements} choisis={f.departements} changer={(d) => setF({ ...f, departements: d })} />
         </Champ>
+        {retires.length > 0 && (
+          <Alerte ton="jaune">
+            <strong>{retires.join(", ")}</strong> : demandez-lui d’abord de toucher « Synchroniser ». Ce qu’il n’a pas encore envoyé serait refusé ; cela resterait sur son appareil jusqu’à ce que vous lui rendiez ce département.
+          </Alerte>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Champ libelle="Début">
             <Saisie type="date" value={f.debut} onChange={(e) => setF({ ...f, debut: e.target.value })} />

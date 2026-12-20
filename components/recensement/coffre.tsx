@@ -93,6 +93,8 @@ export function CoffreTerrain({ utilisateur, identifiant, children }: { utilisat
       if (document.visibilityState === "hidden") {
         cache = Date.now();
         void coffre.noterVu();
+        // (Android ferme une application en arrière-plan sans prévenir : tout est écrit tout de suite)
+        void coffre.vider();
       } else if (cache && Date.now() - cache > coffre.REPRISE_MS && coffre.estOuvert()) void coffre.verrouiller().then(relire);
       else void coffre.noterVu();
     };

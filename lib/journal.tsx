@@ -652,6 +652,11 @@ const TITRES: Record<string, [string, string, Ton]> = {
     "Lock",
     "rouge"
   ],
+  "PANNE_SERVEUR": [
+    "Le serveur n’a pas pu répondre (panne notée pour en trouver la cause)",
+    "Ban",
+    "rouge"
+  ],
   "CONNEXION_REFUSEE": [
     "Connexion refusée (mot de passe faux)",
     "Lock",

@@ -197,6 +197,10 @@ export function fermerSession() {
 export const SERVEUR_INJOIGNABLE =
   "Impossible de joindre le serveur. Vérifiez votre connexion internet et réessayez. Si le problème persiste, contactez le support de la Direction Générale des Ressources Humaines et de l’Administration Scolaire.";
 
+/** Panne du serveur sans explication : jamais l'anglais « Internal server error » à l'écran (19/12/2026). */
+const PANNE_SERVEUR = "Le serveur a rencontré un problème et n’a pas pu répondre. Réessayez dans un instant.";
+const enFrancais = (m: string) => (/^(internal server error|bad gateway|service unavailable|gateway time-?out)$/i.test(m.trim()) ? PANNE_SERVEUR : m);
+
 export class ErreurApi extends Error {
   constructor(
     message: string,
@@ -279,7 +283,7 @@ async function envoyer<T>(
     // (une requête partie avant la fin de l'effacement porte l'ancienne demande : déjà faite)
     if (rep.status === 410 && corps?.code === "EFFACER_APPAREIL" && partieLe >= effaceLe) await effacerAppareil(jeton, !!corps.sansEnvoi);
     const m = corps?.message;
-    const message = Array.isArray(m) ? m.join(" ; ") : (m ?? `Erreur ${rep.status}`);
+    const message = enFrancais(Array.isArray(m) ? m.join(" ; ") : (m ?? (rep.status >= 500 ? PANNE_SERVEUR : `Erreur ${rep.status}`)));
     // (appareil effacé, compte fermé : l'écran « Données effacées » le dit, pas de « Reconnectez-vous »)
     if (rep.status === 401 && !chemin.startsWith("/auth/connexion") && !compteFermeIci) sessionExpiree(message);
     throw new ErreurApi(message, rep.status);

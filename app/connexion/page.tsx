@@ -6,7 +6,12 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { SaisieMotDePasse } from "@/components/mot-de-passe";
 import { Alerte, Bouton, Champ, Saisie } from "@/components/ui";
-import { api, lireSession, ouvrirSession, type Profil } from "@/lib/api";
+import { api, ErreurApi, lireSession, ouvrirSession, type Profil } from "@/lib/api";
+
+/** Le serveur n'a pas pu répondre (réveil, mise à jour, base occupée) : le même essai peut réussir juste après. */
+const passagere = (e: unknown) => e instanceof ErreurApi && (e.statut === 0 || e.statut >= 500) && navigator.onLine;
+/** Attentes (ms) avant chaque nouvel essai : la personne n'a pas à réappuyer. */
+const NOUVEAUX_ESSAIS = [1500, 3000, 6000];
 
 export default function Connexion() {
   const router = useRouter();
@@ -15,6 +20,7 @@ export default function Connexion() {
   const [code, setCode] = useState("");
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
+  const [patience, setPatience] = useState(false);
   // Un recenseur (RG-001-BZ) n'a pas de code personnel
   const recenseur = /^rg-\d/i.test(email.trim());
 
@@ -27,8 +33,22 @@ export default function Connexion() {
     e.preventDefault();
     setEnvoi(true);
     setErreur(null);
+    // (le serveur réessaie aussi de son côté : au-delà de 4 secondes, on dit qu'il faut attendre)
+    const lent = setTimeout(() => setPatience(true), 4000);
     try {
-      const r = await api.post<{ jeton: string; utilisateur: Profil }>("/auth/connexion", { email, motDePasse, code });
+      const demander = () => api.post<{ jeton: string; utilisateur: Profil }>("/auth/connexion", { email, motDePasse, code });
+      let p = demander();
+      for (const attente of NOUVEAUX_ESSAIS) {
+        const raison = await p.then(
+          () => null,
+          (x: unknown) => x,
+        );
+        if (!passagere(raison)) break;
+        setPatience(true);
+        await new Promise((ok) => setTimeout(ok, attente));
+        p = demander();
+      }
+      const r = await p;
       ouvrirSession(r.jeton, r.utilisateur);
       // Juste connecté : droit au système, pas de détour par le portail
       try {
@@ -39,9 +59,11 @@ export default function Connexion() {
       // Un recenseur va droit au formulaire du terrain
       router.replace(r.utilisateur.role === "RECENSEUR" ? "/recensement/terrain" : "/");
     } catch (err) {
-      setErreur((err as Error).message);
+      setErreur(err instanceof ErreurApi && err.statut === 504 ? "Le serveur met trop de temps à répondre. Réessayez dans une minute." : (err as Error).message);
     } finally {
+      clearTimeout(lent);
       setEnvoi(false);
+      setPatience(false);
     }
   }
 
@@ -127,6 +149,11 @@ export default function Connexion() {
           <Bouton variante="principal" type="submit" disabled={envoi} className="w-full py-2.5">
             {envoi ? "Connexion…" : "Se connecter"}
           </Bouton>
+          {patience && (
+            <p role="status" className="text-center text-sm text-zinc-500">
+              Le serveur met du temps à répondre. Nouvel essai en cours : ne fermez pas cette page.
+            </p>
+          )}
         </form>
       </div>
     </div>
