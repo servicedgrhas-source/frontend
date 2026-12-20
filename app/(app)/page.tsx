@@ -110,16 +110,31 @@ function TableauDeBordDgrhas() {
   // volontaires et communautaires payés en bourse. Les non payés sont dans Personnel › Tableau de bord,
   // et le total est la somme des quatre cartes.
   const b = t.personnel.bourse;
+  // « admis=1 » : la liste compte alors les mêmes fiches que la carte (sans les ajouts rejetés), 20/12/2026
   const statuts: Part[] = [
-    { cle: "FONCTIONNAIRE", libelle: "Fonctionnaires", court: "Fonct.", n: ps.FONCTIONNAIRE ?? 0, href: "/personnel/agents?statut=FONCTIONNAIRE" },
-    { cle: "CONTRACTUEL", libelle: "Contractuels", court: "Contract.", n: ps.CONTRACTUEL ?? 0, href: "/personnel/agents?statut=CONTRACTUEL" },
+    { cle: "FONCTIONNAIRE", libelle: "Fonctionnaires", court: "Fonct.", n: ps.FONCTIONNAIRE ?? 0, href: "/personnel/agents?statut=FONCTIONNAIRE&admis=1" },
+    { cle: "CONTRACTUEL", libelle: "Contractuels", court: "Contract.", n: ps.CONTRACTUEL ?? 0, href: "/personnel/agents?statut=CONTRACTUEL&admis=1" },
+    // « Boursiers » plutôt que « payés en bourse » (DG, 20/12/2026)
     b
-      ? { cle: "VOLONTAIRE", libelle: "Volontaires payés en bourse", court: "Volont.", n: b.volontaires, href: "/personnel/agents?bourse=VOLONTAIRE" }
-      : { cle: "VOLONTAIRE", libelle: "Volontaires", court: "Volont.", n: ps.VOLONTAIRE ?? 0, href: "/personnel/agents?statut=VOLONTAIRE" },
+      ? { cle: "VOLONTAIRE", libelle: "Volontaires boursiers", court: "Volont.", n: b.volontaires, href: "/personnel/agents?bourse=VOLONTAIRE&admis=1" }
+      : { cle: "VOLONTAIRE", libelle: "Volontaires", court: "Volont.", n: ps.VOLONTAIRE ?? 0, href: "/personnel/agents?statut=VOLONTAIRE&admis=1" },
     b
-      ? { cle: "COMMUNAUTAIRE", libelle: "Communautaires payés en bourse", court: "Commun.", n: b.communautaires, href: "/personnel/agents?bourse=COMMUNAUTAIRE" }
-      : { cle: "COMMUNAUTAIRE", libelle: "Communautaires", court: "Commun.", n: ps.COMMUNAUTAIRE ?? 0, href: "/personnel/agents?statut=COMMUNAUTAIRE" },
+      ? { cle: "COMMUNAUTAIRE", libelle: "Communautaires boursiers", court: "Commun.", n: b.communautaires, href: "/personnel/agents?bourse=COMMUNAUTAIRE&admis=1" }
+      : { cle: "COMMUNAUTAIRE", libelle: "Communautaires", court: "Commun.", n: ps.COMMUNAUTAIRE ?? 0, href: "/personnel/agents?statut=COMMUNAUTAIRE&admis=1" },
   ];
+  // Le personnel enseignant, rangé comme les cartes du haut (DG, 20/12/2026) : chaque ligne ouvre la
+  // liste avec exactement les mêmes filtres que ceux du comptage
+  const es = t.enseignantsParStatut;
+  const filtreEnseignant = "typePersonnel=ENSEIGNANT&admis=1";
+  const enseignants: Part[] = es
+    ? [
+        { cle: "FONCTIONNAIRE", libelle: "Fonctionnaires", court: "Fonct.", n: es.FONCTIONNAIRE ?? 0, href: `/personnel/agents?statut=FONCTIONNAIRE&${filtreEnseignant}&bourse=CONTROLES` },
+        { cle: "CONTRACTUEL", libelle: "Contractuels", court: "Contract.", n: es.CONTRACTUEL ?? 0, href: `/personnel/agents?statut=CONTRACTUEL&${filtreEnseignant}&bourse=CONTROLES` },
+        { cle: "VOLONTAIRE", libelle: "Volontaires boursiers", court: "Volont.", n: es.VOLONTAIRE ?? 0, href: `/personnel/agents?bourse=VOLONTAIRE&${filtreEnseignant}` },
+        { cle: "COMMUNAUTAIRE", libelle: "Communautaires boursiers", court: "Commun.", n: es.COMMUNAUTAIRE ?? 0, href: `/personnel/agents?bourse=COMMUNAUTAIRE&${filtreEnseignant}` },
+      ]
+    : [];
+  const totalEnseignants = enseignants.reduce((n, x) => n + x.n, 0);
   const totalAgents = statuts.reduce((n, x) => n + x.n, 0);
   const cycles = CYCLES_ORDRE.map(([cle, libelle, court]) => ({ cle, libelle, court, n: t.etablissementsParCycle?.[cle] ?? 0, href: "/ecoles" })).filter((x) => x.n || x.cle !== "SANS_CYCLE");
   const totalEcoles = cycles.reduce((n, x) => n + x.n, 0);
@@ -160,14 +175,25 @@ function TableauDeBordDgrhas() {
             href={x.href}
             icone={x.cle === "VOLONTAIRE" ? <HandHeart /> : x.cle === "COMMUNAUTAIRE" ? <UsersRound /> : <UserRound />}
             ton={x.cle === "FONCTIONNAIRE" || x.cle === "CONTRACTUEL" ? "bleu" : "vert"}
-            libelle={x.libelle.replace(" payés en bourse", "")}
+            libelle={x.libelle.replace(" boursiers", "")}
             valeur={nf.format(x.n)}
             detail={`${x.href?.includes("bourse=") ? "Payés en bourse · " : ""}${part(x.n, totalAgents)} des agents`}
           />
         ))}
       </div>
-      <Repartition titre="Les agents" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={statuts} />
-      {totalTypes > 0 && <Repartition titre="Les agents, par type de personnel" icone={<UserRound className="size-4" />} total={totalTypes} unite="agents" parts={typesPersonnel} />}
+      <Repartition titre="Répartition par type d’agent" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={statuts} />
+      {totalTypes > 0 && <Repartition titre="Répartition par type de personnel" icone={<UserRound className="size-4" />} total={totalTypes} unite="agents" parts={typesPersonnel} />}
+      {/* Les enseignants par type d'agent ; une accolade réunit fonctionnaires et contractuels, les agents salariés (DG, 20/12/2026) */}
+      {totalEnseignants > 0 && (
+        <Repartition
+          titre="Répartition du personnel enseignant"
+          icone={<UserRound className="size-4" />}
+          total={totalEnseignants}
+          unite="enseignants"
+          parts={enseignants}
+          groupe={{ cles: ["FONCTIONNAIRE", "CONTRACTUEL"], libelle: "Agents salariés", href: `/personnel/agents?statut=FONCTIONNAIRE,CONTRACTUEL&${filtreEnseignant}&bourse=CONTROLES` }}
+        />
+      )}
 
       {/* Chaque carte verte suivie de son histogramme (chef, 01/12/2026) */}
       <CarteVerte href="/ecoles" icone={<School className="size-7" />} libelle="Établissements scolaires" nombre={totalEcoles} detail={cycles.filter((c) => c.n).map((c) => `${c.libelle.toLowerCase()} ${part(c.n, totalEcoles)}`).join(" · ")} />
@@ -210,13 +236,40 @@ function CarteVerte({ href, icone, libelle, nombre, detail }: { href: string; ic
  * Une répartition : à gauche les nombres et les pourcentages, à droite l'histogramme des pourcentages
  * (une seule série, une couleur ; le pourcentage écrit au-dessus de chaque colonne, le détail au survol).
  */
-function Repartition({ titre, icone, total, unite, parts }: { titre: string; icone: React.ReactNode; total: number; unite: string; parts: Part[] }) {
+function Repartition({
+  titre,
+  icone,
+  total,
+  unite,
+  parts,
+  groupe,
+}: {
+  titre: string;
+  icone: React.ReactNode;
+  total: number;
+  unite: string;
+  parts: Part[];
+  /** Des lignes qui se suivent, réunies par une accolade avec leur somme (« Agents salariés »). */
+  groupe?: { cles: string[]; libelle: string; href?: string };
+}) {
   const [survol, setSurvol] = useState<string | null>(null);
   const pct = (n: number) => (total ? (100 * n) / total : 0);
   // L'échelle : le plus grand pourcentage arrondi à la dizaine au-dessus (graduations lisibles)
   const haut = Math.max(10, Math.ceil(Math.max(...parts.map((x) => pct(x.n))) / 10) * 10);
   // Beaucoup de colonnes (les types de structures) : écriture plus petite, jamais coupée
   const serre = parts.length > 7;
+  const ecart = serre ? "0.375rem" : "0.5rem";
+  const premier = groupe ? parts.findIndex((x) => groupe.cles.includes(x.cle)) : -1;
+  const nbGroupe = groupe ? parts.filter((x) => groupe.cles.includes(x.cle)).length : 0;
+  const nGroupe = groupe ? parts.filter((x) => groupe.cles.includes(x.cle)).reduce((n, x) => n + x.n, 0) : 0;
+  // Court, sur trois lignes : la colonne du tableau reste étroite
+  const libelleGroupe = groupe && (
+    <>
+      <span className="block text-[12px] font-semibold whitespace-nowrap text-marque-700">{groupe.libelle}</span>
+      <span className="block whitespace-nowrap tabular-nums">{nf.format(nGroupe)}</span>
+      <span className="block font-semibold whitespace-nowrap tabular-nums">{pourcent(pct(nGroupe))} %</span>
+    </>
+  );
   return (
     <Carte
       titre={
@@ -237,10 +290,11 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
               <th className="pb-2 font-medium" />
               <th className="pb-2 text-right font-medium">Nombre</th>
               <th className="pb-2 text-right font-medium">%</th>
+              {groupe && <th className="pb-2" />}
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100">
-            {parts.map((x) => (
+            {parts.map((x, i) => (
               <tr key={x.cle} className={survol === x.cle ? "bg-zinc-50" : undefined} onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
                 <td className="py-2 pr-2">
                   {x.href ? (
@@ -253,19 +307,40 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
                 </td>
                 <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">{nf.format(x.n)}</td>
                 <td className="py-2 pl-3 text-right font-semibold whitespace-nowrap tabular-nums">{pourcent(pct(x.n))} %</td>
+                {/* L'accolade, à droite des lignes qu'elle réunit, avec leur somme */}
+                {groupe &&
+                  (i === premier ? (
+                    // L'accolade en fond de la cellule : elle prend toujours la hauteur des lignes réunies
+                    <td
+                      rowSpan={nbGroupe}
+                      className="bg-white py-1 pr-1 pl-7 align-middle"
+                      style={{ backgroundImage: ACCOLADE_FOND, backgroundRepeat: "no-repeat", backgroundSize: "14px calc(100% - 12px)", backgroundPosition: "8px center" }}
+                    >
+                      {groupe.href ? (
+                        <Link href={groupe.href} className="block leading-tight hover:underline">
+                          {libelleGroupe}
+                        </Link>
+                      ) : (
+                        <span className="block leading-tight">{libelleGroupe}</span>
+                      )}
+                    </td>
+                  ) : groupe.cles.includes(x.cle) ? null : (
+                    <td />
+                  ))}
               </tr>
             ))}
             <tr className="font-semibold">
               <td className="pt-2">Total</td>
               <td className="pt-2 pl-3 text-right whitespace-nowrap tabular-nums">{nf.format(total)}</td>
               <td className="pt-2 pl-3 text-right whitespace-nowrap tabular-nums">100 %</td>
+              {groupe && <td />}
             </tr>
           </tbody>
         </table>
 
-        <div className="relative h-64" role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pourcent(pct(x.n))} %`).join(", ")}`}>
+        <div className={`relative ${groupe ? "h-72" : "h-64"}`} role="img" aria-label={`Histogramme des pourcentages : ${parts.map((x) => `${x.libelle} ${pourcent(pct(x.n))} %`).join(", ")}`}>
           {/* La zone des colonnes : la même pour les graduations et les colonnes (la ligne 0 % est leur base) */}
-          <div className={`absolute top-10 right-0 left-10 ${serre ? "bottom-10" : "bottom-7"}`}>
+          <div className={`absolute top-10 right-0 left-10 ${groupe ? "bottom-16" : serre ? "bottom-10" : "bottom-7"}`}>
             {[0, haut / 2, haut].map((g) => (
               <div key={g} className="pointer-events-none absolute inset-x-0 flex items-center" style={{ bottom: `${(g / haut) * 100}%` }}>
                 <span className="absolute -left-10 w-8 -translate-y-px text-right text-[10px] text-zinc-300 tabular-nums">{pc.format(g)} %</span>
@@ -296,10 +371,56 @@ function Repartition({ titre, icone, total, unite, parts }: { titre: string; ico
                 );
               })}
             </div>
+            {/* Sous les colonnes réunies : la même accolade, avec leur somme */}
+            {groupe && premier >= 0 && (
+              <div
+                className="absolute top-full mt-6 text-center text-[11px] text-zinc-600"
+                style={{
+                  left: `calc(${premier} * (100% + ${ecart}) / ${parts.length})`,
+                  width: `calc(${nbGroupe} * (100% + ${ecart}) / ${parts.length} - ${ecart})`,
+                }}
+              >
+                <Accolade className="block h-2.5 w-full text-marque-600" />
+                {groupe.href ? (
+                  <Link href={groupe.href} className="mt-0.5 inline-block leading-tight hover:underline">
+                    {groupe.libelle} · <span className="font-semibold tabular-nums">{nf.format(nGroupe)}</span>
+                  </Link>
+                ) : (
+                  <span className="mt-0.5 inline-block leading-tight">
+                    {groupe.libelle} · <span className="font-semibold tabular-nums">{nf.format(nGroupe)}</span>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>
     </Carte>
+  );
+}
+
+/** Le tracé d'une accolade qui s'étire sur toute sa boîte. */
+const TRACE_ACCOLADE = {
+  /** « } », ouverte vers les lignes à sa gauche. */
+  verticale: "M1 1 Q5 1 5 6 L5 44 Q5 50 9.5 50 Q5 50 5 56 L5 94 Q5 99 1 99",
+  /** Ouverte vers les colonnes au-dessus, la pointe vers le texte en dessous. */
+  horizontale: "M1 1 Q1 5 6 5 L44 5 Q50 5 50 9.5 Q50 5 56 5 L94 5 Q99 5 99 1",
+};
+
+/**
+ * L'accolade du tableau, en image de fond (vert marque-600) : dans une cellule qui couvre plusieurs
+ * lignes, un dessin placé dedans ne prend pas la hauteur de la cellule, un fond la prend toujours.
+ */
+const ACCOLADE_FOND = `url("data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 100" preserveAspectRatio="none"><path d="${TRACE_ACCOLADE.verticale}" fill="none" stroke="#007f39" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`,
+)}")`;
+
+/** L'accolade sous les colonnes de l'histogramme. */
+function Accolade({ className }: { className?: string }) {
+  return (
+    <svg aria-hidden viewBox="0 0 100 10" preserveAspectRatio="none" className={className}>
+      <path d={TRACE_ACCOLADE.horizontale} fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+    </svg>
   );
 }
 

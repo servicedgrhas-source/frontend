@@ -23,14 +23,21 @@ type Etat =
   | { e: "efface"; pourquoi: string; fermer: boolean }
   | { e: "ouvert" };
 
-/** La clé de secours de l'appareil (code oublié) : demandée au serveur une fois, avec le réseau. */
+/**
+ * La clé de secours de l'appareil (code oublié) : demandée au serveur une fois, avec le réseau. Elle
+ * manque alors que le serveur en a déjà fait une (réponse coupée, 20/12/2026) : il en donne une autre.
+ */
 async function assurerSecours() {
-  try {
+  const faire = async () => {
     if (!navigator.onLine || (await coffre.aSecours())) return;
     const appareil = await coffre.identifiantAppareil();
     if (!appareil) return;
-    const r = await api.post<{ cle: string }>("/recensement/terrain/cle-secours", { appareil });
+    const r = await api.post<{ cle: string }>("/recensement/terrain/cle-secours", { appareil, manque: true });
     await coffre.enfermerSecours(r.cle);
+  };
+  try {
+    // (une seule demande à la fois, même avec deux fenêtres : la dernière clé est celle du serveur)
+    await (navigator.locks ? navigator.locks.request("dgrhas.secours", faire) : faire());
   } catch {
     /* pas de réseau : redemandée à la prochaine ouverture */
   }

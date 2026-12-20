@@ -48,6 +48,8 @@ export interface TableauBord {
   structuresParType?: Record<string, number>;
   /** Agents contrôlés par type de personnel (DG, 04/12/2026) : ENSEIGNANT… A_PRECISER. */
   typesPersonnel?: Record<string, number>;
+  /** Les enseignants rangés comme les cartes (20/12/2026) : FONCTIONNAIRE, CONTRACTUEL, VOLONTAIRE, COMMUNAUTAIRE. */
+  enseignantsParStatut?: Record<string, number>;
   paiementsDuMois: { population: string; statut: string; effectif: number; total: string }[];
   ecoles: { ecoles: number; classes: number };
 }

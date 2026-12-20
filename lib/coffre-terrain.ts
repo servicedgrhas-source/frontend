@@ -105,6 +105,19 @@ function requete<T>(magasin: string, mode: IDBTransactionMode, f: (s: IDBObjectS
 
 export const lireMeta = () => requete<MetaCoffre | undefined>(META, "readonly", (s) => s.get("coffre")).catch(() => undefined);
 const ecrireMeta = (m: MetaCoffre) => requete(META, "readwrite", (s) => s.put(m, "coffre"));
+/**
+ * Changer une partie du coffre, d'un seul coup (relu et réécrit dans la même opération). L'empreinte
+ * s'enregistre pendant que la clé de secours arrive : avec l'ancienne copie réécrite, la clé de
+ * secours était perdue, et un code oublié perdait tout (20/12/2026).
+ */
+const changerMeta = (plus: Partial<MetaCoffre>) =>
+  requete(META, "readwrite", (s) => {
+    const r = s.get("coffre") as IDBRequest<MetaCoffre | undefined>;
+    r.onsuccess = () => {
+      if (r.result) s.put({ ...r.result, ...plus }, "coffre");
+    };
+    return r;
+  });
 
 /* ------------------------------ Chiffrement ------------------------------ */
 
@@ -489,10 +502,10 @@ export async function ouvrirAvecCode(code: string): Promise<{ ok: true } | { ok:
       await effacerTout();
       return { ok: false, restants: 0 };
     }
-    await ecrireMeta({ ...m, essais });
+    await changerMeta({ essais });
     return { ok: false, restants: ESSAIS_MAX - essais };
   }
-  if (m.essais) await ecrireMeta({ ...m, essais: 0 });
+  if (m.essais) await changerMeta({ essais: 0 });
   await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;
@@ -514,7 +527,7 @@ export async function identifiantAppareil(): Promise<string | null> {
   if (!m) return null;
   if (m.appareil) return m.appareil;
   const appareil = nouvelIdentifiant();
-  await ecrireMeta({ ...m, appareil });
+  await changerMeta({ appareil });
   return appareil;
 }
 
@@ -525,7 +538,7 @@ export const aSecours = async () => !!(await lireMeta())?.parSecours;
 export async function enfermerSecours(cleB64: string) {
   const m = await lireMeta();
   if (!m || !brute) return;
-  await ecrireMeta({ ...m, parSecours: await chiffrer(await cleBrute(versOctets(cleB64)), brute) });
+  await changerMeta({ parSecours: await chiffrer(await cleBrute(versOctets(cleB64)), brute) });
 }
 
 /** Code oublié : ouvrir avec la clé de secours (rendue par le serveur contre le mot de passe). */
@@ -537,7 +550,7 @@ export async function ouvrirAvecSecours(cleB64: string) {
   } catch {
     throw new Error("La clé de secours ne correspond pas à cet appareil : appelez la DGRHAS.");
   }
-  await ecrireMeta({ ...m, essais: 0 });
+  await changerMeta({ essais: 0 });
   await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;
@@ -550,13 +563,13 @@ export async function ouvrirAvecSecours(cleB64: string) {
 /** Le nombre de lignes qui attendent l'envoi (gardé à part : lu même coffre fermé). */
 export async function noterEnAttente(n: number) {
   const m = await lireMeta();
-  if (m && m.enAttente !== n) await ecrireMeta({ ...m, enAttente: n });
+  if (m && m.enAttente !== n) await changerMeta({ enAttente: n });
 }
 
 /** Le jour donné par le serveur (pour reconnaître une date d'appareil fausse). */
 export async function noterServeur(jour: string) {
   const m = await lireMeta();
-  if (m && m.dernierServeur !== jour) await ecrireMeta({ ...m, dernierServeur: jour });
+  if (m && m.dernierServeur !== jour) await changerMeta({ dernierServeur: jour });
 }
 
 /** Changer le code (le coffre doit être ouvert) : l'empreinte reste valable. */
@@ -565,7 +578,7 @@ export async function changerCode(code: string) {
   if (!m || !brute) throw new Error("Ouvrez d’abord les données de l’appareil.");
   if (!codeAcceptable(code)) throw new Error("Le code doit avoir au moins 6 chiffres.");
   const sel = aleatoire(16);
-  await ecrireMeta({ ...m, sel, tours: TOURS, parCode: await chiffrer(await cleDuCode(code.trim(), sel, TOURS), brute), essais: 0 });
+  await changerMeta({ sel, tours: TOURS, parCode: await chiffrer(await cleDuCode(code.trim(), sel, TOURS), brute), essais: 0 });
 }
 
 /* ------------------------------ Reprise sans code (moins de 5 minutes) ------------------------------ */
@@ -692,8 +705,7 @@ export async function effacerDonnees(): Promise<boolean> {
   try {
     await requete(DONNEES, "readwrite", (s) => s.clear());
     vide = (await requete<number>(DONNEES, "readonly", (s) => s.count())) === 0;
-    const m = await lireMeta();
-    if (m) await ecrireMeta({ ...m, effacementDemande: false, enAttente: 0 });
+    await changerMeta({ effacementDemande: false, enAttente: 0 });
   } catch {
     vide = false;
   }
@@ -734,13 +746,13 @@ export async function envoyerAvantEffacement() {
 /** Coffre fermé : la demande est gardée ; elle s'exécutera à l'ouverture. */
 export async function marquerEffacement() {
   const m = await lireMeta();
-  if (m && !m.effacementDemande) await ecrireMeta({ ...m, effacementDemande: true });
+  if (m && !m.effacementDemande) await changerMeta({ effacementDemande: true });
 }
 
 /** Garder le jour de l'effacement automatique (lu sans ouvrir le coffre). */
 export async function fixerEffacement(jour: string | null) {
   const m = await lireMeta();
-  if (m && m.effacerApres !== jour) await ecrireMeta({ ...m, effacerApres: jour });
+  if (m && m.effacerApres !== jour) await changerMeta({ effacerApres: jour });
 }
 
 const plusJours = (jour: string, n: number) => {
@@ -856,21 +868,17 @@ export async function activerEmpreinte() {
     }
   }
   if (secret) {
-    await ecrireMeta({ ...m, parEmpreinte: { ...(await chiffrer(await cleBrute(secret), brute)), credential, selPrf, mode: "secret" } });
+    await changerMeta({ parEmpreinte: { ...(await chiffrer(await cleBrute(secret), brute)), credential, selPrf, mode: "secret" } });
     return;
   }
   // Pas de secret : le verrou de l'appareil
   const cleAppareil = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
-  await ecrireMeta({ ...m, parEmpreinte: { ...(await chiffrer(cleAppareil, brute)), credential, selPrf, mode: "verrou", cleAppareil } });
+  await changerMeta({ parEmpreinte: { ...(await chiffrer(cleAppareil, brute)), credential, selPrf, mode: "verrou", cleAppareil } });
 }
 
 export async function retirerEmpreinte() {
   const m = await lireMeta();
-  if (m?.parEmpreinte) {
-    const { parEmpreinte: _, ...reste } = m;
-    void _;
-    await ecrireMeta(reste);
-  }
+  if (m?.parEmpreinte) await changerMeta({ parEmpreinte: undefined });
 }
 
 /** Ouvrir avec le doigt. */
@@ -886,7 +894,7 @@ export async function ouvrirAvecEmpreinte() {
     if (!secret) throw new Error("Ce téléphone n’a pas donné le secret de l’empreinte : tapez votre code, puis réactivez l’empreinte.");
     brute = new Uint8Array(await dechiffrer(await cleBrute(secret), e));
   }
-  if (m.essais) await ecrireMeta({ ...m, essais: 0 });
+  if (m.essais) await changerMeta({ essais: 0 });
   await prendreLaMain();
   cleDonnees = await cleBrute(brute);
   gele = false;

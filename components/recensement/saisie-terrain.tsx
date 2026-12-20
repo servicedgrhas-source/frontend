@@ -230,7 +230,8 @@ export function ChoixRomain({ code, valeur, maj, titre, classe, grande, commun, 
 export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, manque, vide }: { titre: string; valeur: string; maj: (v: string) => void; liste: Proposition[]; classe?: string; grande?: boolean; commun?: Record<string, unknown>; manque?: boolean; vide?: string }) {
   const [ouvert, setOuvert] = useState(false);
   const [q, setQ] = useState("");
-  const index = useMemo(() => (ouvert ? liste.map((o) => ({ item: o, prepare: preparer(`${o.libelle} ${o.detail ?? ""}`) })) : []), [liste, ouvert]);
+  // (le mot « matière » écrit sous chaque ligne n'est pas cherché : « math » ressortait toutes les matières)
+  const index = useMemo(() => (ouvert ? liste.map((o) => ({ item: o, prepare: preparer(`${o.libelle} ${(o.detail ?? "").replace(/^matière/i, "")}`) })) : []), [liste, ouvert]);
   const exacts = q.trim() ? chercher(q, index, 60, false, 0.45).map((x) => x.item) : liste;
   // Un mot de trop (« instituteur princ… ») : on montre quand même ce qui s'en approche
   const proches = exacts.length ? [] : [...new Set(q.split(/\s+/).filter((m) => m.length > 2).flatMap((m) => chercher(m, index, 20, false, 0.6).map((x) => x.item)))].slice(0, 20);

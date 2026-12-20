@@ -117,9 +117,8 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
         {/* Bandeau officiel : il glisse hors de l'écran dès qu'on défile */}
         <div ref={bande} className="pointer-events-auto hidden bg-nuit text-[12px] text-white/75 lg:block">
           <div className="mx-auto flex max-w-6xl items-center justify-between px-6 py-1.5">
-            <span>
-              {CONTENU.republique} <span className="mx-1.5 text-white/30">|</span> {CONTENU.devise}
-            </span>
+            {/* Demande du DG (20/12/2026) : à la place de « République du Congo | Unité – Travail – Progrès » */}
+            <span className="font-semibold tracking-[0.12em]">PORTAIL OFFICIEL DE LA DGRHAS</span>
             <Link href="/connexion" className="inline-flex items-center gap-1.5 font-semibold text-white hover:underline">
               <LockKeyhole className="size-3.5" /> Espace agents
             </Link>
@@ -231,20 +230,19 @@ function PiedDePage() {
     <footer className="bg-nuit text-[14px] text-white print:hidden">
       <div className="bandeau-national h-1" aria-hidden />
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-12 sm:px-6 md:grid-cols-2 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr]">
-        <div>
-          <div className="flex items-start gap-3">
-            <span className="flex size-14 shrink-0 items-center justify-center rounded-2xl bg-white p-1.5">
-              <Image src="/armoiries.png" alt="" width={48} height={48} className="h-full w-full object-contain" />
-            </span>
-            {/* République, puis le ministère, avant la DGRHAS (07/12/2026) */}
-            <span className="leading-tight">
-              <span className="block text-[11px] font-semibold tracking-[0.14em] text-white/55 uppercase">{CONTENU.republique}</span>
-              <span className="mt-0.5 block text-[12px] leading-snug text-white/70">{CONTENU.ministere}</span>
-              <span className="mt-1 block text-[17px] font-bold">{CONTENU.sigle}</span>
-            </span>
-          </div>
-          <p className="mt-4 text-[13px] leading-relaxed text-white/70">{CONTENU.direction}</p>
-          <p className="mt-3 text-[12px] font-semibold tracking-wide text-or-300">{CONTENU.devise}</p>
+        {/* Logo à gauche, tous les textes dans une même colonne à sa droite : ils commencent au même bord (20/12/2026) */}
+        <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] content-start gap-x-3">
+          <span className="flex size-14 items-center justify-center rounded-2xl bg-white p-1.5">
+            <Image src="/armoiries.png" alt="" width={48} height={48} className="h-full w-full object-contain" />
+          </span>
+          {/* République, puis le ministère, avant la DGRHAS (07/12/2026) */}
+          <span className="leading-tight">
+            <span className="block text-[11px] font-semibold tracking-[0.14em] text-white/55 uppercase">{CONTENU.republique}</span>
+            <span className="mt-0.5 block text-[12px] leading-snug text-white/70">{CONTENU.ministere}</span>
+            <span className="mt-1 block text-[17px] font-bold">{CONTENU.sigle}</span>
+          </span>
+          <p className="col-start-2 mt-4 text-[13px] leading-relaxed text-white/70">{CONTENU.direction}</p>
+          <p className="col-start-2 mt-3 text-[12px] font-semibold tracking-wide text-or-300">{CONTENU.devise}</p>
         </div>
 
         <div>

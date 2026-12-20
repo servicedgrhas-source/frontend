@@ -13,7 +13,8 @@ const montserrat = localFont({
 });
 
 export const metadata: Metadata = {
-  title: { default: "DGRHAS – MEPPSA · République du Congo", template: "%s · DGRHAS – MEPPSA" },
+  // Nom de l'onglet : celui du système, écrit comme le badge de l'en-tête (20/12/2026)
+  title: { default: "SIGRHAS-MEPPSA", template: "%s · SIGRHAS-MEPPSA" },
   description:
     "Site de la Direction générale des ressources humaines et de l’administration scolaire (DGRHAS) du MEPPSA : démarches en ligne des agents, suivi des demandes, présentation de la direction, actualités et contacts.",
 };

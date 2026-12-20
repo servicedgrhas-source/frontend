@@ -4919,7 +4919,7 @@ function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: {
   // Le nom choisi est-il celui d'un agent connu ?
   const connu = !!valeur && etat.lignes.some((l) => memeNom(l.valeurs.NOMS_PRENOMS ?? "", valeur));
   return (
-    <div className="block text-[12px] font-medium text-zinc-600 sm:col-span-2">
+    <div className="block min-w-0 text-[12px] font-medium text-zinc-600 sm:col-span-2">
       <label htmlFor="responsable-sur-place">{poste} trouvé sur place</label>
       <Saisie
         id="responsable-sur-place"
@@ -6880,10 +6880,13 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
   const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
   const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
   const outils = outilsDe(p, l, setEtat, autreChef);
+  // Une ligne sur deux est teintée (20/12/2026). La même teinte, opaque, sur la case du nom : elle reste en place quand la grille glisse
+  const fond = l.brouillon ? "bg-marque-50" : l.erreur ? "bg-rouge-50" : r % 2 ? "bg-zinc-100" : "bg-white";
+  const trait = "border-b border-zinc-300 px-1 py-1";
   return (
     <Fragment>
-    <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", l.brouillon && "bg-marque-50/60", l.erreur && "bg-rouge-50/50", (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
-      <td className={cx("sticky left-0 z-[1] border-b border-zinc-100 px-1 py-1", l.brouillon ? "bg-marque-50" : "bg-white")}>
+    <tr data-ligne={l.cle} data-agent={l.agentId ?? ""} data-brouillon={l.brouillon || undefined} onPointerDownCapture={() => compterTemps(setEtat, l.cle)} onKeyDownCapture={() => compterTemps(setEtat, l.cle)} className={cx("align-top", fond, (l.presence === "PARTI" || l.presence === "INCONNU" || l.presence === "DOUBLON") && "opacity-60")}>
+      <td className={cx("sticky left-0 z-[1] border-r", trait, fond)}>
         {/* Une ligne qu'on ajoute : la croix rouge devant, « Enregistrer » au bout (15/12/2026) */}
         <div className="flex items-start gap-1">
           {l.brouillon && <RetirerLigne ligne={l} setEtat={setEtat} />}
@@ -6905,7 +6908,7 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
           {!!l.semblables?.length && <Semblables ligne={l} setEtat={setEtat} />}
         </div>
       </td>
-      <td className="border-b border-zinc-100 px-1 py-1">
+      <td className={trait}>
         <select data-case={`${r}-1`} onKeyDown={(e) => auClavier(e, r, 1)} className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", !l.statut ? "border-2 border-rouge-500 bg-rouge-50" : l.statut !== l.statutOrigine ? "border-or-300 bg-or-50" : "border-transparent")} value={l.statut} onChange={(e) => ecrireStatut(setEtat, l.cle, e.target.value)} aria-label="Statut">
           {!l.statut && <option value="">— Choisir —</option>}
           {p.statuts.map((s) => (
@@ -6915,13 +6918,13 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
           ))}
         </select>
       </td>
-      <td className="border-b border-zinc-100 px-1 py-1">
+      <td className={trait}>
         <ChoixPresence ligne={l} ecole={p.ecole.id} setEtat={setEtat} idCase={`${r}-2`} auClavier={(e) => auClavier(e, r, 2)} />
         <Precision ligne={l} setEtat={setEtat} />
         <UniteAVerifier ligne={l} setEtat={setEtat} paquet={p} />
       </td>
       {cols.map((c, k) => (
-        <td key={c.code} className="border-b border-zinc-100 px-1 py-1">
+        <td key={c.code} className={trait}>
           {horsSujet(c, l) ? (
             <span className="block px-1.5 py-1.5 text-[13px] text-zinc-300" title="Sans objet pour cet agent">—</span>
           ) : (
@@ -6929,7 +6932,7 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
           )}
         </td>
       ))}
-      <td className="border-b border-zinc-100 px-2 py-1.5 text-[12px] whitespace-nowrap">
+      <td className="border-b border-zinc-300 px-2 py-1.5 text-[12px] whitespace-nowrap">
         {l.brouillon ? (
           <Bouton variante="principal" onClick={() => enregistrerLigne(setEtat, l.cle)}>
             <CheckCircle2 /> Enregistrer
@@ -6958,7 +6961,7 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
     {/* En tapant le nom : est-il déjà dans la base ? */}
     {l.brouillon && etat && (
       <tr>
-        <td colSpan={cols.length + 4} className="border-b border-zinc-100 bg-marque-50/60 px-2 pb-2">
+        <td colSpan={cols.length + 4} className="border-b border-zinc-300 bg-marque-50 px-2 pb-2">
           <div className="sticky left-2 max-w-3xl">
             <DejaConnus ligne={l} etat={etat} setEtat={setEtat} enLigne={enLigne} />
           </div>

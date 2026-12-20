@@ -167,7 +167,16 @@ export function VueAgents() {
               )
             )}
           </div>
-          <Liste value={f.statut} onChange={(e) => aller({ statut: e.target.value })} vide="Tous les types d’agent" options={(c?.statuts ?? []).map((s) => ({ valeur: s.code, libelle: s.libelle }))} />
+          {/* « Agents salariés » : l'accolade du tableau de bord (fonctionnaires et contractuels, 20/12/2026) */}
+          <Liste
+            value={f.statut}
+            onChange={(e) => aller({ statut: e.target.value })}
+            vide="Tous les types d’agent"
+            options={[
+              ...(c?.statuts ?? []).map((s) => ({ valeur: s.code, libelle: s.libelle })),
+              { valeur: "FONCTIONNAIRE,CONTRACTUEL", libelle: "Agents salariés (fonctionnaires et contractuels)" },
+            ]}
+          />
           {profil.role !== "DDEPPSA" && profil.role !== "STRUCTURE" ? (
             <Liste value={f.departement} onChange={(e) => aller({ departement: e.target.value })} vide="Tous les départements" options={refs.departements.map((d) => ({ valeur: d.id, libelle: d.nom }))} />
           ) : (
