@@ -32,6 +32,7 @@ import { ModaleDoublons } from "@/components/doublons";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, BoutonIcone, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, SaisieDate, Segments, Zone, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
+import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 
@@ -952,7 +953,9 @@ function Pieces({ c, fiche, statut, donnees, recharger }: { c: ConfigRecensement
       <ul className="divide-y divide-zinc-100">
         {attendues.map(({ piece, exigee, nombre }) => {
           const fournies = fiche.pieces.filter((p) => p.type === piece.code);
-          const ok = exigee ? fournies.length >= nombre : true;
+          // L'arrêté de la promotion la plus récente, scanné avec sa ligne, suffit (20/12/2026)
+          const surLigne = piece.code === "ARRETE_GRADE" && !fournies.length && dernieresPromotions(donnees.PROMOTIONS, donnees.DATE_GRADE).find((n) => fiche.pieces.some((p) => p.type === "ARRETE_PROMOTION" && p.ligne === n));
+          const ok = exigee ? !!surLigne || fournies.length >= nombre : true;
           return (
             <li key={piece.code} className="flex flex-wrap items-start gap-3 py-3">
               <div className="min-w-0 flex-1">
@@ -964,6 +967,7 @@ function Pieces({ c, fiche, statut, donnees, recharger }: { c: ConfigRecensement
                     <Badge ton="gris">facultative</Badge>
                   )}
                   <span className="text-[11px] font-normal text-zinc-400">{piece.code}</span>
+                  {!!surLigne && <span className="text-[12px] font-normal text-zinc-500">scanné avec la promotion n° {surLigne}</span>}
                 </div>
                 {!!fournies.length && (
                   <ul className="mt-1.5 space-y-1">

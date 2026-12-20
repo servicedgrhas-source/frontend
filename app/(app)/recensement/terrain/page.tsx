@@ -17,6 +17,7 @@ import { Scanner, type DocumentScanne } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi, SESSION_ROUVERTE } from "@/lib/api";
+import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { CYCLES } from "@/lib/ecoles";
 import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
 import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
@@ -7049,7 +7050,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
       </table>
       {lignePhotos && (
         <Modale titre={`Photo : ${lignePhotos.valeurs.NOMS_PRENOMS || "l’agent"}`} ouverte fermer={() => setPhotosDe(null)}>
-          <PhotosPieces ligne={lignePhotos} setEtat={setEtat} pieces={pieces} />
+          <PhotosPieces ligne={lignePhotos} setEtat={setEtat} pieces={pieces} cacher={(x) => demandeParLaListe(x.code, p, lignePhotos)} />
           <div className="mt-3 flex justify-end">
             <Bouton onClick={() => setPhotosDe(null)}>Fermer</Bouton>
           </div>
@@ -7153,8 +7154,19 @@ function FenetrePapier({ type, titre, ligne, setEtat, fermer }: { type: string; 
   );
 }
 
-/** L'arrêté de chaque promotion se scanne devant sa ligne : on ne redemande pas « le dernier arrêté » comme s'il manquait. */
-const prisSurUneLigne = (code: string, l: Ligne) => code === "ARRETE_GRADE" && !etatPapier(l, code) && ((l.photos ?? []).some((x) => x.type === "ARRETE_PROMOTION" && !x.erreur) || (l.piecesPrises ?? []).some((x) => x.startsWith("ARRETE_PROMOTION:")));
+/** L'arrêté de la promotion la plus récente, scanné devant sa ligne, vaut « le dernier arrêté » : une seule fois suffit (20/12/2026). */
+const prisSurUneLigne = (code: string, l: Ligne) =>
+  code === "ARRETE_GRADE" &&
+  !etatPapier(l, code) &&
+  dernieresPromotions(l.valeurs.PROMOTIONS, l.valeurs.DATE_GRADE).some((n) => (l.photos ?? []).some((x) => x.type === "ARRETE_PROMOTION" && x.ligne === n && !x.erreur) || (l.piecesPrises ?? []).includes(`ARRETE_PROMOTION:${n}`));
+/**
+ * La promotion la plus récente est dans la liste : son arrêté se scanne devant sa ligne, la carte
+ * « dernier arrêté » ne redemande pas le même papier (DG, 20/12/2026). Elle revient si la liste est vide,
+ * si la fiche connaît une promotion plus récente que la liste, ou si l'arrêté a été pris sur la carte
+ * (pour pouvoir le reprendre ou l'ôter).
+ */
+const demandeParLaListe = (code: string, p: Paquet, l: Ligne) =>
+  code === "ARRETE_GRADE" && !etatPapier(l, code) && avecPiece(p, "ARRETE_PROMOTION") && p.colonnes.some((c) => c.code === "PROMOTIONS") && dernieresPromotions(l.valeurs.PROMOTIONS, l.valeurs.DATE_GRADE).length > 0;
 const ICONES_PAPIERS: Record<string, React.ReactNode> = { PHOTO: <UserRound />, CNI: <IdCard /> };
 /**
  * Un papier à prendre, mis en évidence dans son volet (20/12/2026) : en pointillés verts tant qu'il
@@ -7169,8 +7181,8 @@ function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne
   const photo = piece.code === "PHOTO";
   const surUneLigne = prisSurUneLigne(piece.code, ligne);
   const dire =
-    etat === "refuse" ? "Refusé : à reprendre" : etat === "attente" ? (tuile ? "Pris" : `${photo ? "Prise" : "Scanné"}${(pris?.pages ?? 1) > 1 ? ` (${pris?.pages} pages)` : ""} · part avec « Envoyer »`) : etat ? "Déjà reçu" : surUneLigne ? "Déjà scanné avec un changement ci-dessus" : !attendu ? "S’il en a un" : photo ? (tuile ? "À prendre" : "Touchez pour prendre la photo") : tuile ? "À scanner" : "Touchez pour scanner";
-  const discret = !etat && (!attendu || surUneLigne);
+    etat === "refuse" ? "Refusé : à reprendre" : etat === "attente" ? (tuile ? "Pris" : `${photo ? "Prise" : "Scanné"}${(pris?.pages ?? 1) > 1 ? ` (${pris?.pages} pages)` : ""} · part avec « Envoyer »`) : etat ? "Déjà reçu" : surUneLigne ? "Déjà scanné avec la promotion la plus récente" : !attendu ? "S’il en a un" : photo ? (tuile ? "À prendre" : "Touchez pour prendre la photo") : tuile ? "À scanner" : "Touchez pour scanner";
+  const discret = !etat && !attendu && !surUneLigne;
   return (
     <>
       <button
@@ -7181,7 +7193,7 @@ function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne
         className={cx(
           "flex w-full cursor-pointer items-center rounded-2xl border-2 transition-colors",
           tuile ? "min-h-30 flex-col justify-start gap-1.5 px-1.5 py-2.5 text-center" : "min-h-16 gap-3 px-3 py-2.5 text-left",
-          etat === "refuse" ? "border-rouge-400 bg-rouge-50" : etat === "attente" ? "border-marque-600 bg-white" : etat ? "border-zinc-200 bg-zinc-50" : discret ? "border-dashed border-zinc-300 bg-white active:bg-zinc-100" : "border-dashed border-marque-500 bg-marque-50 active:bg-marque-100",
+          etat === "refuse" ? "border-rouge-400 bg-rouge-50" : etat === "attente" || surUneLigne ? "border-marque-600 bg-white" : etat ? "border-zinc-200 bg-zinc-50" : discret ? "border-dashed border-zinc-300 bg-white active:bg-zinc-100" : "border-dashed border-marque-500 bg-marque-50 active:bg-marque-100",
         )}
       >
         {pris && etat === "attente" ? (
@@ -7191,7 +7203,7 @@ function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne
           </span>
         ) : (
           <span className={cx("flex size-12 shrink-0 items-center justify-center rounded-xl [&>svg]:size-6", etat === "refuse" ? "bg-rouge-600 text-white" : etat || discret ? "bg-zinc-200/70 text-zinc-600" : "bg-marque-600 text-white")}>
-            {etat === "refuse" ? <TriangleAlert /> : etat ? <CheckCircle2 /> : (ICONES_PAPIERS[piece.code] ?? <ScanLine />)}
+            {etat === "refuse" ? <TriangleAlert /> : etat || surUneLigne ? <CheckCircle2 /> : (ICONES_PAPIERS[piece.code] ?? <ScanLine />)}
           </span>
         )}
         <span className={cx("min-w-0", !tuile && "flex-1")}>
@@ -7237,7 +7249,9 @@ function RappelPapiers({ etapes, ligne, aller }: { etapes: EtapeFiche[]; ligne: 
     aller(i);
     // (le volet s'ouvre d'abord)
     setTimeout(() => {
-      document.querySelector(`[data-papier="${code}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      // (le dernier arrêté se scanne dans la liste des promotions quand sa carte n'y est pas)
+      const place = document.querySelector(`[data-papier="${code}"]`) ?? (code === "ARRETE_GRADE" ? document.querySelector('[data-rubrique="PROMOTIONS"]') : null);
+      place?.scrollIntoView({ block: "center", behavior: "smooth" });
     }, 350);
   };
   return (
@@ -7267,8 +7281,8 @@ function RappelPapiers({ etapes, ligne, aller }: { etapes: EtapeFiche[]; ligne: 
  * Tous les papiers de l'agent en une liste : dans la grille (ordinateur), et sur la fiche pour ceux que
  * la DGRHAS a ajoutés et qui n'ont pas de volet (« seulement »).
  */
-function PhotosPieces({ ligne, setEtat, pieces, seulement }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[]; seulement?: TypePiece[] }) {
-  const choix = seulement ?? [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO")].filter((x) => papierUtile(x, ligne));
+function PhotosPieces({ ligne, setEtat, pieces, seulement, cacher }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; pieces: TypePiece[]; seulement?: TypePiece[]; cacher?: (x: TypePiece) => boolean }) {
+  const choix = seulement ?? [...pieces.filter((x) => x.code === "PHOTO"), ...pieces.filter((x) => x.code !== "PHOTO")].filter((x) => papierUtile(x, ligne) && !cacher?.(x));
   const photos = (ligne.photos ?? []).filter((x) => !seulement || seulement.some((y) => y.code === x.type));
   const libelle = (c: string) => pieces.find((x) => x.code === c)?.libelle ?? c;
   if (!choix.length) return null;
@@ -7700,9 +7714,9 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
     const aRemplir = manques && !l.valeurs[c.code] && obligatoire(c, l);
     const Boite = estComposee(c) || c.code === "FONCTION_STRUCTURE" ? "div" : "label";
     const aide = aideCase(c, l, outils.lieu);
-    const papiers = etape.papiers.filter((x) => x.apres === c.code);
+    const papiers = etape.papiers.filter((x) => x.apres === c.code && !demandeParLaListe(x.piece.code, p, l));
     return (
-      <div key={c.code} className="space-y-2">
+      <div key={c.code} data-rubrique={c.code} className="space-y-2">
       <Boite className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
         {libelleCase(c, l)}
         {aRemplir && " · à remplir"}
