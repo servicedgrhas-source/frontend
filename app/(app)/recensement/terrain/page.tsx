@@ -3829,9 +3829,18 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
       setTimeout(() => envoiAuto.current(), 300);
     };
     window.addEventListener(SESSION_ROUVERTE, rouverte);
+    // Le réseau revient : l'envoi part quelques secondes après, sans attendre les 2 minutes (21/12/2026)
+    let attente: ReturnType<typeof setTimeout> | undefined;
+    const revenu = () => {
+      clearTimeout(attente);
+      attente = setTimeout(() => envoiAuto.current(), 3000);
+    };
+    window.addEventListener("online", revenu);
     return () => {
       clearInterval(t);
+      clearTimeout(attente);
       window.removeEventListener(SESSION_ROUVERTE, rouverte);
+      window.removeEventListener("online", revenu);
     };
   }, []);
   useEffect(() => {
@@ -4030,7 +4039,15 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
           <span className={cx(enLigne && "hidden sm:inline-flex")}>
             <Reseau enLigne={enLigne} />
           </span>
-          <Bouton variante="principal" chargement={envoi} disabled={!enLigne || (!enAttente.length && !positionsEnAttente)} onClick={envoyer} title={enLigne ? "Envoyer ce qui a été complété" : "Envoi possible au retour de la connexion"}>
+          {/* (sans réseau, le bouton répond quand même : il dit que rien n'est perdu, 21/12/2026) */}
+          <Bouton
+            variante="principal"
+            chargement={envoi}
+            disabled={!enAttente.length && !positionsEnAttente}
+            onClick={enLigne ? envoyer : () => setMessage({ ton: "jaune", texte: "Pas de réseau : rien n’est perdu, tout est gardé sur l’appareil. L’envoi partira tout seul quand le réseau reviendra." })}
+            className={cx(!enLigne && "opacity-60")}
+            title={enLigne ? "Envoyer ce qui a été complété" : "Envoi possible au retour de la connexion"}
+          >
             <Send /> <span className="hidden sm:inline">Envoyer</span>
             {enAttente.length + positionsEnAttente ? ` ${enAttente.length + positionsEnAttente}` : ""}
           </Bouton>
@@ -5678,6 +5695,51 @@ const fusionneesIci = (etat: Etat, l: Ligne) => (l.agentId === null ? [] : etat.
 /** Toucher « Décédé » ou « Même personne » ouvre une fenêtre ; les autres choix s'écrivent tout de suite. */
 const ouvreFenetre = (v: Presence | ""): v is "DECEDE" | "DOUBLON" => v === "DECEDE" || v === "DOUBLON";
 
+/** Ce que veut dire chaque constat, rappelé avant de le noter. */
+const SENS_CONSTAT: Partial<Record<Presence, string>> = {
+  PRESENT: "L’agent est là aujourd’hui. Vous remplirez ensuite sa fiche.",
+  ABSENT: "L’agent travaille ici, mais n’est pas là aujourd’hui. Vous direz ensuite pourquoi (congé, maladie…).",
+  PARTI: "L’agent ne travaille plus ici (muté, retraité…). À l’envoi, il sort de la liste de cette structure. La DGRHAS peut annuler.",
+  INCONNU: "Personne ici ne connaît cet agent. À l’envoi, il sort de la liste de cette structure. La DGRHAS peut annuler.",
+  AUSSI_ICI: "L’agent travaille dans deux structures : il reste aussi noté dans l’autre.",
+};
+
+/**
+ * Chaque constat se confirme avant d'être noté (21/12/2026, demande de la DGRHAS) : un toucher de
+ * travers ne sort personne de la liste. « Décédé » et « Même personne » ont déjà leur propre fenêtre.
+ */
+function ConfirmerConstat({ ligne, choix, setEtat, fermer }: { ligne: Ligne; choix: Presence | ""; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
+  const libelle = choix ? libellePresence(choix) : "";
+  const avant = ligne.presence ? libellePresence(ligne.presence) : "";
+  const qui = quiEst(ligne);
+  const rouge = !choix || choix === "PARTI" || choix === "INCONNU";
+  const noter = () => {
+    ecrirePresence(setEtat, ligne.cle, choix);
+    fermer();
+  };
+  return (
+    <Modale titre={choix ? `${libelle} ?` : "Effacer ce constat ?"} ouverte fermer={fermer}>
+      <div className="space-y-3 text-[15px]">
+        <div className="rounded-xl bg-zinc-50 px-3 py-2.5 ring-1 ring-zinc-200">
+          <div className="text-[16px] font-semibold text-encre">{ligne.valeurs.NOMS_PRENOMS || "Agent sans nom"}</div>
+          {qui && <div className="text-[13px] text-zinc-500">{qui}</div>}
+        </div>
+        <p className={cx(rouge ? "text-rouge-800" : "text-zinc-700")}>{choix ? SENS_CONSTAT[choix] : `« ${avant} » sera effacé : il faudra choisir à nouveau.`}</p>
+        {choix && avant && avant !== libelle && <p className="text-[13px] text-zinc-500">Cela remplace « {avant} ».</p>}
+        <div className="grid grid-cols-2 gap-2">
+          <Bouton className="h-12 px-2 text-[15px] whitespace-nowrap" onClick={fermer}>
+            Non, annuler
+          </Bouton>
+          {/* (rouge plein quand l'agent sort de la liste, ou qu'on efface) */}
+          <Bouton variante="principal" className={cx("h-12 px-2 text-[15px] font-semibold whitespace-nowrap", rouge && "bg-rouge-600 shadow-none hover:bg-rouge-700")} onClick={noter}>
+            <Check /> {choix ? "Oui, confirmer" : "Oui, effacer"}
+          </Bouton>
+        </div>
+      </div>
+    </Modale>
+  );
+}
+
 /**
  * « Même personne qu'une autre ligne » (19/12/2026) : on tape le nom, la recherche regarde les autres
  * lignes de cette structure (jamais l'agent ouvert). On en coche une ou plusieurs, puis « Fusionner
@@ -5888,6 +5950,7 @@ function ResumeConstat({ ligne, etat, setEtat, ouvrir, petit }: { ligne: Ligne; 
 /** Grille : présent, absent ce jour, parti, inconnu ici (parti et inconnu : un signalement à la DGRHAS). */
 function ChoixPresence({ ligne, ecole, setEtat, idCase, auClavier }: { ligne: Ligne; ecole: number; setEtat: (f: (e: Etat) => Etat) => void; idCase: string; auClavier: (e: React.KeyboardEvent<HTMLElement>) => void }) {
   const [fenetre, setFenetre] = useState<"DECEDE" | "DOUBLON" | null>(null);
+  const [aConfirmer, setAConfirmer] = useState<Presence | "" | null>(null);
   if (ligne.nouveau) return <span className="px-2 text-[12px] text-zinc-400" title="Ajouté sur place : il est présent">présent</span>;
   // (l'école telle qu'elle est maintenant, lue ici : la donner à chaque ligne les redessinait toutes)
   const etat = lire<Etat>(`ecole:${ecole}`);
@@ -5903,7 +5966,7 @@ function ChoixPresence({ ligne, ecole, setEtat, idCase, auClavier }: { ligne: Li
       onChange={(e) => {
         const v = e.target.value as Presence | "";
         if (ouvreFenetre(v)) setFenetre(v);
-        else ecrirePresence(setEtat, ligne.cle, v);
+        else setAConfirmer(v);
       }}
       className={cx("h-8 w-full rounded-md border bg-transparent px-1 text-[13px] outline-none focus:border-marque-500", ligne.presence ? "border-or-300 bg-or-50" : "border-transparent", p?.ton)}
     >
@@ -5917,6 +5980,7 @@ function ChoixPresence({ ligne, ecole, setEtat, idCase, auClavier }: { ligne: Li
     {etat && <ResumeConstat ligne={ligne} etat={etat} setEtat={setEtat} ouvrir={setFenetre} petit />}
     {fenetre === "DECEDE" && <FenetreDeces ligne={ligne} setEtat={setEtat} fermer={() => setFenetre(null)} />}
     {fenetre === "DOUBLON" && etat && <FenetreMemePersonne ligne={ligne} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+    {aConfirmer !== null && <ConfirmerConstat ligne={ligne} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} />}
     </>
   );
 }
@@ -7815,6 +7879,7 @@ function EtapePresence({ l, etat, setEtat, homonyme }: { l: Ligne; etat: Etat; s
   const p = etat.paquet;
   // « Décédé » et « Même personne » ouvrent leur fenêtre (19/12/2026)
   const [fenetre, setFenetre] = useState<"DECEDE" | "DOUBLON" | null>(null);
+  const [aConfirmer, setAConfirmer] = useState<Presence | "" | null>(null);
   return (
     <>
         {l.brouillon && (
@@ -7851,7 +7916,7 @@ function EtapePresence({ l, etat, setEtat, homonyme }: { l: Ligne; etat: Etat; s
                   key={x.code}
                   type="button"
                   aria-pressed={l.presence === x.code}
-                  onClick={() => (ouvreFenetre(x.code) && l.presence !== x.code ? setFenetre(x.code) : ecrirePresence(setEtat, l.cle, l.presence === x.code ? "" : x.code))}
+                  onClick={() => (ouvreFenetre(x.code) && l.presence !== x.code ? setFenetre(x.code) : setAConfirmer(l.presence === x.code ? "" : x.code))}
                   className={cx("flex min-h-14 cursor-pointer items-center justify-center gap-1.5 rounded-2xl px-2 text-[15px] font-semibold transition-colors", l.presence === x.code ? "bg-marque-600 text-white shadow-sm" : "bg-zinc-100 text-zinc-800 active:bg-zinc-200")}
                 >
                   {l.presence === x.code && <Check className="size-5 shrink-0" />}
@@ -7863,6 +7928,7 @@ function EtapePresence({ l, etat, setEtat, homonyme }: { l: Ligne; etat: Etat; s
             <Precision ligne={l} setEtat={setEtat} grande />
             {fenetre === "DECEDE" && <FenetreDeces ligne={l} setEtat={setEtat} fermer={() => setFenetre(null)} />}
             {fenetre === "DOUBLON" && <FenetreMemePersonne ligne={l} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+            {aConfirmer !== null && <ConfirmerConstat ligne={l} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} />}
             <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />
           </div>
         )}
