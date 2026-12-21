@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Save, Smartphone } from "lucide-react";
+import { CheckCircle2, FileText, Printer, Save, Smartphone } from "lucide-react";
 import { useState } from "react";
 import { AUTOMATIQUES_TERRAIN, EXIGEES_TERRAIN, type ChampFiche, type ConfigRecensement, TYPES_TERRAIN, useConfigRecensement } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
@@ -41,6 +41,7 @@ export default function RubriquesRecensees() {
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
+  const [envoiWord, setEnvoiWord] = useState(false);
   const modifiable = peut.modifierConfiguration(profil.role) || accesDonne(profil);
 
   if (rep.donnees && !c) setC(structuredClone(rep.donnees.configuration));
@@ -56,6 +57,20 @@ export default function RubriquesRecensees() {
   const poser = (codes: string[], oui: boolean) => {
     setMessage(null);
     setC({ ...c, champs: c.champs.map((x) => (codes.includes(x.code) && !TOUJOURS.includes(x.code) ? { ...x, terrain: oui ? null : false } : x)) });
+  };
+  // Imprimer les rubriques cochées (DG, 21/12/2026) : pour que les agents sachent ce qu'on leur demandera
+  const imprimable = profil.role !== "VISITEUR";
+  const word = async () => {
+    setEnvoiWord(true);
+    setErreur(null);
+    try {
+      const le = new Date().toLocaleDateString("fr-FR").replaceAll("/", "-");
+      await api.telecharger("/recensement/configuration/terrain/word", `Rubriques recensées sur le terrain ${le}.docx`);
+    } catch (e) {
+      setErreur((e as Error).message);
+    } finally {
+      setEnvoiWord(false);
+    }
   };
   const enregistrer = async () => {
     setEnvoi(true);
@@ -92,19 +107,34 @@ export default function RubriquesRecensees() {
       </div>
       {erreur && <Alerte>{erreur}</Alerte>}
       {message && <Alerte ton="vert">{message}</Alerte>}
-      {modifiable && (
-        <div className="flex flex-wrap gap-2">
-          <Bouton onClick={() => poser(actifs.map((x) => x.code), true)}>Tout demander</Bouton>
-          <Bouton
-            onClick={() => {
-              const obligatoires = actifs.filter((x) => x.obligatoirePour.length).map((x) => x.code);
-              setC({ ...c, champs: c.champs.map((x) => (actifs.some((a) => a.code === x.code) && !TOUJOURS.includes(x.code) ? { ...x, terrain: obligatoires.includes(x.code) ? null : false } : x)) });
-            }}
-          >
-            Seulement les obligatoires
-          </Bouton>
-        </div>
-      )}
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        {modifiable && (
+          <div className="flex flex-wrap gap-2">
+            <Bouton onClick={() => poser(actifs.map((x) => x.code), true)}>Tout demander</Bouton>
+            <Bouton
+              onClick={() => {
+                const obligatoires = actifs.filter((x) => x.obligatoirePour.length).map((x) => x.code);
+                setC({ ...c, champs: c.champs.map((x) => (actifs.some((a) => a.code === x.code) && !TOUJOURS.includes(x.code) ? { ...x, terrain: obligatoires.includes(x.code) ? null : false } : x)) });
+              }}
+            >
+              Seulement les obligatoires
+            </Bouton>
+          </div>
+        )}
+        {imprimable && (
+          <div className="ml-auto flex flex-col items-end gap-1">
+            <div className="flex flex-wrap gap-2">
+              <Bouton disabled={change} onClick={() => window.open("/impression/rubriques-terrain", "_blank")} title="Les rubriques cochées, en A4 avec l’en-tête du ministère : « Enregistrer en PDF » depuis l’impression">
+                <Printer /> Imprimer les rubriques cochées (PDF)
+              </Bouton>
+              <Bouton disabled={change || envoiWord} chargement={envoiWord} onClick={() => void word()} title="Les rubriques cochées en Word (modifiable)">
+                <FileText /> Word
+              </Bouton>
+            </div>
+            {change && <span className="text-[12px] text-zinc-500">Enregistrez d’abord le choix pour l’imprimer.</span>}
+          </div>
+        )}
+      </div>
       {c.sections.map((sec) => {
         const champs = c.champs.filter((x) => x.section === sec.code && x.actif);
         if (!champs.length) return null;

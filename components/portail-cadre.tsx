@@ -143,7 +143,8 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
                       </span>
                     ))}
                   </span>
-                  <span className="block text-[16px] font-bold tracking-tight sm:hidden">{CONTENU.sigle}</span>
+                  {/* Téléphone (DG, 21/12/2026) : République du Congo, MEPPSA, Portail officiel de la DGRHAS */}
+                  <span className="block text-[16px] font-bold tracking-tight sm:hidden">{CONTENU.sigleMinistere}</span>
                   <span className="mt-0.5 hidden text-[15px] font-bold tracking-tight sm:block lg:text-[17px]">
                     {CONTENU.directionLignes.map((l) => (
                       <span key={l} className="block">
@@ -156,7 +157,7 @@ export function CadrePortail({ children }: { children: React.ReactNode }) {
                     <span className="rounded-md bg-nuit px-1.5 py-0.5 text-[10.5px] font-bold tracking-wide text-or-400">SIGRHAS-MEPPSA</span>
                     Système d’information de la DGRHAS
                   </span>
-                  <span className="block truncate text-[11px] text-zinc-500 sm:hidden">{CONTENU.sigleMinistere} · Ressources humaines</span>
+                  <span className="block truncate text-[11px] text-zinc-500 sm:hidden">Portail officiel de la {CONTENU.sigle}</span>
                 </span>
               </Link>
               <button
