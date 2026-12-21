@@ -559,12 +559,24 @@ function nouvelleLigne(p: Paquet, a: Paquet["agents"][number], rattacher = false
 const RANGS = ["Responsable de la structure", "Direction", "Chef de service", "Chef de bureau"];
 /** Son rang : le responsable reste le responsable ; pour les autres, la fonction choisie ici compte tout de suite. */
 const rangDe = (l: Ligne) => (l.rang === 0 || !l.valeurs.FONCTION_STRUCTURE || l.aussi ? l.rang : rangDeLaFonction(l.valeurs.FONCTION_STRUCTURE));
-function BadgeRang({ ligne }: { ligne: Ligne }) {
+/**
+ * Le chef d'une unité (direction, service, bureau de la structure visitée) n'est pas le responsable de
+ * la structure (21/12/2026) : il porte le titre du chef de son unité (« Chef de service »).
+ */
+function chefDeSonUnite(ligne: Ligne, paquet: Paquet) {
+  if (ligne.agentId === null) return undefined;
+  const id = unitesDesAgents(paquet.agents).get(ligne.agentId);
+  if (id === null || id === undefined || id === paquet.ecole.id) return undefined;
+  const u = (paquet.unites ?? []).find((x) => x.id === id);
+  return u?.poste ?? (u && POSTE_DU_TYPE[u.type]) ?? "Chef de son unité";
+}
+function BadgeRang({ ligne, paquet }: { ligne: Ligne; paquet: Paquet }) {
   const rang = rangDe(ligne);
   if (rang === undefined || !RANGS[rang]) return null;
+  const titre = (rang === 0 && chefDeSonUnite(ligne, paquet)) || RANGS[rang];
   return (
     <Badge ton="vert" titre="À recenser en premier : les responsables, puis leurs collaborateurs">
-      {RANGS[rang]}
+      {titre}
     </Badge>
   );
 }
@@ -6961,7 +6973,7 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
           {l.aControler && <Badge ton="jaune" titre="Ajouté par une équipe : il est dans la base, en attente de la décision du DG (rejeté, il disparaîtra des tablettes)">ajouté, en contrôle</Badge>}
           {l.rattacher && !l.aussi && <Badge ton="bleu">arrive ici</Badge>}
           {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
-          <BadgeRang ligne={l} />
+          <BadgeRang ligne={l} paquet={p} />
           <BadgeVu ligne={l} />
           {memeNom && (
             <Badge ton="rouge" titre={MARQUE_HOMONYME}>
@@ -7899,7 +7911,7 @@ function EtapePresence({ l, etat, setEtat, homonyme }: { l: Ligne; etat: Etat; s
           {l.aControler && <Badge ton="jaune">ajouté, en attente de la DGRHAS</Badge>}
           {l.rattacher && !l.aussi && <Badge ton="bleu">vient d’une autre école</Badge>}
           {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
-          <BadgeRang ligne={l} />
+          <BadgeRang ligne={l} paquet={p} />
           <BadgeVu ligne={l} />
         </div>
         {homonyme && (
