@@ -5638,15 +5638,42 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
       classe={cls}
       classeFausse={classe("border-2 border-rouge-500 bg-rouge-50")}
       petit={!grande}
-      value={v}
+      // (un numéro déjà là, « 069456723 », se montre espacé lui aussi)
+      value={c.type === "TELEPHONE" ? espacerTelephone(v) : v}
       type={c.type === "DATE" ? "date" : c.type === "EMAIL" ? "email" : "text"}
       placeholder={manque ? "À remplir" : undefined}
       inputMode={c.type === "NOMBRE" ? "numeric" : c.type === "TELEPHONE" ? "tel" : c.type === "EMAIL" ? "email" : undefined}
       autoCapitalize={c.code === "MATRICULE_SOLDE" || c.code === "NOMS_PRENOMS" ? "characters" : undefined}
       // Le nom et le matricule solde s'écrivent en majuscules (matricule : 16/12/2026)
-      onChange={(e) => maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value)}
+      onChange={(e) => (c.type === "TELEPHONE" ? taperTelephone(e, v, maj) : maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value))}
     />
   );
+}
+
+/**
+ * Une frappe dans une case de téléphone : le numéro est espacé (« 06 945 67 23 ») et le curseur
+ * reste après le même chiffre, même au milieu du numéro. Effacer une espace efface le chiffre
+ * d'avant : sinon la touche semblait ne rien faire (22/12/2026).
+ */
+function taperTelephone(e: React.ChangeEvent<HTMLInputElement>, avant: string, maj: (v: string) => void) {
+  const el = e.target;
+  let brut = el.value;
+  let pos = el.selectionStart ?? brut.length;
+  const chiffres = (t: string) => t.replace(/\D/g, "");
+  if ((e.nativeEvent as InputEvent).inputType === "deleteContentBackward" && pos > 0 && chiffres(brut) === chiffres(avant)) {
+    brut = brut.slice(0, pos - 1) + brut.slice(pos);
+    pos -= 1;
+  }
+  const apres = chiffres(brut.slice(0, pos)).length;
+  const net = espacerTelephone(brut);
+  maj(net);
+  if (net === el.value) return;
+  requestAnimationFrame(() => {
+    if (document.activeElement !== el) return;
+    let i = 0;
+    for (let n = 0; i < net.length && n < apres; i++) if (/\d/.test(net[i])) n++;
+    el.setSelectionRange(i, i);
+  });
 }
 
 /** L'acte qui va avec la situation : divorcé (demandé tout de suite, facultatif), marié. */
@@ -6396,6 +6423,23 @@ function ChampFenetre({ titre, children }: { titre: string; children: React.Reac
 const CASE_FENETRE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
 /** (« | » et « ; » séparent les cases et les lignes à l'envoi) */
 const sansSeparateur = (t: string) => t.replace(/[|;]/g, "");
+/**
+ * Le numéro espacé pendant la frappe, comme la DGRHAS l'écrit : « 06 945 67 23 » (2, 3, 2 et 2 chiffres,
+ * « +242 » gardé devant). Deux numéros (« / »), des lettres ou plus de 9 chiffres : laissé tel quel,
+ * le serveur le lit comme avant (22/12/2026).
+ */
+const espacerTelephone = (t: string) => {
+  if (/[^\d\s+]/.test(t) || t.trimStart().slice(1).includes("+")) return t;
+  let d = t.replace(/\D/g, "");
+  let devant = "";
+  if (t.trimStart().startsWith("+")) {
+    if (!d.startsWith("242") || d.length === 3) return `+${d}`;
+    devant = "+242 ";
+    d = d.slice(3);
+  }
+  if (d.length > 9) return devant + d;
+  return devant + [d.slice(0, 2), d.slice(2, 5), d.slice(5, 7), d.slice(7, 9)].filter(Boolean).join(" ");
+};
 
 /** La pièce de la ligne, dans sa fenêtre : scannée maintenant, gardée avec « Enregistrer ». */
 function PieceDeLigne({ titre, etat, scanne, setScanne }: { titre: string; etat: EtatPiece; scanne: DocumentScanne | null; setScanne: (d: DocumentScanne | null) => void }) {
