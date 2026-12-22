@@ -9,10 +9,10 @@ import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terr
 import { aChoisirEnRomains, CaseOuvrir, ChoixAnnee, ChoixDate, ChoixListe, ChoixRomain, enRomains, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { BlocLocalisation, preleverPosition, type Position } from "@/components/ecoles/localisation";
 import { ChargementBase, type ProgresBase } from "@/components/recensement/chargement-base";
-import { BoutonsAppareil, CoffreTerrain } from "@/components/recensement/coffre";
+import { BoutonsAppareil, CoffreTerrain, ICONE_ENTETE } from "@/components/recensement/coffre";
 import { Scanner, type DocumentScanne } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
@@ -1990,6 +1990,8 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
 }
 /** Ce que l'actualisation a fait, redit une fois l'application rechargée. */
 const ACTUALISE = "dgrhas:terrain-actualise";
+/** La place de l'icône « Actualiser » : en haut de l'accueil, après le cadenas (demande du 22/12/2026). */
+const PlaceActualiser = createContext<HTMLElement | null>(null);
 
 /** La carte « Ma mission » ; la mission finie et tout envoyé : l'appareil s'efface (date du serveur). */
 function CarteMission({
@@ -2028,6 +2030,7 @@ function CarteMission({
     }
   });
   useEffect(() => sessionStorage.removeItem(ACTUALISE), []);
+  const place = useContext(PlaceActualiser);
   const finie = !!m.effacerApres && !!m.aujourdhui && m.aujourdhui > m.effacerApres;
   const resteAEnvoyer = ecolesTelechargees().reduce((n, e) => n + e.enAttente, 0) + usePropositions().length;
   useEffect(() => {
@@ -2086,11 +2089,23 @@ function CarteMission({
               <span className="text-zinc-500">{info.synchro ? `À jour le ${heure(info.synchro)}` : "Pas encore synchronisée"}</span>
             )}
             {enAttente > 0 && <Badge ton="jaune">{enAttente} information(s) à envoyer</Badge>}
-            <Bouton className="ml-auto" chargement={actualisation} disabled={!enLigne || !!progres} onClick={() => void actualiser()} title={enLigne ? "Envoyer ce qui attend, reprendre ce qui a changé et recharger l’application dans sa dernière version" : "Sans réseau : l’actualisation attend le réseau. Tout reste sur l’appareil."}>
-              <RefreshCw /> {actualisation ? "Actualisation…" : "Actualiser"}
-            </Bouton>
           </div>
         )}
+        {place &&
+          createPortal(
+            <button
+              type="button"
+              className={cx(ICONE_ENTETE, "disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-white")}
+              disabled={!enLigne || !!progres}
+              aria-busy={actualisation || undefined}
+              aria-label={actualisation ? "Actualisation…" : "Actualiser"}
+              title={!enLigne ? "Sans réseau : l’actualisation attend le réseau. Tout reste sur l’appareil." : progres ? "Attendez la fin du téléchargement." : "Actualiser : envoyer ce qui attend, reprendre ce qui a changé et recharger l’application dans sa dernière version"}
+              onClick={() => !actualisation && void actualiser()}
+            >
+              <RefreshCw className={actualisation ? "animate-spin" : undefined} />
+            </button>,
+            place,
+          )}
         {actualise && !actualisation && (
           <p className="text-[12px] font-medium text-marque-700">
             <Check className="mr-1 inline size-3.5" />
@@ -2484,6 +2499,8 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
     }
   };
 
+  // (l'icône « Actualiser » de la mission vient se mettre après le cadenas)
+  const [placeActualiser, setPlaceActualiser] = useState<HTMLSpanElement | null>(null);
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <EnTete
@@ -2492,11 +2509,12 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
           <div className="flex items-center gap-2">
             <Reseau enLigne={enLigne} />
             <BoutonsAppareil />
+            {recenseur && <span ref={setPlaceActualiser} className="contents" />}
           </div>
         }
       />
       {erreur && <Alerte>{erreur}</Alerte>}
-      {mission}
+      <PlaceActualiser.Provider value={placeActualiser}>{mission}</PlaceActualiser.Provider>
       <Carte titre="1. Choisir l’école ou la structure">
         <div className="space-y-3">
           <div className="relative">

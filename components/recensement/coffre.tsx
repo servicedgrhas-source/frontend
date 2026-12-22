@@ -476,6 +476,9 @@ function ProposerEmpreinte({ fermer }: { fermer: () => void }) {
   );
 }
 
+/** Les icônes rondes du haut de l'écran du terrain (empreinte, cadenas, « Actualiser »). */
+export const ICONE_ENTETE = "flex size-10 cursor-pointer items-center justify-center rounded-full bg-white text-marque-700 ring-1 ring-zinc-200 hover:bg-marque-50 active:scale-95 [&>svg]:size-5";
+
 /**
  * En haut de l'écran du terrain (17/12/2026, à la place du bloc « Cet appareil ») : l'empreinte
  * (l'activer, la retirer, changer le code) et le cadenas (verrouiller tout de suite).
@@ -484,7 +487,7 @@ export function BoutonsAppareil() {
   const [ouvert, setOuvert] = useState(false);
   // (le cadenas demande d'abord : un doigt qui glisse ne ferme pas le travail, 17/12/2026)
   const [verrou, setVerrou] = useState(false);
-  const icone = "flex size-10 cursor-pointer items-center justify-center rounded-full bg-white text-marque-700 ring-1 ring-zinc-200 hover:bg-marque-50 active:scale-95 [&>svg]:size-5";
+  const icone = ICONE_ENTETE;
   return (
     <>
       <button type="button" className={icone} onClick={() => setOuvert(true)} title="Empreinte et code" aria-label="Empreinte et code">
