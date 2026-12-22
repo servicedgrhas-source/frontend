@@ -1930,6 +1930,23 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
     }
   }, []);
 
+  // « Actualiser » (22/12/2026) : envoyer ce qui attend, reprendre ce qui a changé, puis recharger
+  // l'application dans sa dernière version (installée sur l'écran d'accueil, elle n'a pas le bouton du
+  // navigateur). Ce qui est saisi reste sur l'appareil.
+  const [actualisation, setActualisation] = useState(false);
+  const actualiser = useCallback(async () => {
+    setActualisation(true);
+    setErreur(null);
+    try {
+      const r = await synchroniserBase();
+      sessionStorage.setItem(ACTUALISE, JSON.stringify({ envoyees: r?.envoyees ?? 0, majEcoles: r?.majEcoles ?? 0 }));
+      window.location.reload();
+    } catch (e) {
+      setErreur(`Actualisation impossible : ${(e as Error).message}. Tout reste sur l’appareil ; réessayez avec le réseau.`);
+      setActualisation(false);
+    }
+  }, []);
+
   // La mission (départements, fin) ; au premier usage, la base du pays ; sinon une synchronisation
   useEffect(() => {
     if (!enLigne) return;
@@ -1969,8 +1986,10 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
   }, []);
 
   if (!m?.recenseur) return enLigne ? <p className="text-[13px] text-zinc-500">Lecture de votre mission…</p> : <Alerte ton="jaune">Connectez-vous une première fois avec le réseau pour recevoir votre mission.</Alerte>;
-  return <CarteMission ouvrir={ouvrir} m={m} info={info} progres={progres} synchro={synchro} enSynchro={enSynchro} erreur={erreur} enLigne={enLigne} synchroniser={synchroniser} charger={charger} />;
+  return <CarteMission ouvrir={ouvrir} m={m} info={info} progres={progres} synchro={synchro} enSynchro={enSynchro} erreur={erreur} enLigne={enLigne} synchroniser={synchroniser} charger={charger} actualisation={actualisation} actualiser={actualiser} />;
 }
+/** Ce que l'actualisation a fait, redit une fois l'application rechargée. */
+const ACTUALISE = "dgrhas:terrain-actualise";
 
 /** La carte « Ma mission » ; la mission finie et tout envoyé : l'appareil s'efface (date du serveur). */
 function CarteMission({
@@ -1984,6 +2003,8 @@ function CarteMission({
   enLigne,
   synchroniser,
   charger,
+  actualisation,
+  actualiser,
 }: {
   ouvrir: (id: number) => void;
   m: MissionT;
@@ -1995,7 +2016,18 @@ function CarteMission({
   enLigne: boolean;
   synchroniser: () => Promise<void>;
   charger: (toutReprendre: boolean) => Promise<void>;
+  actualisation: boolean;
+  actualiser: () => Promise<void>;
 }) {
+  // Rechargée par « Actualiser » : ce qui a été fait, dit une fois
+  const [actualise] = useState<{ envoyees: number; majEcoles: number } | null>(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(ACTUALISE) ?? "null");
+    } catch {
+      return null;
+    }
+  });
+  useEffect(() => sessionStorage.removeItem(ACTUALISE), []);
   const finie = !!m.effacerApres && !!m.aujourdhui && m.aujourdhui > m.effacerApres;
   const resteAEnvoyer = ecolesTelechargees().reduce((n, e) => n + e.enAttente, 0) + usePropositions().length;
   useEffect(() => {
@@ -2054,7 +2086,21 @@ function CarteMission({
               <span className="text-zinc-500">{info.synchro ? `À jour le ${heure(info.synchro)}` : "Pas encore synchronisée"}</span>
             )}
             {enAttente > 0 && <Badge ton="jaune">{enAttente} information(s) à envoyer</Badge>}
+            <Bouton className="ml-auto" chargement={actualisation} disabled={!enLigne || !!progres} onClick={() => void actualiser()} title={enLigne ? "Envoyer ce qui attend, reprendre ce qui a changé et recharger l’application dans sa dernière version" : "Sans réseau : l’actualisation attend le réseau. Tout reste sur l’appareil."}>
+              <RefreshCw /> {actualisation ? "Actualisation…" : "Actualiser"}
+            </Bouton>
           </div>
+        )}
+        {actualise && !actualisation && (
+          <p className="text-[12px] font-medium text-marque-700">
+            <Check className="mr-1 inline size-3.5" />
+            Actualisé : l’application est à sa dernière version
+            {[actualise.envoyees && `${actualise.envoyees} ligne(s) envoyée(s)`, actualise.majEcoles && `${actualise.majEcoles} structure(s) mise(s) à jour`]
+              .filter(Boolean)
+              .map((x) => ` · ${x}`)
+              .join("")}
+            .
+          </p>
         )}
         {!info?.complete && (
           <div className="space-y-2">
@@ -6669,6 +6715,8 @@ interface Diplome {
   reste: string[];
 }
 const DIPLOME_VIDE: Diplome = { diplome: "", specialite: "", ecole: "", annee: "", reste: [] };
+/** Le choix « Autre (à écrire) » de la liste des diplômes : jamais gardé, c'est le nom écrit qui l'est. */
+const DIPLOME_AUTRE = "__AUTRE__";
 // Même format d'échange que les enfants (« Diplôme | Spécialité | École | Année ; … ») : jamais tapé
 const lireDiplomes = (v: string): Diplome[] =>
   v
@@ -6744,21 +6792,29 @@ function ListeDiplomes({ c, valeur, maj, specialites, actes }: { c: Colonne; val
 function FenetreDiplome({ choix, diplome, specialites, etatScan, fermer, enregistrer, retirer }: { choix: { code: string; libelle: string }[]; diplome?: Diplome; specialites: Proposition[]; /** Absent : la fiche ne demande pas ce scan. */ etatScan?: EtatPiece; fermer: () => void; enregistrer: (d: Diplome, scan: DocumentScanne | null) => void; retirer: () => void }) {
   const [d, setD] = useState<Diplome>(diplome ?? DIPLOME_VIDE);
   const [scan, setScan] = useState<DocumentScanne | null>(null);
+  // « Autre » : un diplôme absent de la liste, écrit en entier (DG, 22/12/2026) ; un diplôme de la base
+  // hors de la liste s'y retrouve aussi, écrit dans la case
+  const [autre, setAutre] = useState(() => !!d.diplome && !choix.some((o) => o.code === d.diplome));
   const famille = familleDiplome(d.diplome);
   // Changer de diplôme : la série du bac n'est pas une spécialité de licence
   const prendre = (code: string) => setD({ ...d, diplome: code, specialite: familleDiplome(code) === famille ? d.specialite : "" });
+  const choisir = (code: string) => {
+    setAutre(code === DIPLOME_AUTRE);
+    prendre(code === DIPLOME_AUTRE ? "" : code);
+  };
   return (
-    <FenetreLigne titre={diplome ? "Diplôme" : "Ajouter un diplôme"} fermer={fermer} attente={d.diplome ? null : "Choisissez d’abord le diplôme"} enregistrer={() => enregistrer(d, scan)} retirer={diplome ? retirer : undefined}>
+    <FenetreLigne titre={diplome ? "Diplôme" : "Ajouter un diplôme"} fermer={fermer} attente={d.diplome.trim() ? null : autre ? "Écrivez le nom du diplôme" : "Choisissez d’abord le diplôme"} enregistrer={() => enregistrer({ ...d, diplome: d.diplome.trim() }, scan)} retirer={diplome ? retirer : undefined}>
       <ChampFenetre titre="Diplôme">
-        <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label="Diplôme" value={d.diplome} onChange={(e) => prendre(e.target.value)}>
+        <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label="Diplôme" value={autre ? DIPLOME_AUTRE : d.diplome} onChange={(e) => choisir(e.target.value)}>
           <option value="">— Choisir —</option>
-          {d.diplome && !choix.some((o) => o.code === d.diplome) && <option value={d.diplome}>{d.diplome}</option>}
           {choix.map((o) => (
             <option key={o.code} value={o.code}>
               {o.libelle}
             </option>
           ))}
+          <option value={DIPLOME_AUTRE}>Autre (à écrire)</option>
         </select>
+        {autre && <input className={cx(CASE_FENETRE, "mt-2")} aria-label="Nom du diplôme" placeholder="Écrivez le diplôme, ex. : CAP de menuiserie" autoFocus={!d.diplome} value={d.diplome} onChange={(e) => prendre(sansSeparateur(e.target.value))} />}
       </ChampFenetre>
       {famille !== "AUCUN" && (famille !== "SANS" || d.specialite) && (
         <ChampFenetre titre={famille === "BAC" ? "Série" : "Spécialité"}>
