@@ -7,7 +7,7 @@ import { type ListeReference, SaisieReferentiel } from "@/components/saisie-refe
 import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
-import { emailFaux } from "@/lib/controles-saisie";
+import { emailFaux, espacerTelephone, taperTelephone } from "@/lib/controles-saisie";
 
 /* ------------------------------ Configuration ------------------------------ */
 
@@ -284,6 +284,7 @@ function SaisieControlee({
   maxLength,
   type = "text",
   "aria-label": libelle,
+  telephone,
 }: {
   valeur: string;
   changer: (v: string) => void;
@@ -297,6 +298,8 @@ function SaisieControlee({
   maxLength?: number;
   type?: string;
   "aria-label"?: string;
+  /** Un numéro de téléphone, espacé pendant la frappe : « 06 945 67 23 » (22/12/2026). */
+  telephone?: boolean;
 }) {
   const [vu, setVu] = useState(false);
   const erreur = vu && faux(valeur);
@@ -308,10 +311,11 @@ function SaisieControlee({
         maxLength={maxLength}
         aria-label={libelle}
         aria-invalid={erreur || undefined}
-        value={valeur}
+        // (un numéro déjà là, « 069456723 », se montre espacé lui aussi)
+        value={telephone ? espacerTelephone(valeur) : valeur}
         disabled={desactive}
         placeholder={placeholder}
-        onChange={(e) => changer(filtre ? filtre(e.target.value) : e.target.value)}
+        onChange={(e) => (telephone ? taperTelephone(e, valeur, changer, filtre) : changer(filtre ? filtre(e.target.value) : e.target.value))}
         onBlur={() => setVu(true)}
         className={cx(className, erreur && "ring-2 ring-rouge-400")}
       />
@@ -507,6 +511,7 @@ export function SaisieRubrique({
           valeur={enTexte(valeur)}
           changer={(v) => changer(v || null)}
           filtre={(v) => v.replace(/[^\d\s+/]/g, "")}
+          telephone
           faux={telephoneFaux}
           message="Numéro incomplet ou trop long : 9 chiffres au Congo (ex. 06 649 12 52), deux numéros séparés par « / »."
           desactive={desactive}
