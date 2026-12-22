@@ -17,7 +17,7 @@ import { Scanner, type DocumentScanne } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi, SESSION_ROUVERTE } from "@/lib/api";
-import { dernieresPromotions } from "@/lib/dernier-arrete";
+import { dateDeLaDerniereLigne, dateDePromotionQuiSuit, dernieresPromotions, jourDe } from "@/lib/dernier-arrete";
 import { CYCLES } from "@/lib/ecoles";
 import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
 import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
@@ -254,6 +254,8 @@ interface Ligne {
   agentId: number | null;
   /** Son rang dans la structure (0 responsable … 4 collaborateur) : on recense les chefs d'abord. */
   rang?: number;
+  /** La date de dernière promotion d'avant les grades successifs (choisie à la main, sinon de la base) : elle revient si la ligne qui la donnait part (22/12/2026). */
+  dateGradeSous?: string;
   /** Le temps passé sur lui depuis le dernier envoi (secondes), envoyé avec son constat. */
   duree?: number;
   /** Photos des pièces prises sur place, en attente d'envoi. */
@@ -633,7 +635,7 @@ function papiersRemis(l: Ligne): Ligne {
 }
 /** Annuler ce qui a été saisi sur la ligne (avant l'envoi) : elle revient comme la base. */
 const annulerLigne = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) =>
-  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...papiersRemis(l), valeurs: { ...l.origine }, statut: l.statutOrigine, presence: "", observation: "", ...SANS_PRECISION, bureau: undefined, ...(l.aVerifierEnvoye ? {} : { aVerifier: undefined, noteVerifier: undefined }), photos: sansActeDeces(papiersRemis(l)), erreur: undefined } : l)) }));
+  setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...papiersRemis(l), valeurs: { ...l.origine }, dateGradeSous: undefined, statut: l.statutOrigine, presence: "", observation: "", ...SANS_PRECISION, bureau: undefined, ...(l.aVerifierEnvoye ? {} : { aVerifier: undefined, noteVerifier: undefined }), photos: sansActeDeces(papiersRemis(l)), erreur: undefined } : l)) }));
 /** Après un envoi réussi : ce qui était saisi devient l'origine, le constat est gardé comme « vu ». « s » : la ligne telle qu'elle est partie. */
 function apresEnvoi(l: Ligne, r: { id?: number }, s: Ligne): Ligne {
   const presence = s.presence ?? "";
@@ -5506,6 +5508,14 @@ function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
     if (oui === null) return "Ce qu’il enseigne : maths, français, primaire… S’il n’enseigne pas : son domaine de travail (administration, secrétariat…). Ce n’est pas son diplôme.";
     return oui ? "Ce qu’il enseigne : maths, français, primaire… Ce n’est pas son diplôme." : "Son domaine de travail : administration, secrétariat, surveillance… Ce n’est pas son diplôme.";
   }
+  // La date de la dernière promotion et les grades successifs : l'une suit l'autre (22/12/2026)
+  const derniere = c.code === "DATE_GRADE" || c.code === "PROMOTIONS" ? dateDeLaDerniereLigne(l.valeurs.PROMOTIONS) : "";
+  const suit = !!derniere && jourDe(l.valeurs.DATE_GRADE) === derniere && "DATE_GRADE" in l.valeurs;
+  if (c.code === "DATE_GRADE")
+    return suit
+      ? "Prise de la ligne la plus récente de « Grade et échelon successifs », plus bas. Pour la changer, corrigez cette ligne."
+      : "La date d’effet (« pour compter du ») sur l’arrêté de sa dernière promotion ou de son dernier avancement. Elle suit toute seule la ligne la plus récente des grades successifs.";
+  if (c.code === "PROMOTIONS" && suit) return `La plus récente (${jour(derniere)}) donne aussi la date de sa dernière promotion, plus haut.`;
   return null;
 }
 /** Les rubriques dont le nom seul ne suffit pas (un nom changé par la DGRHAS reste le sien). */
@@ -6606,7 +6616,8 @@ function FenetreTableau({ c, titre, ligne, grades, piece, fermer, enregistrer, r
   };
   // (l'acte d'abord : c'est le papier que l'agent montre)
   const ordre = colonnes.map((k, m) => ({ k, m })).sort((a, b) => Number(b.k.code === "TEXTE") - Number(a.k.code === "TEXTE"));
-  const intitule = (code: string, libelle: string) => (code === "TEXTE" ? "Acte" : code === "NATURE" ? "Nature du changement" : code === "DATE" && c.code === "PROMOTIONS" ? "Date du changement" : libelle);
+  // (la date d'effet, « pour compter du » : souvent plus ancienne que la signature de l'arrêté, 22/12/2026)
+  const intitule = (code: string, libelle: string) => (code === "TEXTE" ? "Acte" : code === "NATURE" ? "Nature du changement" : code === "DATE" && c.code === "PROMOTIONS" ? "Date d’effet (« pour compter du »)" : libelle);
   return (
     <FenetreLigne titre={titre} fermer={fermer} attente={x.some((y) => y.trim()) ? null : "Remplissez au moins une case"} enregistrer={() => enregistrer(x, doc)} retirer={ligne ? retirer : undefined}>
       {ordre.map(({ k, m }) => {
@@ -6619,7 +6630,10 @@ function FenetreTableau({ c, titre, ligne, grades, piece, fermer, enregistrer, r
             ) : k.code === "NOTE" ? (
               <SaisieReference valeur={v} maj={maj} nature={natureEcrite(v, "Note de service")} propositions={SUITES_NOTE} suiteVide="MEPPSA-CAB" titre="Note" />
             ) : k.type === "DATE" ? (
-              <ChoixDate valeur={versIso(v)} maj={maj} titre={intitule(k.code, k.libelle)} />
+              <>
+                <ChoixDate valeur={versIso(v)} maj={maj} titre={intitule(k.code, k.libelle)} />
+                {c.code === "PROMOTIONS" && <p className="mt-1 text-[12px] leading-snug text-zinc-500">Si l’arrêté dit « pour compter du … », mettez cette date, pas celle de la signature. Prise de l’acte, elle se change ici.</p>}
+              </>
             ) : k.code === "ECHELON" ? (
               <ChoixRomain code="ECHELON" valeur={v} maj={maj} titre={k.libelle} />
             ) : k.code === "GRADE" ? (
@@ -6783,6 +6797,16 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
       }
       // Un autre diplôme : la série du bac n'est pas la spécialité d'une licence
       if (code === "DIPLOME_PRO" && valeurs.SPECIALITE_DIPLOME && familleDiplome(v) !== familleDiplome(l.valeurs.DIPLOME_PRO)) valeurs.SPECIALITE_DIPLOME = "";
+      // La date de la dernière promotion suit la ligne la plus récente des grades successifs (DG, 22/12/2026)
+      if ((code === "PROMOTIONS" || code === "DATE_GRADE") && "DATE_GRADE" in valeurs) {
+        const r = dateDePromotionQuiSuit(
+          { date: l.valeurs.DATE_GRADE ?? "", promotions: l.valeurs.PROMOTIONS ?? "", sous: l.dateGradeSous },
+          { promotions: valeurs.PROMOTIONS ?? "", tapee: code === "DATE_GRADE" ? v : undefined },
+          l.origine.DATE_GRADE ?? "",
+        );
+        valeurs.DATE_GRADE = r.date;
+        return { ...l, erreur: undefined, valeurs, dateGradeSous: r.sous };
+      }
       return { ...l, erreur: undefined, valeurs };
     }),
   }));
