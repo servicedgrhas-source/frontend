@@ -5480,8 +5480,6 @@ function ChoixRattachement({ ici, aussi, nom, ailleurs }: { ici: () => void; aus
 
 /* ------------------------------ Une case ------------------------------ */
 
-/** Les lettres les plus courantes après la barre d'une note de service. */
-const SUITES_NOTE = ["MEPPSA-CAB", "MEPPSA-CAB-DGRHAS-DRSC-SR"];
 const NATURES_RECRUTEMENT: Record<string, string> = { ARRETE: "Arrêté", DECRET: "Décret", NOTE_SERVICE: "Note de service" };
 const REFERENCES = ["TEXTE_RECRUTEMENT", "NOTE_AFFECTATION", "REFERENCE_PRESENCE"];
 /** La nature déjà écrite si elle se lit (« Note »…), sinon celle d'habitude. */
@@ -5489,14 +5487,14 @@ const natureEcrite = (v: string, habitude: string) => {
   const r = lireReference(v);
   return r.numero ? r.nature || habitude : habitude;
 };
-/** Ce que l'application écrit elle-même dans cette référence, et les lettres qu'elle propose. */
-function referenceDe(code: string, l: Ligne, ddeppsa: string | null): { nature: string; propositions: string[]; suiteVide?: string; aide?: string } {
+/** Ce que l'application écrit elle-même dans cette référence ; les lettres, jamais proposées, se lisent sur le papier (23/12/2026). */
+function referenceDe(code: string, l: Ligne): { nature: string; aide?: string } {
   const v = l.valeurs[code] ?? "";
-  if (code === "REFERENCE_PRESENCE") return { nature: natureEcrite(v, ""), propositions: ddeppsa ? [ddeppsa] : [], suiteVide: "DDEPPSA-…" };
-  if (code === "NOTE_AFFECTATION") return { nature: natureEcrite(v, "Note de service"), propositions: SUITES_NOTE, suiteVide: "MEPPSA-CAB" };
+  if (code === "REFERENCE_PRESENCE") return { nature: natureEcrite(v, "") };
+  if (code === "NOTE_AFFECTATION") return { nature: natureEcrite(v, "Note de service") };
   const choisie = l.valeurs.NATURE_TEXTE_RECRUTEMENT ?? "";
   const nature = NATURES_RECRUTEMENT[choisie] ?? (choisie || natureEcrite(v, ""));
-  return { nature, propositions: nature === "Note de service" ? SUITES_NOTE : [], aide: nature ? undefined : "Choisissez la nature du texte juste au-dessus : elle s’écrit ici toute seule." };
+  return { nature, aide: nature ? undefined : "Choisissez la nature du texte juste au-dessus : elle s’écrit ici toute seule." };
 }
 
 /** La nature du texte de recrutement : celle choisie, sinon celle que dit la référence (la DGRHAS la remplit de même à l'envoi). */
@@ -5553,12 +5551,10 @@ interface OutilsCase {
   actes: (type: string) => ActesLignes | undefined;
   grades: Proposition[];
   specialites: Proposition[];
-  ddeppsa: string | null;
   setEtat: (f: (e: Etat) => Etat) => void;
 }
 const autreChefDe = (p: Paquet, l: Ligne, lignes: Ligne[]) => chefsDesBureaux(p, lignes).get(bureauDe(p, l))?.find((x) => x.cle !== l.cle)?.valeurs.NOMS_PRENOMS ?? null;
 function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, autreChef: string | null): OutilsCase {
-  const dep = tousDepartements().find((d) => d.id === p.ecole.departementId)?.nom;
   return {
     paquet: p,
     lieu: lieuDe(p, l),
@@ -5566,7 +5562,6 @@ function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, 
     actes: (type) => actesDe(p, l, setEtat, type),
     grades: p.colonnes.find((x) => x.code === "GRADE")?.choix ?? [],
     specialites: p.colonnes.find((x) => x.code === "SPECIALITE")?.choix ?? [],
-    ddeppsa: dep ? `DDEPPSA-${dep.toUpperCase()}` : null,
     setEtat,
   };
 }
@@ -5635,7 +5630,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   if (aChoisirEnRomains(c.code)) return <ChoixRomain code={c.code} {...choix} />;
   if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
   if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
-  if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={aRevoir(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} ddeppsa={outils.ddeppsa} />;
+  if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={aRevoir(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} />;
   // Ce qu'il fait là où il travaille : sa nomination, son métier, puis les fonctions du lieu (19/12/2026)
   if (c.code === "FONCTION_STRUCTURE") return <CaseFonction {...choix} lieu={outils.lieu} parLieu={c.parLieu} postes={c.choix ?? SANS_CHOIX} metier={ligne.valeurs.FONCTION} nomination={ligne.nomination} avant={ligne.rattacher ? ligne.chef : null} autreChef={outils.autreChef} />;
   // Grade, spécialité, métier : choisis dans une liste qui monte du bas, avec une recherche
@@ -5743,13 +5738,13 @@ function PieceDeSituation({ ligne, outils, liste, petite }: { ligne: Ligne; outi
 }
 
 /** Une référence d'acte : sur la fiche, ses cases ; dans la grille, un bouton qui les ouvre. */
-function CaseReference({ c, ligne, maj, grande, classe, commun, manque, change, ddeppsa }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; manque: boolean; change: boolean; ddeppsa: string | null }) {
+function CaseReference({ c, ligne, maj, grande, classe, commun, manque, change }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; manque: boolean; change: boolean }) {
   const [ouverte, setOuverte] = useState(false);
   const v = ligne.valeurs[c.code] ?? "";
-  const { nature, propositions, suiteVide, aide } = referenceDe(c.code, ligne, ddeppsa);
+  const { nature, aide } = referenceDe(c.code, ligne);
   const cases = (
     <>
-      <SaisieReference valeur={v} maj={maj} nature={nature} propositions={propositions} suiteVide={suiteVide} titre={nomCase(c)} manque={manque} change={change} commence={natureChoisie(c, ligne)} />
+      <SaisieReference valeur={v} maj={maj} nature={nature} titre={nomCase(c)} manque={manque} change={change} commence={natureChoisie(c, ligne)} />
       {aide && <p className="mt-1 text-[12px] font-normal text-zinc-500">{aide}</p>}
     </>
   );
@@ -6735,7 +6730,7 @@ function FenetreTableau({ c, titre, ligne, grades, piece, fermer, enregistrer, r
             {k.code === "TEXTE" ? (
               <SaisieActe valeur={v} maj={maj} titre="Acte" dateChoisie={dateDeLActe} />
             ) : k.code === "NOTE" ? (
-              <SaisieReference valeur={v} maj={maj} nature={natureEcrite(v, "Note de service")} propositions={SUITES_NOTE} suiteVide="MEPPSA-CAB" titre="Note" />
+              <SaisieReference valeur={v} maj={maj} nature={natureEcrite(v, "Note de service")} titre="Note" />
             ) : k.type === "DATE" ? (
               <>
                 <ChoixDate valeur={versIso(v)} maj={maj} titre={intitule(k.code, k.libelle)} />

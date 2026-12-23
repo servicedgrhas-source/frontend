@@ -325,7 +325,7 @@ export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, 
  * numéro : « commence ») : ce qui manque s'entoure en rouge une fois sorti des cases, sans rien
  * bloquer (23/12/2026).
  */
-export function SaisieReference({ valeur, maj, nature, propositions = [], suiteVide = "ex. : MFPTSS/DGFP", titre, manque, change, commence, dateChoisie }: { valeur: string; maj: (v: string) => void; nature: string; propositions?: string[]; suiteVide?: string; titre: string; manque?: boolean; change?: boolean; commence?: boolean; dateChoisie?: (iso: string) => void }) {
+export function SaisieReference({ valeur, maj, nature, titre, manque, change, commence, dateChoisie }: { valeur: string; maj: (v: string) => void; nature: string; titre: string; manque?: boolean; change?: boolean; commence?: boolean; dateChoisie?: (iso: string) => void }) {
   const [r, setR] = useState<Reference>(() => lireReference(valeur));
   const [vu, setVu] = useState(valeur);
   if (valeur !== vu) {
@@ -365,17 +365,8 @@ export function SaisieReference({ valeur, maj, nature, propositions = [], suiteV
       </div>
       <div className={boite(absents.includes("suite"))}>
         <span className={fixe}>/</span>
-        <input ref={suite} {...frappe} className={cx(champ, "uppercase placeholder:normal-case")} value={r.suite} onChange={(e) => poser({ suite: propre(e.target.value) })} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder={suiteVide} aria-label={`${titre} : lettres après la barre`} />
+        <input ref={suite} {...frappe} className={cx(champ, "uppercase placeholder:normal-case")} value={r.suite} onChange={(e) => poser({ suite: propre(e.target.value) })} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder="lettres du papier" aria-label={`${titre} : lettres après la barre`} />
       </div>
-      {!r.suite && r.numero && propositions.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {propositions.map((x) => (
-            <button key={x} type="button" onClick={() => poser({ suite: x })} className="cursor-pointer rounded-full bg-marque-50 px-3 py-1.5 text-[13px] font-medium text-marque-800 ring-1 ring-marque-200 active:bg-marque-100">
-              {x}
-            </button>
-          ))}
-        </div>
-      )}
       <div className="flex items-center gap-2">
         <span className="w-6 shrink-0 text-center text-[15px] text-zinc-600">du</span>
         <div className="min-w-0 flex-1">
