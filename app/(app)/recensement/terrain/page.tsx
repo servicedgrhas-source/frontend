@@ -6391,7 +6391,7 @@ function actesDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, t
 }
 
 /** Une ligne déjà saisie : on la touche pour la corriger ; à droite, l'icône de sa pièce. */
-function CarteLigne({ n, titre, detail, ouvrir, children }: { n: number; titre: string; detail?: string; ouvrir: () => void; children?: React.ReactNode }) {
+function CarteLigne({ n, titre, detail, manque, ouvrir, children }: { n: number; titre: string; detail?: string; /** Ce qui reste à dire, en rouge (n'empêche rien). */ manque?: string; ouvrir: () => void; children?: React.ReactNode }) {
   return (
     <li className="flex items-center gap-2 rounded-xl bg-zinc-50 py-1.5 pr-2 pl-3 ring-1 ring-zinc-200">
       <button type="button" onClick={ouvrir} aria-label={`Ouvrir : ${titre}`} className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
@@ -6399,6 +6399,7 @@ function CarteLigne({ n, titre, detail, ouvrir, children }: { n: number; titre: 
         <span className="min-w-0 flex-1">
           <span className="line-clamp-2 text-[15px] leading-snug font-medium text-encre">{titre}</span>
           {detail && <span className="block text-[12px] leading-snug font-normal text-zinc-500">{detail}</span>}
+          {manque && <span className="block text-[12px] leading-snug font-normal text-rouge-700">{manque}</span>}
         </span>
         <PenLine className="size-4 shrink-0 text-zinc-400" />
       </button>
@@ -6499,12 +6500,20 @@ const jourFr = (d: string) => (/^\d{4}-\d{2}-\d{2}/.test(d) ? d.slice(0, 10).spl
 
 /* ------------------------------ Les enfants ------------------------------ */
 
-/** Un enfant : son nom, sa date ; le reste de sa ligne en base (père, mère, à charge) est gardé tel quel. */
+/** Un enfant : son nom, sa date ; le reste de sa ligne en base (père, mère, à charge, sexe, lieu) est gardé tel quel. */
 interface Enfant {
   nom: string;
   date: string;
   reste: string[];
 }
+/** La place, dans « reste », des cases qui se demandent ici (l'ordre de COLONNES_ENFANTS, au serveur). */
+const RESTE_ENFANT = { charge: 2, sexe: 3, lieu: 4 };
+const resteEnfant = (e: Enfant, quoi: keyof typeof RESTE_ENFANT) => (e.reste[RESTE_ENFANT[quoi]] ?? "").trim();
+const avecReste = (e: Enfant, quoi: keyof typeof RESTE_ENFANT, v: string): Enfant => {
+  const reste = Array.from({ length: Math.max(e.reste.length, RESTE_ENFANT[quoi] + 1) }, (_, i) => e.reste[i] ?? "");
+  reste[RESTE_ENFANT[quoi]] = v;
+  return { ...e, reste };
+};
 // Le format d'échange avec le serveur reste interne : la personne ne tape jamais de symbole
 const lireEnfants = (v: string): Enfant[] =>
   v
@@ -6538,19 +6547,26 @@ function CaseEnfants({ valeur, maj, grande, classe, commun, actes }: { valeur: s
   );
 }
 
-/** Une carte par enfant ; « Ajouter un enfant » ouvre sa fenêtre (nom, naissance, à charge, acte de naissance). */
+/** Une carte par enfant ; « Ajouter un enfant » ouvre sa fenêtre (nom, sexe, date et lieu de naissance, à charge, acte de naissance). */
 function ListeEnfants({ valeur, maj, actes }: { valeur: string; maj: (v: string) => void; actes?: ActesLignes }) {
   const enfants = lireEnfants(valeur);
   const [ouvert, setOuvert] = useState<number | null>(null);
   const dire = (e: Enfant) => {
-    const charge = e.reste[2]?.trim().toUpperCase();
-    return [e.date ? `né(e) le ${jourFr(e.date)}` : "date de naissance à dire", charge === "OUI" ? "à charge" : charge === "NON" ? "pas à charge" : ""].filter(Boolean).join(" · ");
+    const [charge, sexe, lieu] = [resteEnfant(e, "charge").toUpperCase(), resteEnfant(e, "sexe"), resteEnfant(e, "lieu")];
+    const ne = sexe === "F" ? "née" : sexe === "M" ? "né" : "né(e)";
+    const naissance = [e.date && `le ${jourFr(e.date)}`, lieu && `à ${lieu}`].filter(Boolean).join(" ");
+    return [sexe === "F" ? "Fille" : sexe === "M" ? "Garçon" : "", naissance && `${ne} ${naissance}`, charge === "OUI" ? "à charge" : charge === "NON" ? "pas à charge" : ""].filter(Boolean).join(" · ");
+  };
+  // Le sexe et le lieu de naissance se demandent aussi (23/12/2026) : ce qui manque se voit sur sa carte
+  const manque = (e: Enfant) => {
+    const l = [!resteEnfant(e, "sexe") && "sexe", !e.date && "date de naissance", !resteEnfant(e, "lieu") && "lieu de naissance"].filter(Boolean);
+    return l.length ? `À remplir : ${l.join(", ")}` : undefined;
   };
   return (
     <>
       <Lignes texte="Ajouter un enfant" ajouter={() => setOuvert(enfants.length)}>
         {enfants.map((e, i) => (
-          <CarteLigne key={i} n={i + 1} titre={e.nom || "Nom à écrire"} detail={dire(e)} ouvrir={() => setOuvert(i)}>
+          <CarteLigne key={i} n={i + 1} titre={e.nom || "Nom à écrire"} detail={dire(e)} manque={manque(e)} ouvrir={() => setOuvert(i)}>
             {actes && <IconePiece titre={`Acte de naissance : ${e.nom || `enfant ${i + 1}`}`} {...actes.icone(i + 1)} />}
           </CarteLigne>
         ))}
@@ -6577,33 +6593,46 @@ function ListeEnfants({ valeur, maj, actes }: { valeur: string; maj: (v: string)
   );
 }
 
+/** Deux boutons, l'un ou l'autre ; retoucher celui qui est choisi l'efface. */
+function DeuxChoix({ valeur, choix, maj }: { valeur: string; choix: [string, string][]; maj: (v: string) => void }) {
+  return (
+    <div className="grid grid-cols-2 gap-2">
+      {choix.map(([code, libelle]) => (
+        <button
+          key={code}
+          type="button"
+          aria-pressed={valeur === code}
+          onClick={() => maj(valeur === code ? "" : code)}
+          className={cx("h-11 cursor-pointer rounded-lg text-[15px] font-medium ring-1", valeur === code ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-700 ring-zinc-200 active:bg-zinc-100")}
+        >
+          {libelle}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function FenetreEnfant({ enfant, n, etatActe, fermer, enregistrer, retirer }: { enfant?: Enfant; n: number; /** Absent : la fiche ne demande pas l'acte. */ etatActe?: EtatPiece; fermer: () => void; enregistrer: (e: Enfant, acte: DocumentScanne | null) => void; retirer: () => void }) {
   const [e, setE] = useState<Enfant>(enfant ?? { nom: "", date: "", reste: [] });
   const [acte, setActe] = useState<DocumentScanne | null>(null);
-  const aCharge = (e.reste[2] ?? "").trim().toUpperCase();
   return (
     <FenetreLigne titre={enfant ? `Enfant ${n}` : "Ajouter un enfant"} fermer={fermer} attente={e.nom.trim() ? null : "Écrivez d’abord son nom"} enregistrer={() => enregistrer(e, acte)} retirer={enfant ? retirer : undefined}>
       <ChampFenetre titre="Nom et prénoms">
         <input autoFocus={!enfant} className={CASE_FENETRE} value={e.nom} autoCapitalize="characters" autoComplete="off" aria-label="Nom et prénoms de l’enfant" onChange={(x) => setE({ ...e, nom: sansSeparateur(x.target.value).toUpperCase() })} />
       </ChampFenetre>
+      <ChampFenetre titre="Sexe">
+        <DeuxChoix valeur={resteEnfant(e, "sexe")} choix={[["M", "Masculin"], ["F", "Féminin"]]} maj={(v) => setE(avecReste(e, "sexe", v))} />
+      </ChampFenetre>
       <ChampFenetre titre="Date de naissance">
         <ChoixDate valeur={e.date} maj={(d) => setE({ ...e, date: d })} titre="Naissance de l’enfant" naissance enfant />
       </ChampFenetre>
+      {/* Les mêmes lieux que pour l'agent ; un autre s'écrit */}
+      <ChampFenetre titre="Lieu de naissance">
+        <ChoixListe titre="Lieu de naissance de l’enfant" valeur={resteEnfant(e, "lieu")} maj={(v) => setE(avecReste(e, "lieu", v))} liste={PROPOSITIONS_TERRAIN.LIEU_NAISSANCE} />
+      </ChampFenetre>
       {/* Enfant à charge (utile à la solde, 18/12/2026) */}
       <ChampFenetre titre="Enfant à charge ?">
-        <div className="grid grid-cols-2 gap-2">
-          {(["OUI", "NON"] as const).map((x) => (
-            <button
-              key={x}
-              type="button"
-              aria-pressed={aCharge === x}
-              onClick={() => setE({ ...e, reste: [e.reste[0] ?? "", e.reste[1] ?? "", aCharge === x ? "" : x, ...e.reste.slice(3)] })}
-              className={cx("h-11 cursor-pointer rounded-lg text-[15px] font-medium ring-1", aCharge === x ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-700 ring-zinc-200 active:bg-zinc-100")}
-            >
-              {x === "OUI" ? "Oui" : "Non"}
-            </button>
-          ))}
-        </div>
+        <DeuxChoix valeur={resteEnfant(e, "charge").toUpperCase()} choix={[["OUI", "Oui"], ["NON", "Non"]]} maj={(v) => setE(avecReste(e, "charge", v))} />
       </ChampFenetre>
       {etatActe !== undefined && <PieceDeLigne titre="Acte de naissance" etat={etatActe} scanne={acte} setScanne={setActe} />}
     </FenetreLigne>

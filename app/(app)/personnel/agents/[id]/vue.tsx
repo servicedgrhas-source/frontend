@@ -1,9 +1,9 @@
 "use client";
 
-import { Archive, ArrowLeft, Camera, Eye, GitMerge, Paperclip, Trash2, Upload, UserCheck, X } from "lucide-react";
+import { Archive, ArrowLeft, Camera, CheckCircle2, Eye, GitMerge, Paperclip, Trash2, Upload, UserCheck, X } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type AgentRecense,
   type ChampFiche,
@@ -31,10 +31,11 @@ import { CarteEvaluations } from "@/components/recensement/evaluation";
 import { ModaleDoublons } from "@/components/doublons";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, BoutonIcone, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, SaisieDate, Segments, Zone, useConfirmation } from "@/components/ui";
-import { api, useApi } from "@/lib/api";
+import { api, relireAffiches, useApi } from "@/lib/api";
 import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
+import { reprendreSaisie } from "@/lib/reprise-saisie";
 
 interface Fiche {
   parcours: EtapeStatut[];
@@ -197,7 +198,8 @@ export function VueFiche() {
 
   const c = config.donnees?.configuration;
   if (!peutRecenser(profil.role) && !accesDonne(profil)) return <Alerte>Accès réservé aux agents de la DGRHAS, aux DDEPPSA et aux chefs d’établissement.</Alerte>;
-  if (fiche.erreur) return <Alerte>{fiche.erreur}</Alerte>;
+  // Réseau coupé pendant une relecture : la fiche ouverte, et ce qu'on y a tapé, restent à l'écran
+  if (fiche.erreur && String(fiche.donnees?.agent.id) !== id) return <Alerte>{fiche.erreur}</Alerte>;
   if (!c || !structures.donnees || (!nouveau && !fiche.donnees)) return <Chargement />;
   return (
     <Formulaire
@@ -208,10 +210,12 @@ export function VueFiche() {
       nomPropose={nouveau ? (params.get("nom") ?? "") : ""}
       structurePropose={nouveau ? (params.get("structure") ?? "") : ""}
       corriger={nouveau ? null : params.get("corriger")}
-      key={nouveau ? `nouveau-${params.get("t") ?? ""}` : `${fiche.donnees!.agent.id}-${fiche.donnees!.agent.modifieLe}`}
+      // (la fiche relue après un enregistrement ne recommence pas l'écran : ce qui est tapé entre-temps reste)
+      key={nouveau ? `nouveau-${params.get("t") ?? ""}` : `fiche-${fiche.donnees!.agent.id}`}
       fiche={nouveau ? null : fiche.donnees}
       structures={structures.donnees}
-      recharger={fiche.recharger}
+      recharger={fiche.relire}
+      nonRelue={!!fiche.erreur}
       apresCreation={(a, suivant) =>
         suivant
           ? router.replace(`/personnel/agents/nouveau?t=${Date.now()}&cree=${encodeURIComponent(`${a.nomComplet} (${a.numeroFiche})`)}`)
@@ -233,6 +237,7 @@ function Formulaire({
   fiche,
   structures,
   recharger,
+  nonRelue,
   apresCreation,
   apresSuppression,
 }: {
@@ -248,7 +253,9 @@ function Formulaire({
   corriger?: string | null;
   fiche: Fiche | null;
   structures: StructureCourte[];
-  recharger: () => void;
+  recharger: () => Promise<void>;
+  /** La dernière relecture a échoué (réseau coupé) : la fiche affichée est la précédente. */
+  nonRelue: boolean;
   apresCreation: (a: AgentRecense, suivant: boolean) => void;
   apresSuppression: () => void;
 }) {
@@ -269,6 +276,29 @@ function Formulaire({
   const [actesEnAttente, setActesEnAttente] = useState<Record<number, File>>({});
   const [confirmation, demander] = useConfirmation();
   const central = !["DDEPPSA", "STRUCTURE"].includes(profil.role);
+  // Fiche relue (enregistrée, ou modifiée par quelqu'un d'autre) : ce qui a été changé à l'écran depuis
+  // l'envoi reste dans sa case, le reste prend la valeur du serveur (23/12/2026)
+  const [lue, setLue] = useState(a);
+  const [envoye, setEnvoye] = useState<{ sur: string; statut: string; structureId: string; d: Record<string, unknown> } | null>(null);
+  if (a && lue && a.modifieLe !== lue.modifieLe) {
+    const avant = envoye?.sur === lue.modifieLe ? envoye : { statut: lue.statut, structureId: String(lue.structureId ?? ""), d: lue.donnees };
+    setLue(a);
+    setEnvoye(null);
+    setD(reprendreSaisie(d, avant.d, a.donnees));
+    if (statut === avant.statut) setStatut(a.statut);
+    if (structureId === avant.structureId) setStructureId(String(a.structureId ?? ""));
+    setVerifier(false);
+  }
+  // Problèmes, carrière, « Même personne ? », évaluations : relus quand la fiche a changé
+  const version = useRef(a?.modifieLe);
+  useEffect(() => {
+    if (!a || version.current === a.modifieLe) return;
+    version.current = a.modifieLe;
+    relireAffiches(`/recensement/agents/${a.id}/`);
+    relireAffiches(`/evaluations/agents/${a.id}`);
+  }, [a]);
+  /** « Fiche enregistrée à 08 h 52 » : reste écrit à côté du bouton jusqu'à l'enregistrement suivant. */
+  const [enregistree, setEnregistree] = useState<string | null>(null);
   const modifie = !a || statut !== a.statut || structureId !== String(a.structureId ?? "") || JSON.stringify(d) !== JSON.stringify(a.donnees);
 
   const champs = c.champs.filter((x) => x.actif);
@@ -340,6 +370,7 @@ function Formulaire({
 
   async function enregistrer(suivant = false, forcer = false) {
     setErreur(null);
+    setEnregistree(null);
     setVerifier(true);
     if (estVide(nettoyer(champs.find((x) => x.code === "NOMS_PRENOMS")!, d.NOMS_PRENOMS))) {
       setErreur("Écrivez au moins les noms et prénoms de l’agent.");
@@ -353,12 +384,16 @@ function Formulaire({
       for (const k of Object.keys(donnees)) if (sansObjet(k)) donnees[k] = null;
       const corps = { statut, structureId: structureId ? Number(structureId) : null, donnees, forcer, ...(a ? { recensement: viaRecensement } : { contentieux: horsBase }) };
       if (a) {
+        setEnvoye({ sur: a.modifieLe, statut, structureId, d });
         await api.put(`/recensement/agents/${a.id}`, corps);
         const echecs = await envoyerActes(a.id);
-        setMessage(viaRecensement && !a.contentieux ? "Fiche enregistrée. Les modifications partent au bureau du contrôle." : "Fiche enregistrée.");
+        const suite = viaRecensement && !a.contentieux ? " Les modifications partent au bureau du contrôle." : "";
+        setEnregistree(`Fiche enregistrée à ${new Date().toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }).replace(":", " h ")}.${suite}`);
+        // Déjà en train de taper dans une autre case : pas de fenêtre qui prendrait le clavier, le message est à côté du bouton
+        if (!document.activeElement?.matches("input, textarea, select")) setMessage(`Fiche enregistrée.${suite}`);
         if (echecs) setErreur(`Fiche enregistrée, mais ${echecs} acte(s) de naissance n’ont pas pu être envoyés : déposez-les de nouveau sur la ligne de l’enfant.`);
         setDoublon(null);
-        recharger();
+        await recharger();
       } else {
         const cree = await api.post<AgentRecense>("/recensement/agents", corps);
         // Un acte non envoyé : on reste sur la fiche créée, où il apparaît à déposer
@@ -366,6 +401,7 @@ function Formulaire({
         apresCreation(cree, suivant && !echecs);
       }
     } catch (x) {
+      setEnvoye(null);
       const m = (x as Error).message;
       if (m.startsWith("Déjà recensé")) setDoublon(m);
       else setErreur(m);
@@ -638,7 +674,7 @@ function Formulaire({
 
       {a && <Pieces c={c} fiche={fiche!} statut={statut} donnees={d} recharger={recharger} />}
 
-      {a && <Parcours c={c} fiche={fiche!} recharger={recharger} />}
+      {a && <Parcours key={`parcours-${a.statut}`} c={c} fiche={fiche!} recharger={recharger} />}
 
       {/* Le chef pointe et évalue l'agent depuis sa fiche (DG, 14/12/2026) */}
       {a && <CartePresence key={`presence-${a.id}`} agentId={a.id} structureId={a.structureId ?? null} />}
@@ -694,7 +730,24 @@ function Formulaire({
 
       {/* Barre d'enregistrement, toujours visible */}
       <div className="sticky bottom-4 z-10 flex flex-wrap items-center gap-3 rounded-2xl bg-white/95 px-5 py-3 shadow-lg ring-1 ring-zinc-200 backdrop-blur">
-        <div className="min-w-0 flex-1 text-[12px]">
+        <div className="min-w-0 flex-1 basis-full text-[12px] sm:basis-0">
+          {enregistree && (
+            <div role="status" className="flex items-center gap-1.5 font-medium text-marque-700">
+              <CheckCircle2 className="size-4 shrink-0" />
+              <span>
+                {enregistree}
+                {modifie && !envoi && <span className="text-or-700"> Ce que vous avez changé depuis n’est pas encore enregistré.</span>}
+              </span>
+            </div>
+          )}
+          {nonRelue && (
+            <div className="font-medium text-or-700">
+              La connexion a été coupée : la fiche n’a pas pu être relue, ce que vous avez tapé reste ici.{" "}
+              <button type="button" className="font-semibold underline" onClick={() => void recharger()}>
+                Relire la fiche
+              </button>
+            </div>
+          )}
           {erreur ? (
             <span className="font-medium text-rouge-600">{erreur}</span>
           ) : manquants.length ? (

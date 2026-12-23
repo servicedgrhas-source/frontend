@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronRight, Landmark, Lock, Plus, School, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { useSession } from "@/components/session";
 import { type ListeReference, SaisieReferentiel } from "@/components/saisie-referentiel";
 import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
@@ -254,6 +254,7 @@ const SUGGESTIONS: Record<string, { liste: ListeReference; avertissement: string
   "PROMOTIONS.GRADE": { liste: "GRADE", avertissement: AVERTIR_GRADE },
   "PROMOTIONS.ECHELON": { liste: "ECHELON", avertissement: AVERTIR_MAIN },
   "AUTRES_DIPLOMES.SPECIALITE": { liste: "SPECIALITE", avertissement: AVERTIR_MAIN },
+  "ENFANTS.LIEU_NAISSANCE": { liste: "LIEU_NAISSANCE", avertissement: null },
 };
 
 /** Années d'obtention : quatre chiffres, de 1940 à cette année. */
@@ -609,9 +610,17 @@ function SaisieNom({
   aide?: string;
 }) {
   const [p, setP] = useState(() => couperNom(valeur));
+  const [ecrit, setEcrit] = useState(valeur);
+  // Le nom change ailleurs que dans ces deux cases (fiche relue après l'enregistrement) : elles suivent
+  if (ecrit !== valeur) {
+    setEcrit(valeur);
+    setP(couperNom(valeur));
+  }
   const maj = (x: { nom: string; prenoms: string }) => {
+    const v = `${x.nom.toUpperCase()} ${x.prenoms}`.replace(/\s+/g, " ").trim();
     setP(x);
-    changer(`${x.nom.toUpperCase()} ${x.prenoms}`.replace(/\s+/g, " ").trim());
+    setEcrit(v);
+    changer(v);
   };
   const toutEnMajuscules = !!p.nom && !p.prenoms && p.nom.includes(" ");
   return (
@@ -649,6 +658,13 @@ export function lignesTableau(ch: ChampFiche, v: unknown): LigneTableau[] {
   });
 }
 
+/** L'ordre où l'on remplit les cases (celui de la configuration est aussi l'ordre d'Excel, il ne change pas). */
+const ORDRE_CASES: Record<string, string[]> = { ENFANTS: ["NOM", "SEXE", "NAISSANCE", "LIEU_NAISSANCE", "PERE", "MERE", "A_CHARGE"] };
+const casesOrdonnees = (ch: ChampFiche) => {
+  const rang = (code: string) => (ORDRE_CASES[ch.code] ?? []).indexOf(code) + 1 || 99;
+  return [...ch.colonnes].sort((x, y) => rang(x.code) - rang(y.code));
+};
+
 /** Une ligne par élément (une promotion : date, texte, nature), ajoutée ou retirée à la main. */
 function SaisieTableau({
   ch,
@@ -666,9 +682,65 @@ function SaisieTableau({
   const lignes = lignesTableau(ch, valeur);
   const maj = (i: number, code: string, v: unknown) => changer(lignes.map((l, j) => (j === i ? { ...l, [code]: v === "" ? null : v } : l)));
   const grille = { gridTemplateColumns: `repeat(${ch.colonnes.length}, minmax(0, 1fr))${extraLigne ? " 10.5rem" : ""} 2rem` };
+  // Plus de cinq cases ne tiennent plus sur une ligne (enfants, 23/12/2026) : une carte par ligne
+  const enCartes = ch.colonnes.length > 5;
+  const caseDe = (l: Record<string, unknown>, i: number, c: ChampFiche["colonnes"][number]) =>
+    c.type === "LISTE" ? (
+      <Liste
+        aria-label={c.libelle}
+        value={enTexte(l[c.code])}
+        disabled={desactive}
+        onChange={(e) => maj(i, c.code, e.target.value)}
+        vide="—"
+        options={[
+          ...c.options.map((o) => ({ valeur: o.code, libelle: o.libelle })),
+          ...(l[c.code] && !c.options.some((o) => o.code === l[c.code]) ? [{ valeur: String(l[c.code]), libelle: String(l[c.code]) }] : []),
+        ]}
+        className="bg-white"
+      />
+    ) : c.type === "DATE" ? (
+      // Date au clavier ; le calendrier par son bouton seulement
+      <SaisieDate aria-label={c.libelle} value={enTexte(l[c.code])} disabled={desactive} onChange={(v) => maj(i, c.code, v)} className="[&>input]:bg-white" />
+    ) : ANNEES.has(`${ch.code}.${c.code}`) ? (
+      <SaisieAnnee aria-label={c.libelle} valeur={enTexte(l[c.code])} changer={(v) => maj(i, c.code, v)} desactive={desactive} className="bg-white" />
+    ) : SUGGESTIONS[`${ch.code}.${c.code}`] ? (
+      <SaisieReferentiel
+        liste={SUGGESTIONS[`${ch.code}.${c.code}`].liste}
+        avertissement={SUGGESTIONS[`${ch.code}.${c.code}`].avertissement}
+        valeur={enTexte(l[c.code])}
+        changer={(v) => maj(i, c.code, v)}
+        desactive={desactive}
+        placeholder={c.libelle}
+      />
+    ) : (
+      <Saisie
+        aria-label={c.libelle}
+        placeholder={c.libelle}
+        type="text"
+        inputMode={c.type === "NOMBRE" ? "numeric" : undefined}
+        value={enTexte(l[c.code])}
+        disabled={desactive}
+        onChange={(e) => maj(i, c.code, e.target.value)}
+        className="bg-white"
+      />
+    );
+  const retirer = (i: number) => (
+    <button
+      type="button"
+      disabled={desactive}
+      title="Retirer cette ligne"
+      onClick={(e) => {
+        e.preventDefault();
+        changer(lignes.filter((_, j) => j !== i));
+      }}
+      className="justify-self-center rounded-full p-1 text-zinc-400 hover:bg-rouge-100 hover:text-rouge-600"
+    >
+      <X className="size-4" />
+    </button>
+  );
   return (
     <div className="space-y-2 rounded-xl bg-zinc-100/80 p-2">
-      {!!lignes.length && (
+      {!!lignes.length && !enCartes && (
         <div className="hidden gap-2 px-1 text-[11px] font-medium text-zinc-400 sm:grid" style={grille}>
           {ch.colonnes.map((c) => (
             <span key={c.code}>{c.libelle}</span>
@@ -676,67 +748,36 @@ function SaisieTableau({
           {extraLigne && <span>Pièce</span>}
         </div>
       )}
-      {lignes.map((l, i) => (
-        <div key={i} className="grid gap-2 sm:items-center" style={grille}>
-          {ch.colonnes.map((c) =>
-            c.type === "LISTE" ? (
-              <Liste
-                key={c.code}
-                aria-label={c.libelle}
-                value={enTexte(l[c.code])}
-                disabled={desactive}
-                onChange={(e) => maj(i, c.code, e.target.value)}
-                vide="—"
-                options={[
-                  ...c.options.map((o) => ({ valeur: o.code, libelle: o.libelle })),
-                  ...(l[c.code] && !c.options.some((o) => o.code === l[c.code]) ? [{ valeur: String(l[c.code]), libelle: String(l[c.code]) }] : []),
-                ]}
-                className="bg-white"
-              />
-            ) : c.type === "DATE" ? (
-              // Date au clavier ; le calendrier par son bouton seulement
-              <SaisieDate key={c.code} aria-label={c.libelle} value={enTexte(l[c.code])} disabled={desactive} onChange={(v) => maj(i, c.code, v)} className="[&>input]:bg-white" />
-            ) : ANNEES.has(`${ch.code}.${c.code}`) ? (
-              <SaisieAnnee key={c.code} aria-label={c.libelle} valeur={enTexte(l[c.code])} changer={(v) => maj(i, c.code, v)} desactive={desactive} className="bg-white" />
-            ) : SUGGESTIONS[`${ch.code}.${c.code}`] ? (
-              <SaisieReferentiel
-                key={c.code}
-                liste={SUGGESTIONS[`${ch.code}.${c.code}`].liste}
-                avertissement={SUGGESTIONS[`${ch.code}.${c.code}`].avertissement}
-                valeur={enTexte(l[c.code])}
-                changer={(v) => maj(i, c.code, v)}
-                desactive={desactive}
-                placeholder={c.libelle}
-              />
-            ) : (
-              <Saisie
-                key={c.code}
-                aria-label={c.libelle}
-                placeholder={c.libelle}
-                type="text"
-                inputMode={c.type === "NOMBRE" ? "numeric" : undefined}
-                value={enTexte(l[c.code])}
-                disabled={desactive}
-                onChange={(e) => maj(i, c.code, e.target.value)}
-                className="bg-white"
-              />
-            ),
-          )}
-          {extraLigne?.(i)}
-          <button
-            type="button"
-            disabled={desactive}
-            title="Retirer cette ligne"
-            onClick={(e) => {
-              e.preventDefault();
-              changer(lignes.filter((_, j) => j !== i));
-            }}
-            className="justify-self-center rounded-full p-1 text-zinc-400 hover:bg-rouge-100 hover:text-rouge-600"
-          >
-            <X className="size-4" />
-          </button>
+      {lignes.map((l, i) =>
+        enCartes ? (
+        <div key={i} className="flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
+          <span className="w-4 shrink-0 pt-0.5 text-[12px] text-zinc-400">{i + 1}.</span>
+          <div className="grid min-w-0 flex-1 gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
+            {casesOrdonnees(ch).map((c) => (
+              <div key={c.code} className="grid min-w-0 content-start">
+                <span className="mb-0.5 block text-[11px] font-medium text-zinc-500">{c.libelle}</span>
+                {caseDe(l, i, c)}
+              </div>
+            ))}
+            {extraLigne && (
+              <div className="grid min-w-0 content-start">
+                <span className="mb-0.5 block text-[11px] font-medium text-zinc-500">Pièce</span>
+                {extraLigne(i)}
+              </div>
+            )}
+          </div>
+          {retirer(i)}
         </div>
-      ))}
+        ) : (
+        <div key={i} className="grid gap-2 sm:items-center" style={grille}>
+          {ch.colonnes.map((c) => (
+            <Fragment key={c.code}>{caseDe(l, i, c)}</Fragment>
+          ))}
+          {extraLigne?.(i)}
+          {retirer(i)}
+        </div>
+        ),
+      )}
       <button
         type="button"
         disabled={desactive}

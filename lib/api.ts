@@ -606,6 +606,11 @@ function lire(chemin: string, forcer = false): Promise<void> {
   return p;
 }
 
+/** Relire en silence ce qui est affiché et qui dépend de ce qu'on vient d'enregistrer (adresses commençant par `debut`). */
+export function relireAffiches(debut: string) {
+  for (const [chemin, liste] of abonnes) if (liste.size && chemin.startsWith(debut)) void lire(chemin, true);
+}
+
 /**
  * Lecture lancée d'avance (survol d'un nom…) : à l'ouverture, la donnée est déjà là ou en route,
  * et le même appel est réutilisé.
@@ -650,6 +655,10 @@ export function useApi<T>(chemin: string | null) {
   const recharger = useCallback(() => {
     if (chemin) void lire(chemin, true);
   }, [chemin]);
+  // Comme `recharger`, en rendant la main une fois la donnée relue
+  const relire = useCallback(async () => {
+    if (chemin) await lire(chemin, true);
+  }, [chemin]);
   const setDonnees = useCallback(
     (d: T) => {
       if (!chemin) return;
@@ -668,6 +677,7 @@ export function useApi<T>(chemin: string | null) {
     erreur: e?.erreur ?? null,
     chargement: !!chemin && !lue && !e?.erreur,
     recharger,
+    relire,
     setDonnees,
   };
 }
