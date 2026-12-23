@@ -603,6 +603,8 @@ function compterTemps(setEtat: (f: (e: Etat) => Etat) => void, cle: string | nul
 const SANS_PRECISION = { dateDeces: undefined, garde: undefined };
 const ACTE_DECES = "ACTE_DECES";
 const ACTE_DIVORCE = "ACTE_DIVORCE";
+/** Le papier qui prouve la date de prise de service (23/12/2026). */
+const PRISE_SERVICE = "PRISE_SERVICE";
 const sansActeDeces = (l: Ligne) => l.photos?.filter((x) => x.type !== ACTE_DECES);
 /** Décédé ou même personne, sans autre saisie : rien ne change avant la confirmation de la DGRHAS. */
 const attendConfirmation = (l: Ligne) => l.presence === "DECEDE" || l.presence === "DOUBLON";
@@ -5686,7 +5688,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   // Sur le téléphone, une date se choisit jour, mois, année, chacun dans sa fenêtre (18/12/2026) ;
   // elle s'enregistre comme avant (AAAA-MM-JJ)
   if (c.type === "DATE" && grande) return <ChoixDate valeur={v} maj={maj} titre={c.libelle} commun={commun} manque={manque} change={change} naissance={c.code === "DATE_NAISSANCE"} />;
-  return (
+  const saisie = (
     <SaisieSignalee
       {...commun}
       message={aRevoir(c, ligne, outils.paquet)}
@@ -5702,6 +5704,15 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
       // Le nom et le matricule solde s'écrivent en majuscules (matricule : 16/12/2026)
       onChange={(e) => (c.type === "TELEPHONE" ? taperTelephone(e, v, maj) : maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value))}
     />
+  );
+  // Dans la grille, le papier « Prise de service » se scanne à côté de sa date ; sur la fiche, juste dessous
+  const prise = c.code === "DATE_PRISE_SERVICE" ? outils.actes(PRISE_SERVICE) : undefined;
+  if (!prise) return saisie;
+  return (
+    <div className="flex items-start gap-2">
+      <div className="min-w-0 flex-1">{saisie}</div>
+      <IconePiece titre="Prise de service" {...prise.icone(0)} petite />
+    </div>
   );
 }
 
@@ -7074,6 +7085,7 @@ const PLACES_PAPIERS: Record<string, { volet: string; apres?: string[] }> = {
   TEXTE_RECRUTEMENT: { volet: "CARRIERE", apres: ["TEXTE_RECRUTEMENT", "NATURE_TEXTE_RECRUTEMENT", "DATE_RECRUTEMENT"] },
   ARRETE_GRADE: { volet: "CARRIERE", apres: ["PROMOTIONS", "DATE_GRADE", "ECHELON", "GRADE"] },
   DIPLOME: { volet: "FORMATION", apres: ["DIPLOME_PRO", "SPECIALITE_DIPLOME"] },
+  [PRISE_SERVICE]: { volet: "POSTE", apres: ["DATE_PRISE_SERVICE"] },
   ATTESTATION_PRESENCE: { volet: "POSTE", apres: ["REFERENCE_PRESENCE", "PRESENCE_POSTE"] },
 };
 /** Un papier et sa place : après quelle rubrique (« haut » : en tête de l'étape ; null : au bas). */
@@ -7318,7 +7330,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
             {p.colonnes
               .filter((c) => c.code !== "NOMS_PRENOMS")
               .map((c) => (
-                <th key={c.code} className={cx("border-b border-zinc-200 px-2 py-2", c.type === "TABLEAU" ? "min-w-72" : c.type === "DATE" ? "min-w-36" : "min-w-32")} title={c.aide}>
+                <th key={c.code} className={cx("border-b border-zinc-200 px-2 py-2", c.type === "TABLEAU" ? "min-w-72" : c.code === "DATE_PRISE_SERVICE" ? "min-w-46" : c.type === "DATE" ? "min-w-36" : "min-w-32")} title={c.aide}>
                   {nomCase(c)}
                   {manques && vides(c.code) > 0 && <span className="ml-1 rounded-full bg-rouge-100 px-1.5 text-[10px] text-rouge-700">{vides(c.code)}</span>}
                 </th>
