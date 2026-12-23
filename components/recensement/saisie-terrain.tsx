@@ -13,7 +13,7 @@ import type { Proposition } from "@/components/recensement/specialites-academiqu
 import { Bouton, cx } from "@/components/ui";
 import { romain } from "@/lib/libelles";
 import { chercher, preparer } from "@/lib/recherche-souple";
-import { ecrireReference, lireReference, type Reference } from "@/lib/references-actes";
+import { direManquesReference, ecrireReference, lireReference, manquesReference, type Reference } from "@/lib/references-actes";
 
 const CASE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
 const TUILE = (actif: boolean) => cx("flex h-12 cursor-pointer items-center justify-center rounded-lg border text-[15px]", actif ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50");
@@ -321,8 +321,11 @@ export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, 
 /**
  * On tape le numéro, puis (s'il y en a) les lettres après la barre, toujours en majuscules ; on
  * choisit la date. « Arrêté n° », « / » et « du » s'écrivent tout seuls et ne se touchent pas.
+ * Commencée mais pas finie (un numéro sans ses lettres ou sans sa date, une nature choisie sans son
+ * numéro : « commence ») : ce qui manque s'entoure en rouge une fois sorti des cases, sans rien
+ * bloquer (23/12/2026).
  */
-export function SaisieReference({ valeur, maj, nature, propositions = [], suiteVide = "LETTRES (facultatif)", titre, manque, change, dateChoisie }: { valeur: string; maj: (v: string) => void; nature: string; propositions?: string[]; suiteVide?: string; titre: string; manque?: boolean; change?: boolean; dateChoisie?: (iso: string) => void }) {
+export function SaisieReference({ valeur, maj, nature, propositions = [], suiteVide = "ex. : MFPTSS/DGFP", titre, manque, change, commence, dateChoisie }: { valeur: string; maj: (v: string) => void; nature: string; propositions?: string[]; suiteVide?: string; titre: string; manque?: boolean; change?: boolean; commence?: boolean; dateChoisie?: (iso: string) => void }) {
   const [r, setR] = useState<Reference>(() => lireReference(valeur));
   const [vu, setVu] = useState(valeur);
   if (valeur !== vu) {
@@ -330,6 +333,8 @@ export function SaisieReference({ valeur, maj, nature, propositions = [], suiteV
     setR(lireReference(valeur));
   }
   const suite = useRef<HTMLInputElement>(null);
+  const [dedans, setDedans] = useState(false);
+  const absents = dedans ? [] : manquesReference(r, commence);
   const poser = (n: Partial<Reference>) => {
     const x = { ...r, ...n, nature };
     const texte = ecrireReference(x);
@@ -348,18 +353,19 @@ export function SaisieReference({ valeur, maj, nature, propositions = [], suiteV
   };
   const attendu = ecrireReference({ ...r, nature });
   const bord = change ? "border-or-300 bg-or-50" : manque ? "border-2 border-rouge-500 bg-rouge-50" : "border-zinc-200 bg-white";
-  const boite = cx("flex h-11 items-stretch overflow-hidden rounded-md border focus-within:border-marque-500 focus-within:ring-2 focus-within:ring-marque-200", bord);
+  const boite = (absent: boolean) => cx("flex h-11 items-stretch overflow-hidden rounded-md border focus-within:border-marque-500 focus-within:ring-2 focus-within:ring-marque-200", absent ? "border-2 border-rouge-500 bg-rouge-50" : bord);
+  const frappe = { onFocus: () => setDedans(true), onBlur: () => setDedans(false) };
   const fixe = "flex shrink-0 items-center border-r border-zinc-200 bg-zinc-100 px-3 text-[15px] whitespace-nowrap text-zinc-600 select-none";
   const champ = "w-full min-w-0 bg-transparent px-3 text-[15px] text-encre outline-none";
   return (
     <div className="space-y-1.5 font-normal">
-      <div className={boite}>
+      <div className={boite(absents.includes("numero"))}>
         <span className={fixe}>{nature ? `${nature} n°` : "N°"}</span>
-        <input className={champ} value={r.numero} onChange={(e) => numero(e.target.value)} inputMode="numeric" autoComplete="off" placeholder="numéro" aria-label={`${titre} : numéro`} enterKeyHint="next" onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), suite.current?.focus())} />
+        <input {...frappe} className={champ} value={r.numero} onChange={(e) => numero(e.target.value)} inputMode="numeric" autoComplete="off" placeholder="numéro" aria-label={`${titre} : numéro`} enterKeyHint="next" onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), suite.current?.focus())} />
       </div>
-      <div className={boite}>
+      <div className={boite(absents.includes("suite"))}>
         <span className={fixe}>/</span>
-        <input ref={suite} className={cx(champ, "uppercase placeholder:normal-case")} value={r.suite} onChange={(e) => poser({ suite: propre(e.target.value) })} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder={suiteVide} aria-label={`${titre} : lettres après la barre`} />
+        <input ref={suite} {...frappe} className={cx(champ, "uppercase placeholder:normal-case")} value={r.suite} onChange={(e) => poser({ suite: propre(e.target.value) })} autoCapitalize="characters" autoCorrect="off" spellCheck={false} autoComplete="off" placeholder={suiteVide} aria-label={`${titre} : lettres après la barre`} />
       </div>
       {!r.suite && r.numero && propositions.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
@@ -380,11 +386,16 @@ export function SaisieReference({ valeur, maj, nature, propositions = [], suiteV
               dateChoisie?.(d);
             }}
             titre={`${titre} : date`}
-            change={change}
-            manque={manque}
+            change={change && !absents.includes("date")}
+            manque={manque || absents.includes("date")}
           />
         </div>
       </div>
+      {absents.length > 0 && (
+        <p role="alert" className="text-[12px] leading-snug text-rouge-700">
+          {direManquesReference(absents, r.suite)}
+        </p>
+      )}
       {valeur && valeur !== attendu ? (
         <p className="text-[12px] text-or-800">Dans la fiche : « {valeur} »</p>
       ) : (
@@ -418,7 +429,7 @@ export function SaisieActe({ valeur, maj, titre, dateChoisie }: { valeur: string
         })}
       </div>
       {autre && <input className={CASE} value={nature} onChange={(e) => poser(e.target.value.replace(/[|;]/g, "").replace(/^./, (x) => x.toUpperCase()), true)} placeholder="Quel acte ? (décision, note de service…)" aria-label={`${titre} : nature de l’acte`} />}
-      {(nature || autre) && <SaisieReference valeur={valeur} maj={maj} nature={nature.trim()} titre={titre} dateChoisie={dateChoisie} />}
+      {(nature || autre) && <SaisieReference valeur={valeur} maj={maj} nature={nature.trim()} titre={titre} commence={!!nature.trim()} dateChoisie={dateChoisie} />}
     </div>
   );
 }

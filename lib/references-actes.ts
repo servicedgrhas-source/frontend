@@ -66,6 +66,23 @@ export function lireReference(v: string): Reference {
   return { nature, numero: (n?.[1] ?? reste).toUpperCase(), suite: (n?.[2] ?? "").toUpperCase(), date: fin?.date ?? "" };
 }
 
+export type MorceauReference = "numero" | "suite" | "date";
+/**
+ * Ce qui manque à une référence commencée (23/12/2026) : le numéro sans ses lettres, sans sa date…
+ * Choisir sa nature la commence aussi (« commence »). Rien si elle est vide, complète, ou si c'est un
+ * texte libre où rien ne se lit. Des lettres arrêtées en route (« MEPPSA- ») manquent aussi.
+ */
+export function manquesReference(r: Reference, commence = false): MorceauReference[] {
+  const morceaux: MorceauReference[] = ["numero", "suite", "date"];
+  if (!commence && morceaux.every((k) => !r[k].trim())) return [];
+  return morceaux.filter((k) => !r[k].trim() || (k === "suite" && /[-/]$/.test(r.suite.trim())));
+}
+/** Le dire en une phrase ; "" s'il ne manque rien. */
+export function direManquesReference(manques: MorceauReference[], lettres = ""): string {
+  const noms: Record<MorceauReference, string> = { numero: "le numéro", suite: lettres.trim() ? `la fin des lettres après « ${lettres.trim()} »` : "les lettres après la barre", date: "la date" };
+  return manques.length ? `Il manque ${manques.map((k) => noms[k]).join(", ").replace(/, (?=[^,]*$)/, " et ")}.${manques.join() === "suite" && !lettres.trim() ? " Laissez vide si le papier n’en a pas." : ""}` : "";
+}
+
 /** L'écrire au format attendu : « Arrêté n° 20464 du 12/05/2020 », « N° 45/DDEPPSA-NIARI du 02/10/2026 ». */
 export function ecrireReference(r: Reference): string {
   const suite = r.suite.trim().replace(/^[/\s]+|[/\s]+$/g, "");

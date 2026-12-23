@@ -24,7 +24,7 @@ import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnA
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, garderImage, lire, lireImage, nettoyerImages, noterEnAttente, noterServeur, reglerRangement, surAvantEffacement } from "@/lib/coffre-terrain";
 import { emailFaux, espacerTelephone, matriculeFaux, taperTelephone } from "@/lib/controles-saisie";
-import { ecrireReference, lireReference } from "@/lib/references-actes";
+import { direManquesReference, ecrireReference, lireReference, manquesReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
 import { garderScanner, vignette } from "@/lib/scanner";
@@ -5499,9 +5499,24 @@ function referenceDe(code: string, l: Ligne, ddeppsa: string | null): { nature: 
   return { nature, propositions: nature === "Note de service" ? SUITES_NOTE : [], aide: nature ? undefined : "Choisissez la nature du texte juste au-dessus : elle s’écrit ici toute seule." };
 }
 
+/** La nature du texte de recrutement : celle choisie, sinon celle que dit la référence (la DGRHAS la remplit de même à l'envoi). */
+function natureDuTexte(l: Ligne): string {
+  const lue = lireReference(l.valeurs.TEXTE_RECRUTEMENT ?? "").nature.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase();
+  return l.valeurs.NATURE_TEXTE_RECRUTEMENT || (lue.startsWith("ARRETE") ? "ARRETE" : lue.startsWith("DECRET") ? "DECRET" : lue.startsWith("NOTE") ? "NOTE_SERVICE" : "");
+}
+
+/** La nature du texte de recrutement choisie commence sa référence (celle des notes s'écrit toute seule : elle ne compte pas). */
+const natureChoisie = (c: Colonne, l: Ligne) => c.code === "TEXTE_RECRUTEMENT" && !!l.valeurs.NATURE_TEXTE_RECRUTEMENT;
+
 /** Ce qui ne va pas dans une case remplie : dit en rouge, sans empêcher de continuer (19/12/2026). */
 function aRevoir(c: Colonne, l: Ligne, p: Paquet): string | null {
   const v = (l.valeurs[c.code] ?? "").trim();
+  // Nature, numéro, lettres, date : l'un rempli, ceux qui manquent sont à remplir aussi (23/12/2026)
+  if (c.code === "NATURE_TEXTE_RECRUTEMENT") return l.valeurs.TEXTE_RECRUTEMENT?.trim() && !natureDuTexte(l) ? "Choisissez la nature du texte : arrêté, décret ou note de service." : null;
+  if (REFERENCES.includes(c.code)) {
+    const r = lireReference(v);
+    return direManquesReference(manquesReference(r, natureChoisie(c, l)), r.suite) || null;
+  }
   if (!v) return null;
   if (c.type === "EMAIL") return emailFaux(v) ? "Respectez le format de l’adresse e-mail : nom@exemple.com" : null;
   if (c.code === "MATRICULE_SOLDE") return matriculeFaux(v) ? "Le matricule solde se termine toujours par une lettre." : null;
@@ -5586,11 +5601,13 @@ function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
 const NOMS_CASES: Record<string, { defaut: string; nom: string }> = {
   SPECIALITE: { defaut: "Spécialité", nom: "Spécialité d’enseignement ou de service" },
   CYCLE: { defaut: "Cycle", nom: "Cycle où il travaille" },
+  TEXTE_RECRUTEMENT: { defaut: "Texte de recrutement ou d’affectation (référence)", nom: "Texte de recrutement / d’intégration (référence)" },
 };
+const nomCase = (c: Colonne) => (NOMS_CASES[c.code]?.defaut === c.libelle ? NOMS_CASES[c.code].nom : c.libelle);
 /** Le nom de la rubrique, pour cet agent : « Série du baccalauréat » ou « Spécialité du diplôme » ; jamais confondues avec ce qu'il enseigne. */
 const libelleCase = (c: Colonne, l: Ligne) =>
   c.code === "SPECIALITE" && c.libelle === NOMS_CASES.SPECIALITE.defaut && enseigne(l.valeurs.FONCTION_STRUCTURE) !== null ? (enseigne(l.valeurs.FONCTION_STRUCTURE) ? "Spécialité d’enseignement" : "Spécialité de service") :
-  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : NOMS_CASES[c.code]?.defaut === c.libelle ? NOMS_CASES[c.code].nom : c.libelle;
+  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : nomCase(c);
 
 const SANS_CHOIX: Proposition[] = [];
 /** S'il n'enseigne pas, les domaines de travail (administration, secrétariat…) passent avant les matières. */
@@ -5605,6 +5622,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   const manque = manques && !v && obligatoire(c, ligne);
   const classe = (etat: string) => cx("w-full rounded-md border outline-none focus:border-marque-500 focus:bg-white focus:ring-2 focus:ring-marque-200", grande ? "h-11 px-3 text-[15px]" : "h-8 px-1.5 text-[13px]", etat);
   // (15/12/2026 : le rouge pâle ne se voyait pas sur la tablette)
+  const rouge = classe("border-2 border-rouge-500 bg-rouge-50");
   const cls = classe(change ? "border-or-300 bg-or-50" : manque ? "border-2 border-rouge-500 bg-rouge-50 placeholder:text-rouge-600" : grande ? "border-zinc-200 bg-transparent" : "border-transparent bg-transparent");
   const commun = { id: idCase, "data-case": idCase, onKeyDown: auClavier, "aria-label": c.libelle, title: c.aide || c.libelle };
   const choix = { valeur: v, maj, titre: libelleCase(c, ligne), classe: cls, grande: !!grande, commun, manque };
@@ -5617,7 +5635,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   if (aChoisirEnRomains(c.code)) return <ChoixRomain code={c.code} {...choix} />;
   if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
   if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
-  if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={cls} commun={commun} manque={manque} change={change} ddeppsa={outils.ddeppsa} />;
+  if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={aRevoir(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} ddeppsa={outils.ddeppsa} />;
   // Ce qu'il fait là où il travaille : sa nomination, son métier, puis les fonctions du lieu (19/12/2026)
   if (c.code === "FONCTION_STRUCTURE") return <CaseFonction {...choix} lieu={outils.lieu} parLieu={c.parLieu} postes={c.choix ?? SANS_CHOIX} metier={ligne.valeurs.FONCTION} nomination={ligne.nomination} avant={ligne.rattacher ? ligne.chef : null} autreChef={outils.autreChef} />;
   // Grade, spécialité, métier : choisis dans une liste qui monte du bas, avec une recherche
@@ -5631,6 +5649,30 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
         {c.code === "FONCTION" && ligne.chef && !("FONCTION_STRUCTURE" in ligne.valeurs) && <PosteDeChef poste={ligne.chef} />}
       </>
     );
+  // Le diplôme actuel : la liste, puis « Autre (à écrire) », comme dans « Autres diplômes » (23/12/2026)
+  if (c.code === "DIPLOME_PRO" && c.type === "LISTE") return <CaseDiplomeActuel c={c} valeur={v} maj={maj} grande={!!grande} classe={cls} commun={commun} />;
+  if (c.type === "LISTE" && c.code === "NATURE_TEXTE_RECRUTEMENT") {
+    const faute = aRevoir(c, ligne, outils.paquet);
+    const nature = natureDuTexte(ligne);
+    return (
+      <>
+        <select {...commun} className={faute ? rouge : cls} aria-invalid={!!faute || undefined} value={nature} onChange={(e) => maj(e.target.value)}>
+          <option value="">—</option>
+          {nature && !c.options.some((o) => o.code === nature) && <option value={nature}>{nature}</option>}
+          {c.options.map((o) => (
+            <option key={o.code} value={o.code}>
+              {o.libelle}
+            </option>
+          ))}
+        </select>
+        {faute && (
+          <span role="alert" className={cx("mt-1 block leading-snug font-normal text-rouge-700", grande ? "text-[12px]" : "text-[11px]")}>
+            {faute}
+          </span>
+        )}
+      </>
+    );
+  }
   if (c.type === "LISTE") {
     const liste = (
       <select {...commun} className={cls} value={v} onChange={(e) => maj(e.target.value)}>
@@ -5654,7 +5696,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
       {...commun}
       message={aRevoir(c, ligne, outils.paquet)}
       classe={cls}
-      classeFausse={classe("border-2 border-rouge-500 bg-rouge-50")}
+      classeFausse={rouge}
       petit={!grande}
       // (un numéro déjà là, « 069456723 », se montre espacé lui aussi)
       value={c.type === "TELEPHONE" ? espacerTelephone(v) : v}
@@ -5707,7 +5749,7 @@ function CaseReference({ c, ligne, maj, grande, classe, commun, manque, change, 
   const { nature, propositions, suiteVide, aide } = referenceDe(c.code, ligne, ddeppsa);
   const cases = (
     <>
-      <SaisieReference valeur={v} maj={maj} nature={nature} propositions={propositions} suiteVide={suiteVide} titre={c.libelle} manque={manque} change={change} />
+      <SaisieReference valeur={v} maj={maj} nature={nature} propositions={propositions} suiteVide={suiteVide} titre={nomCase(c)} manque={manque} change={change} commence={natureChoisie(c, ligne)} />
       {aide && <p className="mt-1 text-[12px] font-normal text-zinc-500">{aide}</p>}
     </>
   );
@@ -5717,7 +5759,7 @@ function CaseReference({ c, ligne, maj, grande, classe, commun, manque, change, 
       <CaseOuvrir texte={v} vide={manque ? "À remplir" : "Écrire…"} ouvrir={() => setOuverte(true)} classe={classe} grande={false} commun={commun} />
       {ouverte && (
         <FeuilleBas
-          titre={c.libelle}
+          titre={nomCase(c)}
           fermer={() => setOuverte(false)}
           pied={
             <Bouton variante="principal" className="h-12 w-full text-[15px]" onClick={() => setOuverte(false)}>
@@ -6851,6 +6893,67 @@ function FenetreDiplome({ choix, diplome, specialites, etatScan, fermer, enregis
   );
 }
 
+/**
+ * Le diplôme professionnel actuel : choisi dans la liste ou, en dernier choix, « Autre (à écrire) ».
+ * Sur la fiche, le nom s'écrit juste dessous ; dans la grille, dans une fenêtre. Un diplôme de la base
+ * hors de la liste (« BAC BG ») se retrouve sous « Autre » et se corrige là.
+ */
+function CaseDiplomeActuel({ c, valeur, maj, grande, classe, commun }: { c: Colonne; valeur: string; maj: (v: string) => void; grande: boolean; classe: string; commun: Record<string, unknown> }) {
+  const horsListe = !!valeur && !c.options.some((o) => o.code === valeur);
+  // (« BAC » tapé en entier est aussi un choix de la liste : la case reste ouverte pendant la frappe)
+  const [ecrit, setEcrit] = useState(false);
+  const [fenetre, setFenetre] = useState<string | null>(null);
+  const autre = horsListe || ecrit;
+  const choisir = (code: string) => {
+    if (code === DIPLOME_AUTRE && !grande) return setFenetre(horsListe ? valeur : "");
+    setEcrit(code === DIPLOME_AUTRE);
+    maj(code === DIPLOME_AUTRE ? "" : code);
+  };
+  return (
+    <>
+      <select {...commun} className={classe} value={autre && grande ? DIPLOME_AUTRE : valeur} onChange={(e) => choisir(e.target.value)}>
+        <option value="">—</option>
+        {horsListe && !grande && <option value={valeur}>{valeur}</option>}
+        {c.options.map((o) => (
+          <option key={o.code} value={o.code}>
+            {o.libelle}
+          </option>
+        ))}
+        <option value={DIPLOME_AUTRE}>Autre (à écrire)</option>
+      </select>
+      {autre && grande && (
+        <input
+          className={cx(classe, "mt-2")}
+          aria-label="Nom du diplôme"
+          placeholder="Écrivez le diplôme, ex. : CAP de menuiserie"
+          maxLength={200}
+          autoFocus={ecrit && !valeur}
+          value={valeur}
+          onChange={(e) => {
+            setEcrit(true);
+            maj(e.target.value.trimStart());
+          }}
+        />
+      )}
+      {fenetre !== null && (
+        <FenetreLigne
+          titre={c.libelle}
+          fermer={() => setFenetre(null)}
+          attente={fenetre.trim() ? null : "Écrivez le nom du diplôme"}
+          enregistrer={() => {
+            maj(fenetre.trim());
+            setFenetre(null);
+          }}
+        >
+          <ChampFenetre titre="Nom du diplôme">
+            <input className={CASE_FENETRE} aria-label="Nom du diplôme" placeholder="Écrivez le diplôme, ex. : CAP de menuiserie" maxLength={200} autoFocus value={fenetre} onChange={(e) => setFenetre(e.target.value)} />
+          </ChampFenetre>
+        </FenetreLigne>
+      )}
+    </>
+  );
+}
+
 const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: string, v: string) =>
   setEtat((e) => ({
     ...e,
@@ -7024,7 +7127,7 @@ function etapesFiche(p: Paquet, l: Ligne): EtapeFiche[] {
 const ceQuiManque = (p: Paquet, l: Ligne) =>
   p.colonnes
     .filter((c) => obligatoire(c, l) && !l.valeurs[c.code])
-    .map((c) => c.libelle.toLowerCase())
+    .map((c) => libelleCase(c, l).toLowerCase())
     .join(", ");
 
 /* ------------------------------ Vue grille (comme Excel) ------------------------------ */
@@ -7192,7 +7295,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
               .filter((c) => c.code !== "NOMS_PRENOMS")
               .map((c) => (
                 <th key={c.code} className={cx("border-b border-zinc-200 px-2 py-2", c.type === "TABLEAU" ? "min-w-72" : c.type === "DATE" ? "min-w-36" : "min-w-32")} title={c.aide}>
-                  {c.libelle}
+                  {nomCase(c)}
                   {manques && vides(c.code) > 0 && <span className="ml-1 rounded-full bg-rouge-100 px-1.5 text-[10px] text-rouge-700">{vides(c.code)}</span>}
                 </th>
               ))}
@@ -7887,18 +7990,20 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
   if (!etape) return null;
   const outils = outilsDe(p, l, setEtat, autreChefDe(p, l, etat.lignes));
   // Ce qui est rempli mais ne va pas (e-mail, matricule, nombre d'enfants) : rappelé à la fin
-  const faux = p.colonnes.filter((c) => aRevoir(c, l, p)).map((c) => c.libelle.toLowerCase());
+  const faux = p.colonnes.filter((c) => aRevoir(c, l, p) && (l.valeurs[c.code] || !obligatoire(c, l))).map((c) => libelleCase(c, l).toLowerCase());
   const rubrique = (c: Colonne) => {
     const aRemplir = manques && !l.valeurs[c.code] && obligatoire(c, l);
+    const aChoisir = !aRemplir && !l.valeurs[c.code] && !!aRevoir(c, l, p);
     const Boite = estComposee(c) || c.code === "FONCTION_STRUCTURE" ? "div" : "label";
     const aide = aideCase(c, l, outils.lieu);
     const papiers = etape.papiers.filter((x) => x.apres === c.code && !demandeParLaListe(x.piece.code, p, l));
     return (
       <div key={c.code} data-rubrique={c.code} className="space-y-2">
-      <Boite className={cx("block text-[13px] font-medium", aRemplir ? "text-rouge-700" : "text-zinc-700")}>
+      <Boite className={cx("block text-[13px] font-medium", aRemplir || aChoisir ? "text-rouge-700" : "text-zinc-700")}>
         {libelleCase(c, l)}
         {aRemplir && " · à remplir"}
-        {c.facultatif && <span className="font-normal text-zinc-400"> · facultatif</span>}
+        {aChoisir && (c.type === "LISTE" ? " · à choisir" : " · à remplir")}
+        {c.facultatif && !aChoisir && <span className="font-normal text-zinc-400"> · facultatif</span>}
         <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} outils={outils} />
         {aide && <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">{aide}</span>}
         {l.brouillon && c.code === "NOMS_PRENOMS" && (
