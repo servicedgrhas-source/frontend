@@ -168,41 +168,41 @@ export function ChoixAnnee({ valeur, maj, titre, classe, grande, commun, manque 
   );
 }
 
-/* ------------------------------ Les chiffres romains ------------------------------ */
+/* ------------------------------ Catégorie, échelle, échelon ------------------------------ */
 
 /**
- * Catégorie, échelle, échelon : montrés en chiffres romains. L'enregistrement ne change pas (catégorie
- * « II », échelle « 2 », échelon « 4 » ou « HC 1 ») : les calculs d'avancement lisent ce format.
+ * Des valeurs à toucher plutôt qu'à écrire. Seule la catégorie est en chiffres romains ; l'échelle et
+ * l'échelon sont des chiffres ordinaires (26/12/2026), écrits comme ils sont enregistrés (échelle
+ * « 2 », échelon « 4 » ou « HC 1 ») : les calculs d'avancement lisent ce format.
  */
-const ROMAINS: Record<string, { valeurs: string[]; aide?: string }> = {
+const A_TOUCHER: Record<string, { valeurs: string[]; aide?: string }> = {
   CATEGORIE: { valeurs: ["I", "II", "III"] },
   ECHELLE: { valeurs: ["1", "2", "3"] },
-  ECHELON: { valeurs: [...Array.from({ length: 16 }, (_, i) => String(i + 1)), "HC 1", "HC 2", "HC 3", "HC 4"], aide: "HC : hors classe, après l’échelon XVI." },
+  ECHELON: { valeurs: [...Array.from({ length: 16 }, (_, i) => String(i + 1)), "HC 1", "HC 2", "HC 3", "HC 4"], aide: "HC : hors classe, après l’échelon 16." },
 };
-export const aChoisirEnRomains = (code: string) => code in ROMAINS;
-/** « 4 » → « IV », « HC 2 » → « HC II » ; une catégorie est déjà en romains. */
-export const enRomains = (v: string) => v.trim().replace(/^(HC\s*)?(\d{1,2})$/i, (_, hc: string | undefined, n: string) => `${hc ? "HC " : ""}${romain(Number(n))}`);
+export const aToucher = (code: string) => code in A_TOUCHER;
+/** La catégorie en romains, même notée « 2 » dans la base ; l'échelle et l'échelon tels quels. */
+const enClair = (code: string, v: string) => (code === "CATEGORIE" && /^\d$/.test(v.trim()) ? romain(Number(v)) : v.trim());
 
-export function ChoixRomain({ code, valeur, maj, titre, classe, grande, commun, manque }: { code: string; valeur: string; maj: (v: string) => void; titre: string; classe?: string; grande?: boolean; commun?: Record<string, unknown>; manque?: boolean }) {
+export function ChoixAToucher({ code, valeur, maj, titre, classe, grande, commun, manque }: { code: string; valeur: string; maj: (v: string) => void; titre: string; classe?: string; grande?: boolean; commun?: Record<string, unknown>; manque?: boolean }) {
   const [ouvert, setOuvert] = useState(false);
-  const { valeurs, aide } = ROMAINS[code];
+  const { valeurs, aide } = A_TOUCHER[code];
   const prendre = (v: string) => {
     maj(v);
     setOuvert(false);
   };
   return (
     <>
-      <CaseOuvrir texte={enRomains(valeur)} vide={manque ? "À choisir" : "Choisir…"} ouvrir={() => setOuvert(true)} classe={classe} grande={grande} commun={commun ?? { "aria-label": titre }} />
+      <CaseOuvrir texte={enClair(code, valeur)} vide={manque ? "À choisir" : "Choisir…"} ouvrir={() => setOuvert(true)} classe={classe} grande={grande} commun={commun ?? { "aria-label": titre }} />
       {ouvert && (
         <FeuilleBas titre={titre} fermer={() => setOuvert(false)}>
           <div className="space-y-3">
             <div className={cx("grid gap-2", valeurs.length > 4 ? "grid-cols-4" : "grid-cols-3")}>
               {valeurs.map((v) => {
-                const oui = v === valeur.trim();
+                const oui = v === enClair(code, valeur);
                 return (
-                  <button key={v} type="button" aria-pressed={oui} onClick={() => prendre(v)} className={cx("flex h-14 cursor-pointer flex-col items-center justify-center rounded-xl border leading-none", oui ? "border-marque-600 bg-marque-600 text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50")}>
-                    <span className="text-[17px] font-semibold">{enRomains(v)}</span>
-                    {/^\d+$/.test(v) && Number(v) > 3 && <span className={cx("mt-1 text-[11px]", oui ? "text-white/80" : "text-zinc-400")}>{v}</span>}
+                  <button key={v} type="button" aria-pressed={oui} onClick={() => prendre(v)} className={cx("flex h-14 cursor-pointer items-center justify-center rounded-xl border text-[17px] leading-none font-semibold", oui ? "border-marque-600 bg-marque-600 text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50")}>
+                    {v}
                   </button>
                 );
               })}

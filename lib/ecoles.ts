@@ -18,6 +18,13 @@ export const ETATS_BESOIN: Record<string, { libelle: string; ton: Ton }> = {
   PLETHORE: { libelle: "Pléthore", ton: "jaune" },
 };
 
+/** Élèves d'une classe d'après les limites de son cycle (Référentiels › Cycles) ; null : pas de limite. */
+export type EtatEleves = "TROP" | "PEU" | "NORMAL" | "A_RENSEIGNER" | null;
+export interface LimitesEleves {
+  max: number | null;
+  peu: number | null;
+}
+
 /** « -1,5 » : il manque un enseignant et demi ; « +2 » : deux de trop. */
 /**
  * Nom court d'un niveau pour nommer ses classes (même règle que le serveur) : le niveau reste en

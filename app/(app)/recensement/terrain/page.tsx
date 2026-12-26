@@ -6,7 +6,7 @@ import { AppareilPhoto } from "@/components/recensement/appareil-photo";
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
 import { CaseFonction, enseigne, estChef, rangDeLaFonction, type LieuFonction } from "@/components/recensement/fonction-terrain";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
-import { aChoisirEnRomains, CaseOuvrir, ChoixAnnee, ChoixDate, ChoixListe, ChoixRomain, enRomains, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
+import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -866,16 +866,21 @@ async function parSix<T, R>(liste: T[], f: (x: T) => Promise<R>): Promise<({ ok:
 }
 
 type QuoiInfra = "batiment" | "salle" | "classe";
-interface ChangementInfra {
-  quoi: QuoiInfra;
-  id: number;
+/** Ce qu'on change sur place ; une classe : aussi ses élèves (26/12/2026). */
+interface ValeursInfra {
   nom?: string;
   supprimer?: boolean;
+  effectif?: number | null;
+  effectifFilles?: number | null;
+}
+interface ChangementInfra extends ValeursInfra {
+  quoi: QuoiInfra;
+  id: number;
 }
 
 /**
- * Renommer ou supprimer sur place (18/12/2026) : l'appareil change tout de suite (même sans réseau),
- * le serveur à « Envoyer ». Ce qui en dépend suit : les salles d'un bâtiment supprimé restent sans
+ * Renommer, corriger ou supprimer sur place (18/12/2026) : l'appareil change tout de suite (même sans
+ * réseau), le serveur à « Envoyer ». Ce qui en dépend suit : les salles d'un bâtiment supprimé restent sans
  * bâtiment, les classes d'une salle supprimée sans salle.
  */
 function changerInfra(e: Etat, c: ChangementInfra): Etat {
@@ -885,11 +890,17 @@ function changerInfra(e: Etat, c: ChangementInfra): Etat {
     if (c.quoi === "batiment") paquet = { ...p, batiments: p.batiments.filter((b) => b.id !== c.id), listeSalles: (p.listeSalles ?? []).map((x) => (x.batimentId === c.id ? { ...x, batimentId: null } : x)) };
     else if (c.quoi === "salle") paquet = { ...p, listeSalles: (p.listeSalles ?? []).filter((x) => x.id !== c.id), listeClasses: (p.listeClasses ?? []).map((x) => (x.salleId === c.id ? { ...x, salleId: null } : x)) };
     else paquet = { ...p, listeClasses: (p.listeClasses ?? []).filter((x) => x.id !== c.id) };
-  } else if (c.nom) {
-    const nom = c.nom;
-    if (c.quoi === "batiment") paquet = { ...p, batiments: p.batiments.map((b) => (b.id === c.id ? { ...b, nom } : b)) };
-    else if (c.quoi === "salle") paquet = { ...p, listeSalles: (p.listeSalles ?? []).map((x) => (x.id === c.id ? { ...x, nom } : x)) };
-    else paquet = { ...p, listeClasses: (p.listeClasses ?? []).map((x) => (x.id === c.id ? { ...x, nom } : x)) };
+  } else {
+    const suite = <T extends { id: number; nom: string }>(x: T): T => (x.id === c.id && c.nom ? { ...x, nom: c.nom } : x);
+    if (c.quoi === "batiment") paquet = { ...p, batiments: p.batiments.map(suite) };
+    else if (c.quoi === "salle") paquet = { ...p, listeSalles: (p.listeSalles ?? []).map(suite) };
+    else
+      paquet = {
+        ...p,
+        listeClasses: (p.listeClasses ?? []).map(suite).map((x) =>
+          x.id !== c.id ? x : { ...x, ...(c.effectif !== undefined ? { effectif: c.effectif } : {}), ...(c.effectifFilles !== undefined ? { effectifFilles: c.effectifFilles } : {}) },
+        ),
+      };
   }
   // Ce qui attend l'envoi et le désigne suit aussi (sinon le serveur le refuserait) : une salle notée
   // dans ce bâtiment, une classe notée dans cette salle, les heures de cours dans cette classe
@@ -902,9 +913,10 @@ function changerInfra(e: Etat, c: ChangementInfra): Etat {
     if (paquet.edt) suite = { ...suite, paquet: { ...paquet, edt: { ...paquet.edt, plages: sans(paquet.edt.plages) ?? {} } } };
     if (e.edt?.plages) suite = { ...suite, edt: { ...e.edt, plages: sans(e.edt.plages) } };
   }
-  // (un seul changement par élément : supprimer efface un renommage en attente)
-  const autres = (e.infraChangements ?? []).filter((x) => !(x.quoi === c.quoi && x.id === c.id));
-  return { ...suite, infraChangements: [...autres, { quoi: c.quoi, id: c.id, ...(c.supprimer ? { supprimer: true } : { nom: c.nom }) }] };
+  // (un seul changement par élément : le nom et les élèves s'y ajoutent, supprimer efface le reste)
+  const lui = (x: ChangementInfra) => x.quoi === c.quoi && x.id === c.id;
+  const autres = (e.infraChangements ?? []).filter((x) => !lui(x));
+  return { ...suite, infraChangements: [...autres, c.supprimer ? { quoi: c.quoi, id: c.id, supprimer: true } : { ...e.infraChangements?.find(lui), ...c }] };
 }
 
 /**
@@ -985,7 +997,7 @@ function changerEtat(id: number, f: (e: Etat) => Etat, geste = false) {
   if (id === ecoleOuverte) relireOuverte?.();
 }
 
-/** Renommages et suppressions : chacun quitte la file dès qu'il est parti (sauf s'il a encore changé entre-temps). */
+/** Renommages, élèves corrigés et suppressions : chacun quitte la file dès qu'il est parti (sauf s'il a encore changé entre-temps). */
 async function envoyerChangementsInfra(id: number): Promise<{ faits: number; coupure: unknown; refus: string[] }> {
   let coupure: unknown = null;
   let faits = 0;
@@ -994,11 +1006,11 @@ async function envoyerChangementsInfra(id: number): Promise<{ faits: number; cou
   await parSix(liste, async (c) => {
     const sortir = () =>
       changerEtat(id, (e) => {
-        const reste = (e.infraChangements ?? []).filter((y) => !(y.quoi === c.quoi && y.id === c.id && y.nom === c.nom && !!y.supprimer === !!c.supprimer));
+        const reste = (e.infraChangements ?? []).filter((y) => !(y.quoi === c.quoi && y.id === c.id && y.nom === c.nom && y.effectif === c.effectif && y.effectifFilles === c.effectifFilles && !!y.supprimer === !!c.supprimer));
         return { ...e, infraChangements: reste.length ? reste : undefined };
       });
     try {
-      await api.post(`/recensement/terrain/ecole/${id}/${c.quoi}/${c.id}`, c.supprimer ? { supprimer: true } : { nom: c.nom });
+      await api.post(`/recensement/terrain/ecole/${id}/${c.quoi}/${c.id}`, c.supprimer ? { supprimer: true } : { nom: c.nom, effectif: c.effectif, effectifFilles: c.effectifFilles });
       faits++;
       sortir();
     } catch (err) {
@@ -1009,7 +1021,7 @@ async function envoyerChangementsInfra(id: number): Promise<{ faits: number; cou
       if (refusParServeur(err)) {
         sortir();
         const quoi = { batiment: "Bâtiment", salle: "Salle", classe: "Classe" }[c.quoi];
-        refus.push(`${quoi} ${c.supprimer ? "non supprimé(e)" : `non renommé(e) « ${c.nom} »`} : ${(err as Error).message} (touchez « Recharger » pour revoir l’école)`);
+        refus.push(`${quoi} ${c.supprimer ? "non supprimé(e)" : c.nom ? `non renommé(e) « ${c.nom} »` : "non modifié(e)"} : ${(err as Error).message} (touchez « Recharger » pour revoir l’école)`);
       } else coupure ??= err;
     }
   });
@@ -1094,15 +1106,20 @@ async function envoyerBatiments(id: number): Promise<{ faits: number; coupure: u
       const suite = { niveau: c.niveau, autresNiveaux: c.autresNiveaux ?? [], nom: c.nom, salleId, effectif: nombreOuNull(c.effectif), effectifFilles: nombreOuNull(c.effectifFilles) };
       const r = await api.post<{ id: number }>(`/recensement/terrain/ecole/${id}/classes`, { cle: c.cle, ...suite });
       faits++;
-      changerEtat(id, (e) =>
-        suivre(
+      changerEtat(id, (e) => {
+        const actuel = e.nouvellesClasses?.find((z) => z.cle === c.cle);
+        const apres = suivre(
           { ...e, nouvellesClasses: (e.nouvellesClasses ?? []).filter((z) => z.cle !== c.cle), paquet: { ...e.paquet, listeClasses: [...(e.paquet.listeClasses ?? []).filter((z) => z.id !== r.id), { id: r.id, ...suite }] } },
           "classe",
           r.id,
           c.nom,
-          e.nouvellesClasses?.find((z) => z.cle === c.cle),
-        ),
-      );
+          actuel,
+        );
+        // (ses élèves corrigés pendant l'envoi : la correction repart ensuite)
+        return actuel && (actuel.effectif !== c.effectif || actuel.effectifFilles !== c.effectifFilles)
+          ? changerInfra(apres, { quoi: "classe", id: r.id, effectif: nombreOuNull(actuel.effectif), effectifFilles: nombreOuNull(actuel.effectifFilles) })
+          : apres;
+      });
     } catch (err) {
       rater(err, c.nom, (m) => changerEtat(id, (e) => ({ ...e, nouvellesClasses: (e.nouvellesClasses ?? []).map((z) => (z.cle === c.cle ? { ...z, erreur: m } : z)) })));
     }
@@ -3099,6 +3116,7 @@ function FenetreClasse({ niveaux, salles, pris, niveauxPris, ajouter, fermer }: 
           <Saisie className={CHAMP_AJOUT} inputMode="numeric" value={classe.effectifFilles} onChange={(e) => maj({ effectifFilles: e.target.value.replace(/\D/g, "") })} placeholder="ex. 30" />
         </label>
       </div>
+      {classe.niveau && !classe.effectif && <p className="text-[12px] text-rouge-700">Nombre d’élèves à renseigner : il dit si la classe a trop ou peu d’élèves.</p>}
       <label className={ETIQUETTE_AJOUT}>
         Dans la salle
         <Liste className={CHAMP_AJOUT} value={classe.salle} onChange={(e) => maj({ salle: e.target.value })} options={[{ valeur: "", libelle: salles.length ? "— Choisir —" : "Aucune salle notée" }, ...salles]} />
@@ -3153,17 +3171,19 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
       nouvellesSalles: (e.nouvellesSalles ?? []).filter((x) => x.cle !== cle).map((x) => (x.batiment === `cle:${cle}` ? { ...x, batiment: "" } : x)),
       nouvellesClasses: (e.nouvellesClasses ?? []).filter((x) => x.cle !== cle).map((x) => (x.salle === `cle:${cle}` ? { ...x, salle: "" } : x)),
     }));
-  const changer = (quoi: QuoiInfra, id: number) => (c: { nom?: string; supprimer?: boolean }) => setEtat((e) => changerInfra(e, { quoi, id, ...c }));
+  const changer = (quoi: QuoiInfra, id: number) => (c: ValeursInfra) => setEtat((e) => changerInfra(e, { quoi, id, ...c }));
+  const enTexte = (n: number | null | undefined, avant: string) => (n === undefined ? avant : n === null ? "" : String(n));
   // (pas encore envoyé : on change seulement la ligne gardée sur l'appareil)
-  const renommerNouveau = (cle: string) => (c: { nom?: string; supprimer?: boolean }) =>
+  const renommerNouveau = (cle: string) => (c: ValeursInfra) =>
     c.supprimer
       ? retirer(cle)
       : setEtat((e) => ({
           ...e,
           nouveauxBatiments: (e.nouveauxBatiments ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom } : x)),
           nouvellesSalles: (e.nouvellesSalles ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom } : x)),
-          nouvellesClasses: (e.nouvellesClasses ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom } : x)),
+          nouvellesClasses: (e.nouvellesClasses ?? []).map((x) => (x.cle === cle ? { ...x, nom: c.nom ?? x.nom, effectif: enTexte(c.effectif, x.effectif), effectifFilles: enTexte(c.effectifFilles, x.effectifFilles), erreur: undefined } : x)),
         }));
+  const elevesManquants = <span className="block text-[12px] text-rouge-700">Nombre d’élèves à renseigner : touchez le crayon.</span>;
 
   return (
     <>
@@ -3246,15 +3266,17 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
                 <Badge ton="jaune">à envoyer</Badge>
                 <span className="text-zinc-500">{[niveauxDe(c), c.effectif ? `${c.effectif} élèves${c.effectifFilles ? ` dont ${c.effectifFilles} filles` : ""}` : null, choixSalles.find((x) => x.valeur === c.salle)?.libelle].filter(Boolean).join(" · ")}</span>
                 {c.erreur && <span className="w-full text-[12px] text-rouge-700">{c.erreur}</span>}
-                <ChangerElement quoi="classe" nom={c.nom} autres={noms.classe} changer={renommerNouveau(c.cle)} />
+                <ChangerElement quoi="classe" nom={c.nom} autres={noms.classe} eleves={{ effectif: nombreOuNull(c.effectif), effectifFilles: nombreOuNull(c.effectifFilles) }} changer={renommerNouveau(c.cle)} />
+                {!c.effectif && <span className="w-full">{elevesManquants}</span>}
               </li>
             ))}
             {classes.map((c) => (
               <li key={c.id} className="flex items-center gap-2 py-2">
                 <span className="min-w-0 flex-1">
                   <span className="font-medium">{c.nom}</span> <span className="text-zinc-500">{[niveauxDe(c), c.effectif !== null ? `${c.effectif} élèves${c.effectifFilles !== null ? ` dont ${c.effectifFilles} filles` : ""}` : null, nomSalle(c.salleId)].filter(Boolean).join(" · ")}</span>
+                  {c.effectif === null && elevesManquants}
                 </span>
-                <ChangerElement quoi="classe" nom={c.nom} autres={noms.classe} changer={changer("classe", c.id)} />
+                <ChangerElement quoi="classe" nom={c.nom} autres={noms.classe} eleves={c} changer={changer("classe", c.id)} />
               </li>
             ))}
           </ul>
@@ -3268,10 +3290,22 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
   );
 }
 
-/** Renommer ou supprimer un bâtiment, une salle, une classe : deux petits boutons, une fenêtre chacun. */
-function ChangerElement({ quoi, nom, changer, autres = [] }: { quoi: QuoiInfra; nom: string; changer: (c: { nom?: string; supprimer?: boolean }) => void; autres?: string[] }) {
+/**
+ * Renommer ou supprimer un bâtiment, une salle, une classe : deux petits boutons, une fenêtre chacun.
+ * Une classe : le crayon corrige aussi ses élèves (26/12/2026).
+ */
+function ChangerElement({ quoi, nom, changer, autres = [], eleves }: { quoi: QuoiInfra; nom: string; changer: (c: ValeursInfra) => void; autres?: string[]; eleves?: { effectif: number | null; effectifFilles: number | null } }) {
   const [fenetre, setFenetre] = useState<"renommer" | "supprimer" | null>(null);
   const [nouveau, setNouveau] = useState(nom);
+  const [effectif, setEffectif] = useState("");
+  const [filles, setFilles] = useState("");
+  const ouvrir = () => {
+    setNouveau(nom);
+    setEffectif(eleves?.effectif?.toString() ?? "");
+    setFilles(eleves?.effectifFilles?.toString() ?? "");
+    setFenetre("renommer");
+  };
+  const faux = !eleves ? null : Number(effectif) > 300 || Number(filles) > 300 ? "300 élèves au plus dans une classe : vérifiez le nombre." : effectif && filles && Number(filles) > Number(effectif) ? "Plus de filles que d’élèves : vérifiez les deux nombres." : null;
   // (deux salles, deux classes du même nom : on ne saurait plus laquelle est laquelle)
   const pris = (n: string) => autres.some((x) => x !== nom && x.trim().toLowerCase() === n.trim().toLowerCase());
   const le = { batiment: "le bâtiment", salle: "la salle", classe: "la classe" }[quoi];
@@ -3279,30 +3313,54 @@ function ChangerElement({ quoi, nom, changer, autres = [] }: { quoi: QuoiInfra; 
   const bouton = "cursor-pointer rounded-lg p-2 text-zinc-500 hover:bg-zinc-100";
   return (
     <span className="flex shrink-0 items-center">
-      <button type="button" className={cx(bouton, "hover:text-marque-700")} aria-label={`Renommer ${le} ${nom}`} onClick={() => (setNouveau(nom), setFenetre("renommer"))}>
+      <button type="button" className={cx(bouton, "hover:text-marque-700")} aria-label={`${eleves ? "Modifier" : "Renommer"} ${le} ${nom}`} onClick={ouvrir}>
         <PenLine className="size-4" />
       </button>
       <button type="button" className={cx(bouton, "hover:text-rouge-600")} aria-label={`Supprimer ${le} ${nom}`} onClick={() => setFenetre("supprimer")}>
         <Trash2 className="size-4" />
       </button>
       {fenetre === "renommer" && (
-        <Modale titre={`Renommer ${le}`} ouverte fermer={() => setFenetre(null)}>
+        <Modale titre={`${eleves ? "Modifier" : "Renommer"} ${le}`} ouverte fermer={() => setFenetre(null)}>
           <form
             className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
               const n = nouveau.replace(/\s+/g, " ").trim();
-              if (pris(n)) return;
-              if (n && n !== nom) changer({ nom: n });
+              if (pris(n) || faux) return;
+              const suite: ValeursInfra = {};
+              if (n && n !== nom) suite.nom = n;
+              if (eleves && nombreOuNull(effectif) !== eleves.effectif) suite.effectif = nombreOuNull(effectif);
+              if (eleves && nombreOuNull(filles) !== eleves.effectifFilles) suite.effectifFilles = nombreOuNull(filles);
+              if (Object.keys(suite).length) changer(suite);
               setFenetre(null);
             }}
           >
-            <Saisie autoFocus className="h-11 w-full text-[15px]" value={nouveau} onChange={(e) => setNouveau(e.target.value)} aria-label="Nouveau nom" />
+            {eleves ? (
+              <>
+                <label className={ETIQUETTE_AJOUT}>
+                  Nom de la classe
+                  <Saisie className={CHAMP_AJOUT} value={nouveau} onChange={(e) => setNouveau(e.target.value)} />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className={ETIQUETTE_AJOUT}>
+                    Élèves
+                    <Saisie autoFocus className={CHAMP_AJOUT} inputMode="numeric" value={effectif} onChange={(e) => setEffectif(e.target.value.replace(/\D/g, ""))} placeholder="ex. 62" />
+                  </label>
+                  <label className={ETIQUETTE_AJOUT}>
+                    dont filles
+                    <Saisie className={CHAMP_AJOUT} inputMode="numeric" value={filles} onChange={(e) => setFilles(e.target.value.replace(/\D/g, ""))} placeholder="ex. 30" />
+                  </label>
+                </div>
+              </>
+            ) : (
+              <Saisie autoFocus className="h-11 w-full text-[15px]" value={nouveau} onChange={(e) => setNouveau(e.target.value)} aria-label="Nouveau nom" />
+            )}
             {pris(nouveau) && <p className="text-[13px] text-rouge-700">« {nouveau.trim()} » existe déjà ici : choisissez un autre nom.</p>}
+            {faux && <p className="text-[13px] text-rouge-700">{faux}</p>}
             <div className="flex justify-end gap-2">
               <Bouton onClick={() => setFenetre(null)}>Annuler</Bouton>
-              <Bouton type="submit" variante="principal" disabled={!nouveau.trim() || pris(nouveau)}>
-                Renommer
+              <Bouton type="submit" variante="principal" disabled={!nouveau.trim() || pris(nouveau) || !!faux}>
+                {eleves ? "Enregistrer" : "Renommer"}
               </Bouton>
             </div>
           </form>
@@ -4295,7 +4353,13 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                 ? [
                     { code: "batiments" as const, icone: <Building2 />, libelle: "Bâtiments", detail: `${p.batiments.length + (etat.nouveauxBatiments?.length ?? 0)} bâtiment(s)` },
                     { code: "salles" as const, icone: <DoorOpen />, libelle: "Salles", detail: `${(p.listeSalles?.length ?? 0) + (etat.nouvellesSalles?.length ?? 0)} enregistrée(s)` },
-                    { code: "classes" as const, icone: <Users />, libelle: "Classes et élèves", detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)` },
+                    {
+                      code: "classes" as const,
+                      icone: <Users />,
+                      libelle: "Classes et élèves",
+                      detail: `${(p.listeClasses?.length ?? 0) + (etat.nouvellesClasses?.length ?? 0)} classe(s)`,
+                      manque: ((n) => (n ? `${n} sans nombre d’élèves` : null))((p.listeClasses ?? []).filter((c) => c.effectif === null).length + (etat.nouvellesClasses ?? []).filter((c) => !c.effectif).length),
+                    },
                   ]
                 : [{ code: "organigramme" as const, icone: <Network />, libelle: "Organigramme", detail: `${(p.unites?.length ?? 0) + (etat.nouvellesUnites?.length ?? 0) + (p.unitesProposees?.filter((x) => !etat.nouvellesUnites?.some((n) => n.cle === x.cle)).length ?? 0)} unité(s) : directions, services, bureaux` }]),
               ...(p.edt ? [{ code: "horaires" as const, icone: <Clock />, libelle: estEcole ? "Horaires de l’école" : "Jours et horaires de travail", detail: estEcole ? "heures de début et de fin" : "arrivée, départ, pause" }] : []),
@@ -4307,7 +4371,10 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
                   {x.icone}
                   <span className="min-w-0 flex-1">
                     <span className="block text-[16px] font-medium text-encre">{x.libelle}</span>
-                    <span className="block truncate text-[13px] text-zinc-500">{x.detail}</span>
+                    <span className="block truncate text-[13px] text-zinc-500">
+                      {x.detail}
+                      {"manque" in x && x.manque && <span className="text-rouge-700"> · {x.manque}</span>}
+                    </span>
                   </span>
                   <ArrowRight className="size-4 text-zinc-300" />
                 </button>
@@ -5629,7 +5696,7 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} specialites={outils.specialites} actes={outils.actes(AUTRE_DIPLOME)} />;
   // Les autres tableaux (grades successifs, affectations successives, 18/12/2026)
   if (c.type === "TABLEAU") return <CaseTableau c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} outils={outils} />;
-  if (aChoisirEnRomains(c.code)) return <ChoixRomain code={c.code} {...choix} />;
+  if (aToucher(c.code)) return <ChoixAToucher code={c.code} {...choix} />;
   if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
   if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
   if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={aRevoir(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} />;
@@ -6691,13 +6758,13 @@ function CaseTableau({ c, valeur, maj, grande, classe, commun, outils }: { c: Co
   );
 }
 
-/** Une ligne de tableau en clair : « Instituteur principal, échelon III », puis son acte et sa date. */
+/** Une ligne de tableau en clair : « Instituteur principal, échelon 3 », puis son acte et sa date. */
 function direLigne(c: Colonne, x: string[]): { titre: string; detail: string } {
   const v = (code: string) => x[(c.colonnes ?? []).findIndex((k) => k.code === code)] ?? "";
   const dire = (...l: (string | false)[]) => l.filter(Boolean).join(" · ");
   const le = v("DATE") && jourFr(v("DATE"));
   if (c.code === "PROMOTIONS") {
-    const titre = [v("GRADE"), v("ECHELON") && `échelon ${enRomains(v("ECHELON"))}`].filter(Boolean).join(", ");
+    const titre = [v("GRADE"), v("ECHELON") && `échelon ${v("ECHELON")}`].filter(Boolean).join(", ");
     return { titre: titre || v("NATURE") || "Grade à dire", detail: dire(v("TEXTE"), titre ? v("NATURE") : "", le && !v("TEXTE").includes(le) && `le ${le}`) };
   }
   if (c.code === "AFFECTATIONS_SUCCESSIVES") return { titre: v("LIEU") || "Lieu à dire", detail: dire(v("NOTE"), le && `prise de service le ${le}`) };
@@ -6777,7 +6844,7 @@ function FenetreTableau({ c, titre, ligne, grades, piece, fermer, enregistrer, r
                 {c.code === "PROMOTIONS" && <p className="mt-1 text-[12px] leading-snug text-zinc-500">Si l’arrêté dit « pour compter du … », mettez cette date, pas celle de la signature. Prise de l’acte, elle se change ici.</p>}
               </>
             ) : k.code === "ECHELON" ? (
-              <ChoixRomain code="ECHELON" valeur={v} maj={maj} titre={k.libelle} />
+              <ChoixAToucher code="ECHELON" valeur={v} maj={maj} titre={k.libelle} />
             ) : k.code === "GRADE" ? (
               <ChoixListe titre={k.libelle} valeur={v} maj={maj} liste={grades} />
             ) : k.type === "LISTE" && k.options?.length ? (

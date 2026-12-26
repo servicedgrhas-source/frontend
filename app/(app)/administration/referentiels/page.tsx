@@ -2,11 +2,12 @@
 
 import { Download, PencilLine, Plus, Settings2, Trash2 } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Fragment, Suspense, useState } from "react";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, cx, useConfirmation } from "@/components/ui";
-import { api, qs, useApi } from "@/lib/api";
+import { api, qs, useApi, relireAffiches } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 
@@ -43,10 +44,19 @@ const nb = new Intl.NumberFormat("fr-FR");
  * postes…) et le référentiel de la carte scolaire (cycles, niveaux, matières, programmes).
  * Les écoles et les inspections sont dans l'Organigramme.
  */
-export default function Referentiels() {
+export default function Page() {
+  return (
+    <Suspense fallback={<Chargement />}>
+      <Referentiels />
+    </Suspense>
+  );
+}
+
+function Referentiels() {
   const { profil } = useSession();
   const resume = useApi<Resume>("/referentiels/resume");
-  const [type, setType] = useState("LOCALITE");
+  // « ?type=CYCLE » : ouvrir directement un onglet (lien de la fiche d'une école)
+  const [type, setType] = useState(useSearchParams().get("type") || "LOCALITE");
   const [q, setQ] = useState("");
   const [cycle, setCycle] = useState("");
   // Quotas horaires et niveaux : rangés par cycle, sans recherche ni filtre (DG, 11/12/2026)
@@ -71,6 +81,8 @@ export default function Referentiels() {
   const t = resume.donnees?.types.find((x) => x.code === type);
   const parCycle = type === "MATIERE";
   const rechargerTout = () => {
+    // Le tableau officiel (alphabétisation, rescolarisation) lit une autre adresse que la liste
+    relireAffiches("/referentiels/quota-horaire");
     valeurs.recharger();
     niveaux.recharger();
     resume.recharger();
@@ -214,7 +226,7 @@ function detailDe(type: string, v: Valeur) {
     case "LOCALITE":
       return LOCALITES[String(d.typeLocalite)] ?? "";
     case "MATIERE":
-      return [d.type, d.specialiste ? "enseignant spécialisé" : ""].filter(Boolean).join(" · ");
+      return [d.type, d.groupe && `partie de ${d.groupe}`, d.specialiste ? "enseignant spécialisé" : ""].filter(Boolean).join(" · ");
     case "CATEGORIE_AGENT":
       return d.ageRetraite ? `retraite à ${d.ageRetraite} ans` : "";
     case "ECHELLE":
@@ -228,7 +240,7 @@ function detailDe(type: string, v: Valeur) {
         .filter(Boolean)
         .join(" · ");
     case "CYCLE":
-      return [d.description, d.quotaDefaut !== undefined && `quota par défaut ${d.quotaDefaut}`, d.avecSeries === true && "avec séries"].filter(Boolean).join(" · ");
+      return [d.description, d.quotaDefaut !== undefined && `quota par défaut ${d.quotaDefaut}`, d.avecSeries === true && "avec séries", d.elevesMax && `${d.elevesMax} élèves au plus par classe`, d.elevesPeu && `peu d’élèves en dessous de ${d.elevesPeu}`].filter(Boolean).join(" · ");
     case "NIVEAU":
     case "TYPE_MATIERE":
     case "SERIE":
@@ -275,15 +287,37 @@ function ListeValeurs({ type, valeurs, modifier }: { type: string; valeurs: Vale
 }
 
 /** Programmes : un tableau par cycle, niveaux en lignes, matières en colonnes, « heures (coefficient) ». */
+interface Discipline {
+  code: string;
+  libelle: string;
+  /** « Français », « Mathématiques » : la discipline dont elle fait partie. */
+  groupe: string | null;
+  heures: number | null;
+}
+interface NiveauQuota {
+  code: string;
+  libelle: string;
+  description: string | null;
+  matieres: number;
+  heures: number;
+  masseHoraire: number | null;
+  horaire: string | null;
+  disciplines?: Discipline[];
+}
 interface Quota {
   cycle: string;
   niveau: string | null;
-  niveaux: { code: string; libelle: string; matieres: number; heures: number }[];
-  matieres: { code: string; libelle: string; heures: number | null; coefficient: number | null }[];
+  niveaux: NiveauQuota[];
+  matieres: { code: string; libelle: string; groupe: string | null; enseignee: boolean; heures: number | null; coefficient: number | null }[];
 }
 
 /** Cycles où un maître tient toute sa classe : le quota horaire n'y change aucun chiffre. */
 const POLYVALENTS = ["PRESCOLAIRE", "PRIMAIRE", "ALPHABETISATION", "RESCOLARISATION"];
+/**
+ * Cycles dont le texte officiel (DGAENF, 21/08/2026) donne une masse horaire pour tout le niveau et
+ * la liste de ses disciplines, sans heures par discipline : affichés comme dans le texte (26/12/2026).
+ */
+const A_MASSE_HORAIRE = ["ALPHABETISATION", "RESCOLARISATION"];
 
 /**
  * Saisie du quota horaire d'un niveau en un seul tableau (09/12/2026) : on choisit le cycle et le
@@ -299,33 +333,48 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
   const [niveau, setNiveau] = useState(depart.niveau);
   // Seules les cases changées depuis le dernier enregistrement ; les autres montrent la base
   // Durée en minutes (null : matière retirée) et coefficient (« » : aucun), choisis dans des listes (12/12/2026)
-  const [saisie, setSaisie] = useState<Record<string, { minutes?: number | null; coefficient?: string }>>({});
+  const [saisie, setSaisie] = useState<Record<string, { minutes?: number | null; coefficient?: string; enseignee?: boolean }>>({});
+  // Masse horaire et jours de cours de tout le niveau (alphabétisation, rescolarisation) ; absent : inchangé
+  const [tout, setTout] = useState<{ minutes?: number | null; horaire?: string }>({});
   const [message, setMessage] = useState<string | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [envoi, setEnvoi] = useState(false);
   const q = useApi<Quota>(cycle ? `/referentiels/quota-horaire${qs({ cycle, niveau })}` : null);
   const d = q.donnees && q.donnees.cycle === cycle && (q.donnees.niveau ?? "") === niveau ? q.donnees : null;
-  const modifie = Object.keys(saisie).length > 0;
+  const parMasse = A_MASSE_HORAIRE.includes(cycle);
+  const modifie = Object.keys(saisie).length > 0 || Object.keys(tout).length > 0;
   const minutesDe = (m: Quota["matieres"][number]) => {
     const x = saisie[m.code]?.minutes;
     return x !== undefined ? x : m.heures === null ? null : Math.round(Number(m.heures) * 60);
   };
   const coefDe = (m: Quota["matieres"][number]) => saisie[m.code]?.coefficient ?? (m.coefficient ? String(Math.round(Number(m.coefficient))) : "");
+  const enseigneeDe = (m: Quota["matieres"][number]) => saisie[m.code]?.enseignee ?? m.enseignee;
   const total = (d?.matieres ?? []).reduce((t, m) => t + (minutesDe(m) ?? 0), 0) / 60;
   const tropLong = total > MAX_NIVEAU;
   // Coefficients : au collège et au lycée (et partout où il y en a déjà)
   const avecCoef = !POLYVALENTS.includes(cycle) || (d?.matieres ?? []).some((m) => m.coefficient);
   const choisi = d?.niveaux.find((n) => n.code === niveau);
-  const changer = (m: string, v: { minutes?: number | null; coefficient?: string }) => {
+  const masse = tout.minutes !== undefined ? tout.minutes : choisi?.masseHoraire ? Math.round(choisi.masseHoraire * 60) : null;
+  const horaire = tout.horaire ?? choisi?.horaire ?? "";
+  const changer = (m: string, v: { minutes?: number | null; coefficient?: string; enseignee?: boolean }) => {
     setSaisie({ ...saisie, [m]: { ...saisie[m], ...v } });
     setMessage(null);
+  };
+  const changerTout = (v: { minutes?: number | null; horaire?: string }) => {
+    setTout({ ...tout, ...v });
+    setMessage(null);
+  };
+  const vider = () => {
+    setSaisie({});
+    setTout({});
   };
   /** Heures choisies : « — » retire la matière ; les minutes déjà choisies sont gardées (sauf à 12 h). */
   const changerHeures = (m: Quota["matieres"][number], v: string) => {
     if (v === "") return changer(m.code, { minutes: null });
     const h = Number(v);
     const mn = h >= MAX_MATIERE ? 0 : (minutesDe(m) ?? 0) % 60;
-    changer(m.code, { minutes: h * 60 + mn || null });
+    // (des heures écrites : la discipline est enseignée)
+    changer(m.code, { minutes: h * 60 + mn || null, ...(parMasse ? { enseignee: true } : {}) });
   };
   const changerMinutes = (m: Quota["matieres"][number], v: string) => {
     const h = Math.floor((minutesDe(m) ?? 0) / 60);
@@ -342,13 +391,20 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
       const r = await api.put<Quota & { changements: number }>("/referentiels/quota-horaire", {
         cycle,
         niveau,
+        ...(tout.minutes !== undefined ? { masseHoraire: masse ? Math.round((masse / 60) * 10000) / 10000 : null } : {}),
+        ...(tout.horaire !== undefined ? { horaire } : {}),
         lignes: (d?.matieres ?? []).map((m) => {
-          const mn = minutesDe(m);
-          return { matiere: m.code, heures: mn ? Math.round((mn / 60) * 10000) / 10000 : null, coefficient: avecCoef && coefDe(m) ? Number(coefDe(m)) : null };
+          const mn = parMasse && !enseigneeDe(m) ? null : minutesDe(m);
+          return {
+            matiere: m.code,
+            ...(parMasse ? { enseignee: enseigneeDe(m) } : {}),
+            heures: mn ? Math.round((mn / 60) * 10000) / 10000 : null,
+            coefficient: avecCoef && coefDe(m) ? Number(coefDe(m)) : null,
+          };
         }),
       });
-      setMessage(r.changements ? `${choisi?.libelle ?? niveau} : ${r.changements} matière(s) enregistrée(s).` : "Rien n’a changé.");
-      setSaisie({});
+      setMessage(r.changements ? `${choisi?.libelle ?? niveau} : ${r.changements} ${parMasse ? "changement(s) enregistré(s)" : "matière(s) enregistrée(s)"}.` : "Rien n’a changé.");
+      vider();
       q.recharger();
       apres();
     } catch (e) {
@@ -368,7 +424,7 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
                 if (modifie && !window.confirm("Les heures écrites ne sont pas enregistrées. Changer de cycle quand même ?")) return;
                 setCycle(e.target.value);
                 setNiveau("");
-                setSaisie({});
+                vider();
                 setMessage(null);
               }}
               vide="— Choisir un cycle —"
@@ -382,11 +438,11 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
               onChange={(e) => {
                 if (modifie && !window.confirm("Les heures écrites ne sont pas enregistrées. Changer de niveau quand même ?")) return;
                 setNiveau(e.target.value);
-                setSaisie({});
+                vider();
                 setMessage(null);
               }}
               vide="— Choisir un niveau —"
-              options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} · ${n.matieres ? `${n.matieres} matière(s), ${heures(n.heures)} par semaine` : "rien de saisi"}` }))}
+              options={(q.donnees?.cycle === cycle ? q.donnees.niveaux : []).map((n) => ({ valeur: n.code, libelle: `${n.libelle} · ${n.matieres ? `${n.matieres} matière(s), ${heures(n.heures)}` : "rien de saisi"}` }))}
             />
           </Champ>
         </div>
@@ -400,23 +456,73 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
         {niveau && d && !d.matieres.length && <Vide>Aucune matière dans ce cycle : ajoutez-les d’abord dans l’onglet « Matières ».</Vide>}
         {niveau && d && d.matieres.length > 0 && (
           <>
-            <p className="text-[12px] text-zinc-500">
-              Choisissez pour chaque matière les heures et les minutes par semaine{avecCoef ? ", puis le coefficient" : ""}. « — » dans les heures retire la matière de ce niveau. Au plus {MAX_MATIERE} h par matière et {MAX_NIVEAU} h pour tout le niveau.
-            </p>
+            {parMasse ? (
+              <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Champ libelle="3. Masse horaire du niveau, par semaine">
+                    <div className="flex items-center gap-1.5">
+                      <Liste
+                        aria-label="Heures par semaine de tout le niveau"
+                        disabled={!dg}
+                        value={masse === null ? "" : String(Math.floor(masse / 60))}
+                        onChange={(e) => changerTout({ minutes: e.target.value === "" ? null : Number(e.target.value) * 60 + (Number(e.target.value) >= MAX_NIVEAU ? 0 : (masse ?? 0) % 60) })}
+                        vide="—"
+                        options={Array.from({ length: MAX_NIVEAU }, (_, i) => ({ valeur: String(i + 1), libelle: String(i + 1) }))}
+                      />
+                      <span className="text-zinc-400">h</span>
+                      <Liste
+                        aria-label="Minutes par semaine de tout le niveau"
+                        disabled={!dg || masse === null || masse >= MAX_NIVEAU * 60}
+                        value={String((masse ?? 0) % 60)}
+                        onChange={(e) => changerTout({ minutes: Math.floor((masse ?? 0) / 60) * 60 + Number(e.target.value) })}
+                        options={Array.from({ length: 12 }, (_, i) => ({ valeur: String(i * 5), libelle: String(i * 5).padStart(2, "0") }))}
+                      />
+                      <span className="text-zinc-400">min</span>
+                    </div>
+                  </Champ>
+                  <Champ libelle="4. Jours de cours">
+                    <Saisie disabled={!dg} maxLength={120} value={horaire} onChange={(e) => changerTout({ horaire: e.target.value })} placeholder="ex. 4 jours de cours, de 17 heures à 20 heures" />
+                  </Champ>
+                </div>
+                <p className="text-[12px] text-zinc-500">5. Cochez les disciplines enseignées à ce niveau. Leurs heures sont facultatives : le texte officiel ne donne que la masse horaire du niveau.</p>
+              </>
+            ) : (
+              <p className="text-[12px] text-zinc-500">
+                Choisissez pour chaque matière les heures et les minutes par semaine{avecCoef ? ", puis le coefficient" : ""}. « — » dans les heures retire la matière de ce niveau. Au plus {MAX_MATIERE} h par matière et {MAX_NIVEAU} h pour tout le niveau.
+              </p>
+            )}
             <Annonce fermer={() => setMessage(null)}>{message}</Annonce>
             {erreur && <Alerte>{erreur}</Alerte>}
             <Tableau>
               <thead>
                 <tr>
-                  <th>Matière</th>
-                  <th className="w-56 text-center">Par semaine</th>
+                  <th>{parMasse ? "Discipline" : "Matière"}</th>
+                  <th className="w-56 text-center">Par semaine{parMasse ? " (facultatif)" : ""}</th>
                   {avecCoef && <th className="w-28 text-center">Coefficient</th>}
                 </tr>
               </thead>
               <tbody>
                 {d.matieres.map((m) => (
                   <tr key={m.code}>
-                    <td>{m.libelle}</td>
+                    <td>
+                      {parMasse ? (
+                        <label className="flex cursor-pointer items-center gap-2">
+                          <input
+                            type="checkbox"
+                            className="size-4 accent-marque-600"
+                            disabled={!dg}
+                            checked={enseigneeDe(m)}
+                            onChange={(e) => changer(m.code, { enseignee: e.target.checked, ...(e.target.checked ? {} : { minutes: null }) })}
+                          />
+                          <span>
+                            {m.libelle}
+                            {m.groupe && <span className="ml-1.5 text-[11px] text-zinc-400">{m.groupe}</span>}
+                          </span>
+                        </label>
+                      ) : (
+                        m.libelle
+                      )}
+                    </td>
                     <td>
                       {(() => {
                         const mn = minutesDe(m);
@@ -463,12 +569,17 @@ function QuotaHoraire({ cycles, depart, dg, fermer, apres }: { cycles: Valeur[];
                   </tr>
                 ))}
                 <tr>
-                  <td className="font-semibold">Total par semaine</td>
-                  <td className={cx("text-center font-semibold tabular-nums", tropLong && "text-rouge-600")}>{heures(total)}</td>
+                  <td className="font-semibold">{parMasse ? "Masse horaire du niveau" : "Total par semaine"}</td>
+                  <td className={cx("text-center font-semibold tabular-nums", tropLong && "text-rouge-600")}>{parMasse && masse ? heures(masse / 60) : heures(total)}</td>
                   {avecCoef && <td />}
                 </tr>
               </tbody>
             </Tableau>
+            {parMasse && masse !== null && total * 60 > masse + 0.5 && (
+              <Alerte ton="jaune">
+                Les heures écrites par discipline font {heures(total)}, plus que les {heures(masse / 60)} du niveau : vérifiez-les.
+              </Alerte>
+            )}
             {tropLong && <Alerte>Le niveau dépasse {MAX_NIVEAU} h par semaine : réduisez des matières avant d’enregistrer.</Alerte>}
           </>
         )}
@@ -525,8 +636,8 @@ function Programmes({
   modifierNiveau?: (v: Valeur) => void;
   apres?: () => void;
 }) {
-  // Cycle montré au départ : le premier qui a des heures saisies
-  const defaut = cycles.find((c) => valeurs.some((v) => v.parent === c.code))?.code ?? cycles[0]?.code ?? "";
+  // Cycle montré au départ : le premier qui a des heures saisies matière par matière
+  const defaut = cycles.find((c) => valeurs.some((v) => v.parent === c.code && v.donnees.heures))?.code ?? cycles[0]?.code ?? "";
   const [choixCycle, setChoixCycle] = useState("");
   // Niveau ouvert en fenêtre (la page garde le tableau du cycle)
   const [niveau, setNiveau] = useState("");
@@ -544,6 +655,10 @@ function Programmes({
   const codeMatiere = new Map(liste.map((v) => [v.libelle.split(" · ")[1] ?? "", String(v.donnees.matiere)]));
   const avecCoefficient = liste.some((v) => v.donnees.coefficient);
   const lignesNiveau = liste.filter((v) => String(v.donnees.niveau) === niveau);
+  // Alphabétisation, rescolarisation : le tableau du texte officiel (niveau, disciplines, masse horaire)
+  const parMasse = A_MASSE_HORAIRE.includes(cycle);
+  const masses = useApi<Quota>(parMasse ? `/referentiels/quota-horaire${qs({ cycle })}` : null);
+  const quotaDe = (code: string) => (masses.donnees?.cycle === cycle ? masses.donnees.niveaux.find((n) => n.code === code) : undefined);
   const crayon = (n: Valeur) =>
     choisir && (
       <BoutonIcone libelle={`Saisir les heures de « ${n.libelle} »`} onClick={() => choisir(cycle, n.code)}>
@@ -575,8 +690,19 @@ function Programmes({
       {niveau && (
         <Modale titre={`Quota horaire : ${choisiNiveau?.libelle ?? niveau}`} ouverte fermer={() => setNiveau("")}>
           <div className="space-y-3 text-[13px]">
-            <p className="text-zinc-500">{cycles.find((c) => c.code === cycle)?.libelle ?? cycle} : heures par semaine et coefficient de chaque matière.</p>
-            {!lignesNiveau.length ? (
+            <p className="text-zinc-500">
+              {cycles.find((c) => c.code === cycle)?.libelle ?? cycle} : {parMasse ? "disciplines et masse horaire du niveau." : "heures par semaine et coefficient de chaque matière."}
+            </p>
+            {parMasse && quotaDe(niveau)?.disciplines?.length ? (
+              <div className="space-y-3 rounded-xl bg-zinc-50 p-4 leading-relaxed">
+                <p>
+                  <Disciplines liste={quotaDe(niveau)?.disciplines ?? []} />
+                </p>
+                <p>
+                  <MasseHoraire niveau={quotaDe(niveau)!} />
+                </p>
+              </div>
+            ) : !lignesNiveau.length ? (
               <Vide>Rien de saisi pour ce niveau.{choisir ? " « Saisir les heures » ouvre la saisie." : ""}</Vide>
             ) : (
               <Tableau>
@@ -620,7 +746,42 @@ function Programmes({
           </div>
         </Modale>
       )}
-      {!ordonnes.length ? (
+      {parMasse && duCycle.length ? (
+        <Tableau>
+          <thead>
+            <tr>
+              <th>Niveau</th>
+              <th>Disciplines</th>
+              <th className="w-44">Masse horaire</th>
+            </tr>
+          </thead>
+          <tbody>
+            {duCycle.map((n) => {
+              const x = quotaDe(n.code);
+              return (
+                <tr key={n.code} className="align-top">
+                  <td className="whitespace-nowrap">
+                    <span className="inline-flex items-center gap-1">
+                      <button type="button" onClick={() => setNiveau(n.code)} title="Ouvrir le détail de ce niveau dans une fenêtre" className="rounded px-1 text-left font-medium text-marque-700 hover:bg-marque-50 hover:underline">
+                        {n.libelle}
+                      </button>
+                      {crayon(n)}
+                      {modifierNiveau && (
+                        <BoutonIcone libelle={`Renommer ou supprimer le niveau « ${n.libelle} »`} onClick={() => modifierNiveau(n)}>
+                          <Settings2 />
+                        </BoutonIcone>
+                      )}
+                    </span>
+                    {n.donnees.description ? <span className="block max-w-52 px-1 text-[12px] whitespace-normal text-zinc-500">{String(n.donnees.description)}</span> : null}
+                  </td>
+                  <td className="min-w-60 leading-relaxed">{x ? x.disciplines?.length ? <Disciplines liste={x.disciplines} /> : <span className="text-zinc-400">Rien de saisi</span> : <span className="text-zinc-300">…</span>}</td>
+                  <td>{x && <MasseHoraire niveau={x} />}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </Tableau>
+      ) : !ordonnes.length ? (
         <Vide>Rien de saisi pour ce cycle.{choisir ? " Le bouton « Ajouter » ouvre la saisie d’un niveau." : ""}</Vide>
       ) : (
         // Tout le cycle : niveaux en lignes, matières en colonnes. La colonne des niveaux reste
@@ -692,10 +853,17 @@ function Programmes({
           </tbody>
         </Tableau>
       )}
-      <p className="text-[11px] text-zinc-400">
-        Heures par semaine et coefficient (« c ») de chaque matière. Cliquez sur un niveau pour ouvrir son détail dans une fenêtre
-        {choisir ? " ; cliquez sur une case pour saisir ses heures ; le crayon ouvre tout le niveau, la roue renomme ou supprime le niveau" : ""}.
-      </p>
+      {parMasse ? (
+        <p className="text-[11px] text-zinc-400">
+          Texte officiel : cadre indicatif de la DGAENF du 21 août 2026. Il donne la masse horaire de tout le niveau, sans heures par discipline.
+          {choisir ? " Le crayon modifie la masse horaire, les jours de cours et les disciplines ; la roue renomme ou supprime le niveau." : ""}
+        </p>
+      ) : (
+        <p className="text-[11px] text-zinc-400">
+          Heures par semaine et coefficient (« c ») de chaque matière. Cliquez sur un niveau pour ouvrir son détail dans une fenêtre
+          {choisir ? " ; cliquez sur une case pour saisir ses heures ; le crayon ouvre tout le niveau, la roue renomme ou supprime le niveau" : ""}.
+        </p>
+      )}
       {caseOuverte && (
         <CaseQuota
           cycle={cycle}
@@ -712,6 +880,40 @@ function Programmes({
         />
       )}
     </div>
+  );
+}
+
+/** Les disciplines d'un niveau, écrites comme dans le texte : « Français (Lecture, Écriture…), Éducation civique… ». */
+function Disciplines({ liste }: { liste: Discipline[] }) {
+  const blocs: { nom: string; membres: Discipline[]; groupe: boolean }[] = [];
+  for (const d of liste) {
+    // Les parties d'une même discipline se suivent, à la place de la première
+    const deja = d.groupe ? blocs.find((b) => b.groupe && b.nom === d.groupe) : undefined;
+    if (deja) deja.membres.push(d);
+    else blocs.push({ nom: d.groupe ?? d.libelle, membres: [d], groupe: !!d.groupe });
+  }
+  const nom = (d: Discipline) => `${d.libelle}${d.heures ? ` ${heures(d.heures)}` : ""}`;
+  return (
+    <>
+      {blocs.map((b, i) => (
+        <Fragment key={b.nom}>
+          {i > 0 && ", "}
+          <strong className="font-semibold">{b.groupe ? b.nom : nom(b.membres[0])}</strong>
+          {b.groupe && ` (${b.membres.map(nom).join(", ")})`}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+/** « 16 h par semaine », puis les jours de cours. */
+function MasseHoraire({ niveau }: { niveau: NiveauQuota }) {
+  if (!niveau.heures) return <span className="text-zinc-300">—</span>;
+  return (
+    <>
+      <strong className="font-semibold whitespace-nowrap tabular-nums">{heures(niveau.heures)} par semaine</strong>
+      {niveau.horaire && <span className="block text-[12px] text-zinc-500">{niveau.horaire}</span>}
+    </>
   );
 }
 
@@ -1259,7 +1461,10 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
             <Champ libelle="Type de matière">
               <SaisieReferentiel liste="TYPE_MATIERE" valeur={d("type")} changer={(x) => setD("type", x)} placeholder="Scientifique" />
             </Champ>
-            <label className="mt-6 flex items-center gap-2 text-[13px]">
+            <Champ libelle="Fait partie de (facultatif)" aide="Ex. « Français » pour la lecture et la grammaire : elles s’écrivent alors ensemble dans les quotas horaires.">
+              <Saisie value={d("groupe")} onChange={(e) => setD("groupe", e.target.value || null)} placeholder="Ex. Français" />
+            </Champ>
+            <label className="flex items-center gap-2 text-[13px]">
               <input type="checkbox" className="size-4 accent-marque-600" checked={f.donnees.specialiste === true} onChange={(e) => setD("specialiste", e.target.checked)} />
               Enseignant spécialisé exigé
             </label>
@@ -1269,6 +1474,16 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
           <Champ libelle="Description">
             <Saisie value={d("description")} onChange={(e) => setD("description", e.target.value)} placeholder={type === "SERIE" ? "Ex. Scientifique, dominante mathématiques" : ""} />
           </Champ>
+        )}
+        {type === "CYCLE" && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Champ libelle="Élèves au plus par classe" aide="Au-delà, la page de l’école dit « pléthore ». Vide : pas de limite.">
+              <Saisie inputMode="numeric" value={d("elevesMax")} onChange={(e) => setD("elevesMax", Number(e.target.value) || null)} placeholder="Ex. 50" />
+            </Champ>
+            <Champ libelle="Peu d’élèves en dessous de" aide="Vide : la page de l’école ne le dit pas.">
+              <Saisie inputMode="numeric" value={d("elevesPeu")} onChange={(e) => setD("elevesPeu", Number(e.target.value) || null)} placeholder="Ex. 25" />
+            </Champ>
+          </div>
         )}
         {type === "CYCLE" && (
           <label className="flex items-center gap-2 text-[13px]">

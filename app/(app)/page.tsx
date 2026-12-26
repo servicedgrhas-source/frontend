@@ -183,7 +183,7 @@ function TableauDeBordDgrhas() {
       </div>
       <Repartition titre="Répartition par type d’agent" icone={<UserRound className="size-4" />} total={totalAgents} unite="agents" parts={statuts} />
       {totalTypes > 0 && <Repartition titre="Répartition par type de personnel" icone={<UserRound className="size-4" />} total={totalTypes} unite="agents" parts={typesPersonnel} />}
-      {/* Les enseignants par type d'agent ; une accolade réunit fonctionnaires et contractuels, les agents salariés (DG, 20/12/2026) */}
+      {/* Les enseignants par type d'agent ; une accolade réunit fonctionnaires et contractuels, les enseignants salariés (DG, 20/12 et 26/12/2026) */}
       {totalEnseignants > 0 && (
         <Repartition
           titre="Répartition du personnel enseignant"
@@ -191,7 +191,7 @@ function TableauDeBordDgrhas() {
           total={totalEnseignants}
           unite="enseignants"
           parts={enseignants}
-          groupe={{ cles: ["FONCTIONNAIRE", "CONTRACTUEL"], libelle: "Agents salariés", href: `/personnel/agents?statut=FONCTIONNAIRE,CONTRACTUEL&${filtreEnseignant}&bourse=CONTROLES` }}
+          groupe={{ cles: ["FONCTIONNAIRE", "CONTRACTUEL"], libelle: "Enseignants salariés", href: `/personnel/agents?statut=FONCTIONNAIRE,CONTRACTUEL&${filtreEnseignant}&bourse=CONTROLES` }}
         />
       )}
 
@@ -232,6 +232,9 @@ function CarteVerte({ href, icone, libelle, nombre, detail }: { href: string; ic
   );
 }
 
+/** Le curseur est sur l'accolade (la somme de ses lignes), pas sur une ligne. */
+const SURVOL_GROUPE = "GROUPE";
+
 /**
  * Une répartition : à gauche les nombres et les pourcentages, à droite l'histogramme des pourcentages
  * (une seule série, une couleur ; le pourcentage écrit au-dessus de chaque colonne, le détail au survol).
@@ -249,7 +252,7 @@ function Repartition({
   total: number;
   unite: string;
   parts: Part[];
-  /** Des lignes qui se suivent, réunies par une accolade avec leur somme (« Agents salariés »). */
+  /** Des lignes qui se suivent, réunies par une accolade avec leur somme (« Enseignants salariés »). */
   groupe?: { cles: string[]; libelle: string; href?: string };
 }) {
   const [survol, setSurvol] = useState<string | null>(null);
@@ -262,10 +265,19 @@ function Repartition({
   const premier = groupe ? parts.findIndex((x) => groupe.cles.includes(x.cle)) : -1;
   const nbGroupe = groupe ? parts.filter((x) => groupe.cles.includes(x.cle)).length : 0;
   const nGroupe = groupe ? parts.filter((x) => groupe.cles.includes(x.cle)).reduce((n, x) => n + x.n, 0) : 0;
-  // Court, sur trois lignes : la colonne du tableau reste étroite
+  // Sur l'accolade (DG, 26/12/2026) : le cadre noir dit la somme, et toutes ses lignes s'allument
+  const surGroupe = survol === SURVOL_GROUPE;
+  const allumee = (cle: string) => survol === cle || (surGroupe && !!groupe?.cles.includes(cle));
+  const hauteur = (n: number) => (pct(n) / haut) * 100;
+  // La place des colonnes réunies : la même pour leur cadre noir et pour l'accolade en dessous
+  const placeGroupe = {
+    left: `calc(${premier} * (100% + ${ecart}) / ${parts.length})`,
+    width: `calc(${nbGroupe} * (100% + ${ecart}) / ${parts.length} - ${ecart})`,
+  };
+  // Court, sur trois ou quatre lignes : la colonne du tableau reste étroite, sans entrer dans l'histogramme
   const libelleGroupe = groupe && (
     <>
-      <span className="block text-[12px] font-semibold whitespace-nowrap text-marque-700">{groupe.libelle}</span>
+      <span className="block text-[11px] font-semibold text-marque-700 sm:text-[12px]">{groupe.libelle}</span>
       <span className="block whitespace-nowrap tabular-nums">{nf.format(nGroupe)}</span>
       <span className="block font-semibold whitespace-nowrap tabular-nums">{pourcent(pct(nGroupe))} %</span>
     </>
@@ -283,8 +295,9 @@ function Repartition({
         </span>
       }
     >
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-        <table className="w-full text-[13px]">
+      {/* Le tableau garde au moins la place de ses mots : l'accolade et son libellé n'entrent pas dans l'histogramme */}
+      <div className="grid gap-6 lg:grid-cols-[minmax(min-content,1fr)_minmax(0,1.2fr)]">
+        <table className={`w-full ${groupe ? "text-[12px] sm:text-[13px]" : "text-[13px]"}`}>
           <thead>
             <tr className="text-left text-[11px] tracking-wide text-zinc-400 uppercase">
               <th className="pb-2 font-medium" />
@@ -295,7 +308,7 @@ function Repartition({
           </thead>
           <tbody className="divide-y divide-zinc-100">
             {parts.map((x, i) => (
-              <tr key={x.cle} className={survol === x.cle ? "bg-zinc-50" : undefined} onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
+              <tr key={x.cle} className={allumee(x.cle) ? "bg-zinc-50" : undefined} onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
                 <td className="py-2 pr-2">
                   {x.href ? (
                     <Link href={x.href} className="hover:text-marque-700 hover:underline">
@@ -305,15 +318,19 @@ function Repartition({
                     x.libelle
                   )}
                 </td>
-                <td className="py-2 pl-3 text-right whitespace-nowrap tabular-nums">{nf.format(x.n)}</td>
-                <td className="py-2 pl-3 text-right font-semibold whitespace-nowrap tabular-nums">{pourcent(pct(x.n))} %</td>
+                <td className="py-2 pl-2 text-right whitespace-nowrap tabular-nums sm:pl-3">{nf.format(x.n)}</td>
+                <td className="py-2 pl-2 text-right font-semibold whitespace-nowrap tabular-nums sm:pl-3">{pourcent(pct(x.n))} %</td>
                 {/* L'accolade, à droite des lignes qu'elle réunit, avec leur somme */}
                 {groupe &&
                   (i === premier ? (
-                    // L'accolade en fond de la cellule : elle prend toujours la hauteur des lignes réunies
+                    // L'accolade en fond de la cellule : elle prend toujours la hauteur des lignes réunies.
+                    // Cette cellule est dans la première ligne : elle a son propre survol, sinon le cadre
+                    // noir disait « Fonctionnaires »
                     <td
                       rowSpan={nbGroupe}
-                      className="bg-white py-1 pr-1 pl-7 align-middle"
+                      onMouseEnter={() => setSurvol(SURVOL_GROUPE)}
+                      onMouseLeave={() => setSurvol(x.cle)}
+                      className={`${surGroupe ? "bg-zinc-50" : "bg-white"} py-1 pl-6 align-middle sm:pr-1 sm:pl-7`}
                       style={{ backgroundImage: ACCOLADE_FOND, backgroundRepeat: "no-repeat", backgroundSize: "14px calc(100% - 12px)", backgroundPosition: "8px center" }}
                     >
                       {groupe.href ? (
@@ -349,11 +366,12 @@ function Repartition({
             ))}
             <div className={`absolute inset-0 flex ${serre ? "gap-1.5" : "gap-2"}`}>
               {parts.map((x) => {
-                const h = (pct(x.n) / haut) * 100;
+                const h = hauteur(x.n);
                 return (
                   <div key={x.cle} className="relative h-full min-w-0 flex-1" onMouseEnter={() => setSurvol(x.cle)} onMouseLeave={() => setSurvol(null)}>
+                    {/* (le cadre noir ne retient pas le curseur : il couvre le libellé de l'accolade, à gauche) */}
                     {survol === x.cle && (
-                      <div className="absolute left-1/2 z-10 -translate-x-1/2 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 2.4rem)` }}>
+                      <div className="pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg" style={{ bottom: `calc(${h}% + 2.4rem)` }}>
                         <div className="font-semibold">{x.libelle}</div>
                         <div className="text-white/70">
                           {nf.format(x.n)} {unite} · {pourcent(pct(x.n))} %
@@ -365,31 +383,41 @@ function Repartition({
                       <span className={`block font-semibold text-zinc-700 ${serre ? "text-[10px]" : "text-[11px]"}`}>{pourcent(pct(x.n))}&nbsp;%</span>
                       <span className="block text-[10px] text-zinc-500">{nf.format(x.n)}</span>
                     </span>
-                    <div className={`absolute bottom-0 left-1/2 w-full max-w-12 -translate-x-1/2 rounded-t-[4px] transition-colors ${survol === x.cle ? "bg-marque-600" : "bg-marque-500"}`} style={{ height: `${x.n ? Math.max(h, 0.8) : 0}%` }} />
-                    <span className={`absolute inset-x-0 top-full mt-1.5 text-center leading-tight ${serre ? "-mx-0.5 text-[10px]" : "truncate text-[11px]"} ${survol === x.cle ? "font-medium text-encre" : "text-zinc-500"}`}>{x.court}</span>
+                    <div className={`absolute bottom-0 left-1/2 w-full max-w-12 -translate-x-1/2 rounded-t-[4px] transition-colors ${allumee(x.cle) ? "bg-marque-600" : "bg-marque-500"}`} style={{ height: `${x.n ? Math.max(h, 0.8) : 0}%` }} />
+                    <span className={`absolute inset-x-0 top-full mt-1.5 text-center leading-tight ${serre ? "-mx-0.5 text-[10px]" : "-mx-1.5 text-[11px] whitespace-nowrap"} ${allumee(x.cle) ? "font-medium text-encre" : "text-zinc-500"}`}>{x.court}</span>
                   </div>
                 );
               })}
             </div>
+            {/* Le cadre noir de l'accolade, au-dessus des colonnes réunies */}
+            {groupe && surGroupe && (
+              <div className="pointer-events-none absolute z-10 flex justify-center" style={{ ...placeGroupe, bottom: `calc(${Math.max(...parts.filter((x) => groupe.cles.includes(x.cle)).map((x) => hauteur(x.n)))}% + 2.4rem)` }}>
+                <div className="rounded-xl bg-nuit px-3 py-2 text-[11px] whitespace-nowrap text-white shadow-lg">
+                  <div className="font-semibold">{groupe.libelle}</div>
+                  <div className="text-white/70">
+                    {nf.format(nGroupe)} {unite} · {pourcent(pct(nGroupe))} %
+                  </div>
+                </div>
+              </div>
+            )}
             {/* Sous les colonnes réunies : la même accolade, avec leur somme */}
             {groupe && premier >= 0 && (
-              <div
-                className="absolute top-full mt-6 text-center text-[11px] text-zinc-600"
-                style={{
-                  left: `calc(${premier} * (100% + ${ecart}) / ${parts.length})`,
-                  width: `calc(${nbGroupe} * (100% + ${ecart}) / ${parts.length} - ${ecart})`,
-                }}
-              >
+              <div className="absolute top-full mt-6 text-center text-[11px] text-zinc-600" style={placeGroupe} onMouseEnter={() => setSurvol(SURVOL_GROUPE)} onMouseLeave={() => setSurvol(null)}>
                 <Accolade className="block h-2.5 w-full text-marque-600" />
-                {groupe.href ? (
-                  <Link href={groupe.href} className="mt-0.5 inline-block leading-tight hover:underline">
-                    {groupe.libelle} · <span className="font-semibold tabular-nums">{nf.format(nGroupe)}</span>
-                  </Link>
-                ) : (
-                  <span className="mt-0.5 inline-block leading-tight">
-                    {groupe.libelle} · <span className="font-semibold tabular-nums">{nf.format(nGroupe)}</span>
-                  </span>
-                )}
+                {/* (centré même quand les colonnes sont plus étroites que le libellé) */}
+                <div className="mt-0.5 flex justify-center leading-tight whitespace-nowrap">
+                  {groupe.href ? (
+                    <Link href={groupe.href} className="shrink-0 hover:underline">
+                      {groupe.libelle}
+                      <span className="block font-semibold tabular-nums">{nf.format(nGroupe)}</span>
+                    </Link>
+                  ) : (
+                    <span className="shrink-0">
+                      {groupe.libelle}
+                      <span className="block font-semibold tabular-nums">{nf.format(nGroupe)}</span>
+                    </span>
+                  )}
+                </div>
               </div>
             )}
           </div>

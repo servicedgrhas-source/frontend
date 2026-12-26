@@ -54,13 +54,12 @@ export function ImpressionCarriere() {
 }
 
 /**
- * Catégorie, échelle et échelon en chiffres romains sur la fiche imprimée (18/12/2026) : la saisie
- * reste en chiffres partout ; à l'impression, chaque nombre seul devient romain (« 2 » → « II »,
- * « Échelle 3 » → « Échelle III », « HC 2 » → « HC II »).
+ * Sur la fiche imprimée, seule la catégorie est en chiffres romains (même notée « 2 » dans la base) ;
+ * l'échelle et l'échelon sont des chiffres ordinaires (26/12/2026).
  */
-const enRomains = (t: string) => t.replace(/\b\d{1,2}\b/g, (x) => romain(Number(x)));
-/** « échelon III », « échelon II hors classe ». */
-const echelonRomain = (k: string, horsClasse = "Hors classe") => (k.startsWith("HC ") ? `échelon ${enRomains(k.slice(3))} ${horsClasse.toLowerCase()}` : `échelon ${enRomains(k)}`);
+const categorieRomaine = (t: string) => t.replace(/^\s*(\d)\s*$/, (_, n: string) => romain(Number(n)));
+/** « échelon 3 », « échelon 2 hors classe ». */
+const echelonEnClair = (k: string, horsClasse = "Hors classe") => (k.startsWith("HC ") ? `échelon ${k.slice(3)} ${horsClasse.toLowerCase()}` : `échelon ${k}`);
 
 function construire(d: DossierCarriere) {
   const v = d.situation.valeurs;
@@ -180,7 +179,7 @@ function construire(d: DossierCarriere) {
           {titre("2. Situation professionnelle")}
           {ligne("Statut", d.agent.libelleStatut)}
           {ligne("Grade", val("GRADE"))}
-          {ligne("Catégorie · échelle · échelon", [val("CATEGORIE"), val("ECHELLE"), val("ECHELON")].map(enRomains).join(" · "))}
+          {ligne("Catégorie · échelle · échelon", [categorieRomaine(val("CATEGORIE")), val("ECHELLE"), val("ECHELON")].join(" · "))}
           {ligne(`${LIBELLE_ENTREE}/engagement`, dateEntree(d) ?? "—")}
           {av &&
             ligne(
@@ -189,7 +188,7 @@ function construire(d: DossierCarriere) {
               av.origine === "DERNIER"
                 ? dateFr(av.depuis)
                 : d.situation.dateManquante
-                  ? `À renseigner (agent à l’échelon ${enRomains(val("ECHELON"))} : la date de sa dernière promotion manque)`
+                  ? `À renseigner (agent à l’échelon ${val("ECHELON")} : la date de sa dernière promotion manque)`
                   : "Aucune depuis l’entrée",
             )}
           {/* Chaque promotion (ou avancement) attendue depuis la dernière, avec l'échelon attendu */}
@@ -198,7 +197,7 @@ function construire(d: DossierCarriere) {
             ligne(
               "Promotions attendues/avancements attendus",
               d.situation.attendues
-                .map((x) => `${dateFr(x.date)}${x.echelon ? ` (${x.echelle ? `${enRomains(x.echelle)}, ` : ""}${x.echelonLibelle ? echelonRomain(x.echelonLibelle, d.situation.echelle?.libelleHorsClasse ?? undefined) : `échelon ${romain(x.echelon)}`})` : ""}`)
+                .map((x) => `${dateFr(x.date)}${x.echelon ? ` (${x.echelle ? `${x.echelle}, ` : ""}${x.echelonLibelle ? echelonEnClair(x.echelonLibelle, d.situation.echelle?.libelleHorsClasse ?? undefined) : `échelon ${x.echelon}`})` : ""}`)
                 .join(" ; "),
             )}
           {/* Juste sous les promotions attendues (DG, 17/11/2026) */}
