@@ -30,6 +30,7 @@ import {
   FileSpreadsheet,
   FileText,
   Gauge,
+  GitMerge,
   Globe,
   GraduationCap,
   HandHeart,
@@ -652,6 +653,13 @@ export const ESPACES: Espace[] = [
         icone: Route,
         visible: traiter,
         explication: "Les écoles rattachées à l’inspection d’un autre cycle (un CEG sous une IEPA…) : les mettre sous l’ICEG, l’ILZ ou l’IP de leur département, ou créer celle qui manque.",
+      },
+      {
+        href: "/ecoles/doublons",
+        libelle: "Écoles en double",
+        icone: GitMerge,
+        visible: traiter,
+        explication: "Les écoles qui ont deux fiches, souvent une dans l’ancien département et une dans le nouveau (découpage de 2024) : faire passer les agents et les classes à la vraie école et fermer l’autre, puis fondre les inspections de l’ancien découpage.",
       },
       {
         groupe: "Besoins en personnel",
