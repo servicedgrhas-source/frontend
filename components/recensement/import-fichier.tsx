@@ -1,5 +1,6 @@
 "use client";
 
+import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { type ReactNode, useState } from "react";
 import { useConfigRecensement } from "@/components/recensement/commun";
@@ -65,7 +66,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
   const [feuille, setFeuille] = useState("");
   const [statut, setStatut] = useState("");
   const [rapport, setRapport] = useState<Rapport | null>(null);
-  const [envoi, setEnvoi] = useState(false);
+  const [envoi, setEnvoi] = useState<"lecture" | "essai" | "import" | null>(null);
   const [erreur, setErreur] = useState<string | null>(null);
   const [verifier, setVerifier] = useState(false);
 
@@ -74,7 +75,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
 
   async function analyser(f: File) {
     setErreur(null);
-    setEnvoi(true);
+    setEnvoi("lecture");
     setRapport(null);
     setVerifier(false);
     try {
@@ -88,7 +89,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
     } catch (x) {
       setErreur((x as Error).message);
     } finally {
-      setEnvoi(false);
+      setEnvoi(null);
     }
   }
 
@@ -100,7 +101,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
       setErreur("Remplissez d’abord les champs en rouge.");
       return;
     }
-    setEnvoi(true);
+    setEnvoi(essai ? "essai" : "import");
     try {
       const fd = new FormData();
       fd.append("fichier", fichier);
@@ -110,7 +111,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
     } catch (x) {
       setErreur((x as Error).message);
     } finally {
-      setEnvoi(false);
+      setEnvoi(null);
     }
   }
 
@@ -142,7 +143,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
           </li>
         </ol>
       )}
-      <ZoneFichier accept=".xlsx" envoi={envoi && !feuilles} envoyer={analyser} libelleBouton="Lire le fichier" aide="Classeur Excel (.xlsx)" />
+      <ZoneFichier accept=".xlsx" envoi={envoi === "lecture"} envoyer={analyser} libelleBouton="Lire le fichier" aide="Classeur Excel (.xlsx)" />
       {erreur && (
         <div className="mt-4">
           <Alerte>{erreur}</Alerte>
@@ -180,13 +181,19 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
           </div>
           {!!choisie?.colonnesIgnorees.length && <p className="text-[12px] text-zinc-500">Colonnes non reconnues (ignorées) : {choisie.colonnesIgnorees.join(", ")}.</p>}
           <div className="flex flex-wrap gap-2">
-            <Bouton disabled={envoi} onClick={() => importer(true)}>
-              {envoi ? "Lecture…" : "Faire un essai"}
+            <Bouton disabled={!!envoi} onClick={() => importer(true)}>
+              {envoi === "essai" && <Loader2 className="animate-spin" />}
+              {envoi === "essai" ? "Essai en cours…" : "Faire un essai"}
             </Bouton>
-            <Bouton variante="principal" disabled={envoi || !rapport?.essai || rapport.feuille !== feuille} onClick={() => importer(false)}>
-              Importer pour de bon
+            <Bouton variante="principal" disabled={!!envoi || !rapport?.essai || rapport.feuille !== feuille} onClick={() => importer(false)}>
+              {envoi === "import" && <Loader2 className="animate-spin" />}
+              {envoi === "import" ? "Import en cours…" : "Importer pour de bon"}
             </Bouton>
-            {!rapport?.essai && <span className="self-center text-[12px] text-zinc-500">Faites d’abord un essai : il montre ce qui sera fait, sans rien enregistrer.</span>}
+            {envoi === "import" ? (
+              <span className="self-center text-[12px] text-zinc-500">Cela peut durer une minute : laissez la page ouverte.</span>
+            ) : (
+              !rapport && <span className="self-center text-[12px] text-zinc-500">Faites d’abord un essai : il montre ce qui sera fait, sans rien enregistrer.</span>
+            )}
           </div>
           {rapport &&
             (rapport.recensement ? (
@@ -196,15 +203,21 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
                   <strong>{nf.format(rapport.lues)}</strong> lignes lues.
                   <ul className="mt-1.5 list-disc space-y-0.5 pl-5">
                     <li>
-                      <strong>{s(rapport.misAJour, "agent", "agents")}</strong> de la base {rapport.essai ? "seraient complétés" : "complétés"} ({s(rapport.valeursAjoutees ?? 0, "rubrique remplie", "rubriques remplies")})
+                      <strong>{s(rapport.misAJour, "agent", "agents")}</strong> de la base {rapport.misAJour > 1 ? (rapport.essai ? "seraient complétés" : "complétés") : rapport.essai ? "serait complété" : "complété"} ({s(rapport.valeursAjoutees ?? 0, "rubrique remplie", "rubriques remplies")})
                     </li>
                     <li>{s(rapport.inchanges ?? 0, "agent retrouvé", "agents retrouvés")} à qui le fichier n’apporte rien de nouveau</li>
                     <li>
-                      <strong>{s(rapport.crees, "agent absent de la base", "agents absents de la base")}</strong> {rapport.essai ? "seraient ajoutés" : "ajoutés"} et envoyés au contrôle, puis au DG
+                      <strong>{s(rapport.crees, "agent absent de la base", "agents absents de la base")}</strong> {rapport.crees > 1 ? (rapport.essai ? "seraient ajoutés et envoyés" : "ajoutés et envoyés") : rapport.essai ? "serait ajouté et envoyé" : "ajouté et envoyé"} au contrôle, puis au DG
                     </li>
                     {!!rapport.ignorees && <li>{s(rapport.ignorees, "ligne ignorée", "lignes ignorées")} (détail ci-dessous)</li>}
                   </ul>
-                  {!rapport.essai && rapport.crees > 0 && <div className="mt-1.5">Les agents ajoutés sont dans l’onglet « À contrôler » plus bas.</div>}
+                  {!rapport.essai && rapport.crees > 0 && (
+                    <div className="mt-1.5">
+                      <Link href="/recensement/controle?onglet=controler" className="font-semibold underline">
+                        Contrôler les agents ajoutés
+                      </Link>
+                    </div>
+                  )}
                 </Alerte>
                 {(rapport.differences ?? []).map((r) => (
                   <Details key={r.champ} titre={`${nf.format(r.n)} valeur(s) différente(s) de la base pour « ${r.champ} » : gardées sans les remplacer, à vérifier sur la fiche`} lignes={r.exemples} />

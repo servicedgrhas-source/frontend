@@ -7,7 +7,7 @@ import { type ListeReference, SaisieReferentiel } from "@/components/saisie-refe
 import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
-import { emailFaux, espacerTelephone, taperTelephone } from "@/lib/controles-saisie";
+import { emailFaux, espacerTelephone, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 
 /* ------------------------------ Configuration ------------------------------ */
 
@@ -260,14 +260,6 @@ const SUGGESTIONS: Record<string, { liste: ListeReference; avertissement: string
 /** Années d'obtention : quatre chiffres, de 1940 à cette année. */
 const ANNEES = new Set(["PROMOTION_FORMATION", "AUTRES_DIPLOMES.ANNEE"]);
 
-/** Même règle que le serveur : un ou deux numéros (séparés par « / »), 8 à 15 chiffres sans le +242. */
-export function telephoneFaux(v: string) {
-  const numeros = v
-    .split(/\s*[/;|]\s*|\s+(?:ou|et)\s+/i)
-    .map((t) => t.replace(/[^\d+]/g, "").replace(/^\+?242/, "").replace(/\D/g, ""))
-    .filter(Boolean);
-  return !!v.trim() && (!numeros.length || numeros.some((n) => n.length < 8 || n.length > 15));
-}
 export { emailFaux };
 const anneeFausse = (v: string) => !!v.trim() && (!/^\d{4}$/.test(v.trim()) || +v < 1940 || +v > new Date().getFullYear());
 

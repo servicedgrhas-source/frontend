@@ -164,21 +164,24 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
   const texte = creneaux.map((c) => `${c.debut}-${c.fin}`).join(", ");
   const choisi = enTexte(jours) + "|" + duree;
   const nomJour = (j: number) => JOURS[j].toLowerCase();
-  const probleme = (() => {
-    if (!travailles.length) return admin ? "Choisissez au moins un jour de travail." : "Choisissez au moins un jour de cours.";
+  // Ce qui ne va pas, et le jour concerné : dit dans la case de ce jour (27/12/2026 : tout en bas de
+  // l'écran, on ne le voyait pas, et les horaires n'étaient pas gardés)
+  const faute = ((): { jour: number | null; texte: string } | null => {
+    if (!travailles.length) return { jour: null, texte: admin ? "Choisissez au moins un jour de travail." : "Choisissez au moins un jour de cours." };
     for (const j of travailles) {
       const h = jours[j];
-      if (minutes(h.fin) <= minutes(h.debut)) return `Le ${nomJour(j)} : la fin doit être après le début.`;
+      if (minutes(h.fin) <= minutes(h.debut)) return { jour: j, texte: "la fin doit être après le début." };
       let avant = minutes(h.debut);
       for (const p of [...h.pauses].sort((a, b) => minutes(a.debut) - minutes(b.debut))) {
-        if (minutes(p.fin) <= minutes(p.debut)) return `Le ${nomJour(j)} : une pause finit avant de commencer.`;
-        if (minutes(p.debut) < avant || minutes(p.fin) > minutes(h.fin)) return `Le ${nomJour(j)} : chaque pause doit être dans la journée, sans en chevaucher une autre.`;
+        if (minutes(p.fin) <= minutes(p.debut)) return { jour: j, texte: "une pause finit avant de commencer." };
+        if (minutes(p.debut) < avant || minutes(p.fin) > minutes(h.fin)) return { jour: j, texte: "chaque pause doit être dans la journée, sans en chevaucher une autre." };
         avant = minutes(p.fin);
       }
-      if (!admin && !coursDuJour(h, duree).length) return `Le ${nomJour(j)} : aucune heure de cours ne tient entre le début et la fin.`;
+      if (!admin && !coursDuJour(h, duree).length) return { jour: j, texte: "aucune heure de cours ne tient entre le début et la fin." };
     }
     return null;
   })();
+  const probleme = !faute ? null : faute.jour === null ? faute.texte : `Le ${nomJour(faute.jour)} : ${faute.texte}`;
   const garder = () => {
     if (probleme) return;
     const horaires = Object.fromEntries(travailles.map((j) => [String(j), { ...jours[j], pauses: [...jours[j].pauses].sort((a, b) => minutes(a.debut) - minutes(b.debut)) }]));
@@ -238,7 +241,7 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
         {travailles.map((j) => {
           const h = jours[j];
           return (
-            <div key={j} className="space-y-2 rounded-xl border border-zinc-200 p-2.5">
+            <div key={j} data-horaire-faux={faute?.jour === j || undefined} className={cx("space-y-2 rounded-xl border p-2.5", faute?.jour === j ? "border-rouge-400 bg-rouge-50" : "border-zinc-200")}>
               <div className="flex items-center gap-2">
                 <span className="flex-1 text-[15px] font-semibold">{JOURS[j]}</span>
                 <span className="text-[12px] text-zinc-500">{admin ? `${enHeures(dureeDuJour(h))} de service` : `${coursDuJour(h, duree).length} heure(s) de cours`}</span>
@@ -253,6 +256,11 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
                   {choix(h.fin, (v) => majJour(j, (x) => ({ ...x, fin: v })), `Fin du ${nomJour(j)}`)}
                 </label>
               </div>
+              {faute?.jour === j && (
+                <p role="alert" className="text-[13px] font-medium text-rouge-700">
+                  Pas encore gardé : {faute.texte}
+                </p>
+              )}
               {h.pauses.map((p, k) => (
                 <div key={k} className="flex items-end gap-2">
                   <label className="block flex-1 text-[12px] font-medium text-zinc-600">
@@ -292,7 +300,11 @@ export function HorairesEcole({ edt, attente, changer }: { edt: EdtPaquet; atten
             </div>
           );
         })}
-        {probleme && <Alerte>{probleme}</Alerte>}
+        {probleme && (
+          <div data-horaire-faux={faute?.jour === null || undefined}>
+            <Alerte>{probleme}</Alerte>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           {!edt.propres && !attente?.reglages && (
             <Bouton variante="principal" disabled={!!probleme} onClick={garder}>

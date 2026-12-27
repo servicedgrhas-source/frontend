@@ -23,7 +23,7 @@ import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
 import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnAttente, type EdtPaquet, type Plage } from "@/components/recensement/emploi-du-temps-terrain";
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, garderImage, lire, lireImage, nettoyerImages, noterEnAttente, noterServeur, reglerRangement, surAvantEffacement } from "@/lib/coffre-terrain";
-import { emailFaux, espacerTelephone, matriculeFaux, taperTelephone } from "@/lib/controles-saisie";
+import { emailFaux, espacerTelephone, matriculeFaux, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 import { direManquesReference, ecrireReference, lireReference, manquesReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
@@ -297,6 +297,8 @@ interface Ligne {
   erreur?: string;
   /** Nouvelle ligne en cours de saisie : ne part pas tant qu'on n'a pas touché « Enregistrer » (15/12/2026). */
   brouillon?: boolean;
+  /** « Travaille ici », « C'est lui » : la ligne dont celle-ci a pris la place (la fiche ouverte la suit, 27/12/2026). */
+  suiteDe?: string;
   /** Retiré avec « Retirer des agents » : caché de la liste, part à l'envoi (ne travaille plus ici, inconnu ici). */
   retire?: boolean;
   /** Son unité n'est pas sûre : signalée au contrôle avec l'observation (protocole du 17/12/2026). */
@@ -329,6 +331,11 @@ interface Etat {
   nouveauxBatiments?: { cle: string; nom: string; type?: string; etat?: string; position?: Position; erreur?: string }[];
   nouvellesSalles?: NouvelleSalle[];
   nouvellesClasses?: NouvelleClasse[];
+  /**
+   * Les bâtiments et salles ajoutés ici et partis : clé de l'appareil → numéro reçu du serveur. Une salle
+   * notée pendant que son bâtiment partait le retrouve (27/12/2026 : elle attendait pour toujours).
+   */
+  clesInfra?: Record<string, number>;
   /** Bâtiments, salles, classes déjà enregistrés, renommés ou supprimés sur place (18/12/2026). */
   infraChangements?: ChangementInfra[];
   /** Les unités de l'organigramme confirmées (FONCTIONNE) ou introuvables (NEXISTE_PAS) sur place, à envoyer. */
@@ -371,6 +378,8 @@ interface Annuaire {
   lignes: LigneAnnuaire[];
 }
 const frais = (le?: string) => !!le && Date.now() - new Date(le).getTime() < 24 * 3600 * 1000;
+/** Dernière demande de la liste nationale par la synchronisation : une par heure au plus si le réseau coupe (1,7 Mo). */
+let annuaireDemande = 0;
 /** L'annuaire : téléchargé une fois par jour, avec l'école ou le département. */
 async function garderAnnuaire(dep: number | null) {
   if (frais(lire<Annuaire>("annuaire:national")?.le)) return;
@@ -841,6 +850,8 @@ async function envoyerConstatEcole(e: Etat): Promise<Etat> {
 /** Une erreur du serveur sur un ajout (valeur refusée) : gardée sur la ligne ; sans réseau : on arrête. */
 // (session expirée, trop de demandes, serveur en panne ou qui redémarre : ce n'est pas un refus, on garde
 // et on renvoie ; avant le 19/12/2026, un renommage était alors abandonné et une photo restait bloquée)
+/** Le message d'une erreur, avec son point (certains l'ont déjà). */
+const phrase = (e: unknown) => `${(e as Error).message.replace(/\.$/, "")}.`;
 const refusParServeur = (e: unknown) => e instanceof ErreurApi && [400, 403, 404, 409, 413, 415, 422].includes(e.statut);
 const nombreOuNull = (v: string) => (v.trim() && Number.isFinite(Number(v)) ? Number(v) : null);
 
@@ -1028,6 +1039,18 @@ async function envoyerChangementsInfra(id: number): Promise<{ faits: number; cou
   return { faits, coupure, refus };
 }
 
+/** Le bâtiment (la salle) choisi, désigné par sa clé : son numéro s'il est parti depuis, rien s'il n'existe plus. */
+const valeurSuivie = (e: Etat, valeur: string, liste: { id: number }[]) => {
+  const n = valeur.startsWith("cle:") ? e.clesInfra?.[valeur.slice(4)] : undefined;
+  return n === undefined ? valeur : liste.some((x) => x.id === n) ? `id:${n}` : "";
+};
+/** Les salles et classes notées ici suivent le bâtiment, la salle partis pendant qu'on remplissait la fenêtre (27/12/2026). */
+const suivreCles = (e: Etat): Etat => ({
+  ...e,
+  nouvellesSalles: e.nouvellesSalles?.map((x) => ({ ...x, batiment: valeurSuivie(e, x.batiment, e.paquet.batiments) })),
+  nouvellesClasses: e.nouvellesClasses?.map((x) => ({ ...x, salle: valeurSuivie(e, x.salle, e.paquet.listeSalles ?? []) })),
+});
+
 /**
  * Envoyer ce qui a été ajouté sur place dans l'école : les changements, puis les bâtiments, les salles
  * (qui peuvent être dans un bâtiment ajouté ici), les classes (dans une salle ajoutée ici). Chaque
@@ -1047,6 +1070,20 @@ async function envoyerBatiments(id: number): Promise<{ faits: number; coupure: u
     refus.push(`${nom} : ${(err as Error).message}`);
     noter((err as Error).message);
   };
+  // Ce qui attend un bâtiment, une salle dont l'appareil ne sait plus rien (noté avant le 27/12/2026) :
+  // le serveur se souvient de sa clé et rend son numéro ; inconnue (sans nom, il refuse), on part sans lui
+  const retrouver = async (chemin: "batiments" | "salles", valeurs: string[], attendent: { cle: string }[]) => {
+    const perdues = [...new Set(valeurs)].filter((v) => v.startsWith("cle:")).map((v) => v.slice(4)).filter((cle) => !attendent.some((x) => x.cle === cle));
+    for (const cle of perdues) {
+      const garder = (n: number) => changerEtat(id, (e) => suivreCles({ ...e, clesInfra: { ...e.clesInfra, [cle]: n } }));
+      try {
+        garder(maintenant()?.clesInfra?.[cle] ?? (await api.post<{ id: number }>(`/recensement/terrain/ecole/${id}/${chemin}`, { cle, nom: "" })).id);
+      } catch (err) {
+        if (refusParServeur(err)) garder(0);
+        else coupure ??= err;
+      }
+    }
+  };
   await parSix(maintenant()?.nouveauxBatiments ?? [], async (b) => {
     try {
       const r = await api.post<{ id: number }>(`/recensement/terrain/ecole/${id}/batiments`, {
@@ -1062,6 +1099,7 @@ async function envoyerBatiments(id: number): Promise<{ faits: number; coupure: u
           {
             ...e,
             nouveauxBatiments: (e.nouveauxBatiments ?? []).filter((y) => y.cle !== b.cle),
+            clesInfra: { ...e.clesInfra, [b.cle]: r.id },
             // (les salles mises dans ce bâtiment le désignent maintenant par son numéro)
             nouvellesSalles: (e.nouvellesSalles ?? []).map((y) => (y.batiment === `cle:${b.cle}` ? { ...y, batiment: `id:${r.id}` } : y)),
             paquet: { ...e.paquet, batiments: [...e.paquet.batiments.filter((y) => y.id !== r.id), { id: r.id, nom: b.nom, type: b.type || null, etat: b.etat || "BON", latitude: b.position?.latitude ?? null, longitude: b.position?.longitude ?? null, precisionGps: b.position?.precisionGps ?? null, localiseLe: b.position?.localiseLe ?? null }] },
@@ -1076,6 +1114,7 @@ async function envoyerBatiments(id: number): Promise<{ faits: number; coupure: u
       rater(err, b.nom, (m) => changerEtat(id, (e) => ({ ...e, nouveauxBatiments: (e.nouveauxBatiments ?? []).map((y) => (y.cle === b.cle ? { ...y, erreur: m } : y)) })));
     }
   });
+  await retrouver("batiments", (maintenant()?.nouvellesSalles ?? []).map((x) => x.batiment), maintenant()?.nouveauxBatiments ?? []);
   // (dans un bâtiment ajouté ici et pas encore parti : la salle attend avec lui)
   await parSix((maintenant()?.nouvellesSalles ?? []).filter((x) => !x.batiment.startsWith("cle:")), async (x) => {
     try {
@@ -1087,6 +1126,7 @@ async function envoyerBatiments(id: number): Promise<{ faits: number; coupure: u
           {
             ...e,
             nouvellesSalles: (e.nouvellesSalles ?? []).filter((z) => z.cle !== x.cle),
+            clesInfra: { ...e.clesInfra, [x.cle]: r.id },
             nouvellesClasses: (e.nouvellesClasses ?? []).map((c) => (c.salle === `cle:${x.cle}` ? { ...c, salle: `id:${r.id}` } : c)),
             paquet: { ...e.paquet, listeSalles: [...(e.paquet.listeSalles ?? []).filter((z) => z.id !== r.id), { id: r.id, nom: x.nom, batimentId, type: x.type || null, capacite: nombreOuNull(x.capacite), etat: x.etat || "BON" }] },
           },
@@ -1100,6 +1140,7 @@ async function envoyerBatiments(id: number): Promise<{ faits: number; coupure: u
       rater(err, x.nom, (m) => changerEtat(id, (e) => ({ ...e, nouvellesSalles: (e.nouvellesSalles ?? []).map((z) => (z.cle === x.cle ? { ...z, erreur: m } : z)) })));
     }
   });
+  await retrouver("salles", (maintenant()?.nouvellesClasses ?? []).map((c) => c.salle), maintenant()?.nouvellesSalles ?? []);
   await parSix((maintenant()?.nouvellesClasses ?? []).filter((c) => !c.salle.startsWith("cle:")), async (c) => {
     try {
       const salleId = c.salle ? Number(c.salle.slice(3)) : null;
@@ -1795,6 +1836,22 @@ function synchroniserBase(): Promise<ResultatSynchro | null> {
       const e = lire<Etat>(`ecole:${id}`);
       if (e && !enAttenteEcole(e)) ecrire(`ecole:${id}`, null);
     }
+    // La liste où l'on cherche suit la base (27/12/2026) : une école renommée au bureau y gardait son
+    // ancien nom, une structure retirée ou réunie avec une autre y restait
+    const liste = lire<EcoleListe[]>("ecoles") ?? [];
+    const suivie = liste
+      .filter((x) => x.id in srv.ecoles)
+      .map((x) => {
+        const e = (lire<Etat>(`ecole:${x.id}`)?.paquet ?? lire<PaquetBase>(`base:${x.id}`))?.ecole;
+        return e ? { ...x, type: e.type ?? x.type, nom: e.nom, sigle: e.sigle ?? null, cycle: e.cycle, localite: e.localite, departementId: e.departementId ?? 0 } : x;
+      });
+    if (JSON.stringify(suivie) !== JSON.stringify(liste)) ecrire("ecoles", suivie);
+    // La liste nationale des agents (« Existe peut-être déjà », sans réseau) : une fois par jour, comme
+    // prévu. Elle n'était prise qu'au premier téléchargement (27/12/2026)
+    if (Date.now() - annuaireDemande > 3600_000) {
+      annuaireDemande = Date.now();
+      void garderAnnuaire(null);
+    }
     const res = { le: srv.le, envoyees, refusees, majEcoles: changees.length };
     compterEnAttente();
     ecrire("base:info", { ...(lire<InfoBase>("base:info") ?? info), synchro: srv.le, ecoles: Object.keys(srv.ecoles).length });
@@ -1943,7 +2000,7 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
       const r = await synchroniserBase();
       if (r) window.dispatchEvent(new CustomEvent(SYNCHRO_FAITE, { detail: r }));
     } catch (e) {
-      setErreur(`Synchronisation : ${(e as Error).message}. Tout reste sur l’appareil ; elle se refera seule.`);
+      setErreur(`Synchronisation : ${phrase(e)} Tout reste sur l’appareil ; elle se refera seule.`);
     } finally {
       setEnSynchro(false);
     }
@@ -1961,7 +2018,7 @@ function Mission({ enLigne, ouvrir, apres }: { enLigne: boolean; ouvrir: (id: nu
       sessionStorage.setItem(ACTUALISE, JSON.stringify({ envoyees: r?.envoyees ?? 0, majEcoles: r?.majEcoles ?? 0 }));
       window.location.reload();
     } catch (e) {
-      setErreur(`Actualisation impossible : ${(e as Error).message}. Tout reste sur l’appareil ; réessayez avec le réseau.`);
+      setErreur(`Actualisation impossible : ${phrase(e)} Tout reste sur l’appareil ; réessayez avec le réseau.`);
       setActualisation(false);
     }
   }, []);
@@ -2520,6 +2577,31 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
 
   // (l'icône « Actualiser » de la mission vient se mettre après le cadenas)
   const [placeActualiser, setPlaceActualiser] = useState<HTMLSpanElement | null>(null);
+  // Une ou deux écoles trouvées dans la mission : elles d'abord, les autres départements dessous
+  // (27/12/2026 : il fallait descendre sous 8 écoles d'ailleurs) ; au-delà, la liste cacherait ce bloc
+  const missionDAbord = trouvees.length > 0 && trouvees.length < 3;
+  const horsMission = !!ailleurs.length && (
+    <div className="space-y-1.5 rounded-xl bg-or-50 p-3 text-[13px] ring-1 ring-or-200">
+      <div className="font-medium text-or-800">Hors de votre mission :</div>
+      {ailleurs.some((e) => (e.departementId ?? 0) === 0) && (
+        <div className="text-[12px] text-or-800">Administration centrale : pour la recenser, la DGRHAS ajoute « Administration centrale » à votre mission (Agents recenseurs › crayon).</div>
+      )}
+      {ailleurs.map((e) => (
+        <div key={e.id} className="flex flex-col gap-1.5 text-zinc-700 sm:flex-row sm:items-center">
+          <span className="min-w-0 flex-1">
+            <strong>{e.nom}</strong> · {[e.localite, nomDepartement(e.departementId ?? 0)].filter(Boolean).join(" · ")}
+          </span>
+          {/* (l'administration centrale n'a pas de département : « devant elle » la mettrait dans celui
+              du recenseur ; c'est sa mission qu'on élargit) */}
+          {(e.departementId ?? 0) === 0 ? null : (
+            <Bouton onClick={() => setIci(e)}>
+              <MapPinned /> {(e.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "Je suis devant cette école" : "Je suis devant cette structure"}
+            </Bouton>
+          )}
+        </div>
+      ))}
+    </div>
+  );
   return (
     <div className="mx-auto max-w-3xl space-y-4">
       <EnTete
@@ -2543,28 +2625,7 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
           <Segments valeur={cycle} changer={setCycle} options={[{ valeur: "", libelle: "Tout" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle })), { valeur: "ADMIN", libelle: "Services et directions" }]} />
           {!ecoles.length && <p className="text-[13px] text-zinc-500">{enLigne ? "Chargement des écoles…" : "La liste des écoles n’a pas encore été chargée sur cet appareil : connectez-vous une première fois."}</p>}
           {q.trim().length >= 2 && !trouvees.length && !inspections.length && !ailleurs.length && <Vide>{cycle ? `Rien ne ressemble à « ${q.trim()} » dans « ${cycle === "ADMIN" ? "Services et directions" : CYCLES[cycle as keyof typeof CYCLES]} ». Touchez « Tout » pour chercher partout.` : `Aucune école ni structure ne ressemble à « ${q.trim()} ».`} Essayez un autre mot du nom ou le village. Si elle n’existe vraiment pas dans la liste, signalez-la ci-dessous.</Vide>}
-          {!!ailleurs.length && (
-            <div className="space-y-1.5 rounded-xl bg-or-50 p-3 text-[13px] ring-1 ring-or-200">
-              <div className="font-medium text-or-800">Hors de votre mission :</div>
-              {ailleurs.some((e) => (e.departementId ?? 0) === 0) && (
-                <div className="text-[12px] text-or-800">Administration centrale : pour la recenser, la DGRHAS ajoute « Administration centrale » à votre mission (Agents recenseurs › crayon).</div>
-              )}
-              {ailleurs.map((e) => (
-                <div key={e.id} className="flex flex-col gap-1.5 text-zinc-700 sm:flex-row sm:items-center">
-                  <span className="min-w-0 flex-1">
-                    <strong>{e.nom}</strong> · {[e.localite, nomDepartement(e.departementId ?? 0)].filter(Boolean).join(" · ")}
-                  </span>
-                  {/* (l'administration centrale n'a pas de département : « devant elle » la mettrait dans celui
-                      du recenseur ; c'est sa mission qu'on élargit) */}
-                  {(e.departementId ?? 0) === 0 ? null : (
-                    <Bouton onClick={() => setIci(e)}>
-                      <MapPinned /> {(e.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "Je suis devant cette école" : "Je suis devant cette structure"}
-                    </Bouton>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
+          {!missionDAbord && horsMission}
           {!recenseur && inspections.map((i) => (
             <div key={i.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-marque-200 bg-marque-50/60 px-3 py-2.5">
               <MapPinned className="size-5 text-marque-600" />
@@ -2616,6 +2677,7 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
               </li>
             ))}
           </ul>
+          {missionDAbord && horsMission}
         </div>
       </Carte>
       <EcoleAbsente enLigne={enLigne} nom={q.trim().length >= 2 && !trouvees.length ? q.trim() : ""} semblables={semblables} cestElle={cestElle} />
@@ -2988,7 +3050,7 @@ function FenetreBatiment({ refs, etats, pris, ajouter, fermer }: { refs?: RefsEc
 }
 
 /** Une salle, ou plusieurs pareilles d'un coup. */
-function FenetreSalle({ refs, etats, debut, batiments, pris, ajouter, fermer }: { refs?: RefsEcole; etats: { code: string; libelle: string }[]; debut: string; batiments: { valeur: string; libelle: string }[]; pris: string[]; ajouter: (l: NouvelleSalle[]) => void; fermer: () => void }) {
+function FenetreSalle({ refs, etats, debut, batiments, suivre, pris, ajouter, fermer }: { refs?: RefsEcole; etats: { code: string; libelle: string }[]; debut: string; batiments: { valeur: string; libelle: string }[]; suivre: (v: string) => string; pris: string[]; ajouter: (l: NouvelleSalle[]) => void; fermer: () => void }) {
   // (un seul bâtiment : c'est forcément celui-là)
   const [salle, setSalle] = useState<Omit<NouvelleSalle, "cle">>({ nom: "", batiment: batiments.length === 1 ? batiments[0].valeur : "", type: "", capacite: "", etat: "BON" });
   const [combien, setCombien] = useState("");
@@ -3024,7 +3086,7 @@ function FenetreSalle({ refs, etats, debut, batiments, pris, ajouter, fermer }: 
       )}
       <label className={ETIQUETTE_AJOUT}>
         Dans le bâtiment
-        <Liste className={CHAMP_AJOUT} value={salle.batiment} onChange={(e) => maj({ batiment: e.target.value })} options={[{ valeur: "", libelle: batiments.length ? "— Choisir —" : "Aucun bâtiment noté" }, ...batiments]} />
+        <Liste className={CHAMP_AJOUT} value={suivre(salle.batiment)} onChange={(e) => maj({ batiment: e.target.value })} options={[{ valeur: "", libelle: batiments.length ? "— Choisir —" : "Aucun bâtiment noté" }, ...batiments]} />
       </label>
       <div className={ETIQUETTE_AJOUT}>
         Type
@@ -3048,8 +3110,12 @@ function FenetreSalle({ refs, etats, debut, batiments, pris, ajouter, fermer }: 
   );
 }
 
+/** Au-delà, le serveur refuse le nombre : dit dès la saisie, à l'ajout comme au crayon. */
+const ELEVES_MAX = 300;
+const TROP_D_ELEVES = `${ELEVES_MAX} élèves au plus dans une classe : vérifiez le nombre.`;
+
 /** Une classe de l'année : son niveau (ou ses niveaux), ses effectifs, sa salle. */
-function FenetreClasse({ niveaux, salles, pris, niveauxPris, ajouter, fermer }: { niveaux: { code: string; libelle: string }[]; salles: { valeur: string; libelle: string }[]; pris: string[]; niveauxPris: string[]; ajouter: (c: NouvelleClasse) => void; fermer: () => void }) {
+function FenetreClasse({ niveaux, salles, suivre, pris, niveauxPris, ajouter, fermer }: { niveaux: { code: string; libelle: string }[]; salles: { valeur: string; libelle: string }[]; suivre: (v: string) => string; pris: string[]; niveauxPris: string[]; ajouter: (c: NouvelleClasse) => void; fermer: () => void }) {
   const VIDE: Omit<NouvelleClasse, "cle"> = { niveau: "", nom: "", salle: "", effectif: "", effectifFilles: "", autresNiveaux: [] };
   const [classe, setClasse] = useState(VIDE);
   // Classe multigrade (17/12/2026) : plusieurs niveaux dans la même classe
@@ -3068,6 +3134,7 @@ function FenetreClasse({ niveaux, salles, pris, niveauxPris, ajouter, fermer }: 
     if (multigrade && !classe.autresNiveaux?.length) return setErreur("Classe multigrade : touchez les autres niveaux de la classe.");
     const nom = classe.nom.trim() || nomPropose(classe.niveau);
     if (pris.some((x) => x.trim().toUpperCase() === nom.toUpperCase())) return setErreur(`La classe « ${nom} » existe déjà : donnez-lui un autre nom (ex. ${nom} B).`);
+    if (Number(classe.effectif) > ELEVES_MAX || Number(classe.effectifFilles) > ELEVES_MAX) return setErreur(TROP_D_ELEVES);
     if (classe.effectif && classe.effectifFilles && Number(classe.effectifFilles) > Number(classe.effectif)) return setErreur("Plus de filles que d’élèves : vérifiez les effectifs.");
     ajouter({ ...classe, nom, cle: `c${Date.now()}` });
     if (!encore) return fermer();
@@ -3119,7 +3186,7 @@ function FenetreClasse({ niveaux, salles, pris, niveauxPris, ajouter, fermer }: 
       {classe.niveau && !classe.effectif && <p className="text-[12px] text-rouge-700">Nombre d’élèves à renseigner : il dit si la classe a trop ou peu d’élèves.</p>}
       <label className={ETIQUETTE_AJOUT}>
         Dans la salle
-        <Liste className={CHAMP_AJOUT} value={classe.salle} onChange={(e) => maj({ salle: e.target.value })} options={[{ valeur: "", libelle: salles.length ? "— Choisir —" : "Aucune salle notée" }, ...salles]} />
+        <Liste className={CHAMP_AJOUT} value={suivre(classe.salle)} onChange={(e) => maj({ salle: e.target.value })} options={[{ valeur: "", libelle: salles.length ? "— Choisir —" : "Aucune salle notée" }, ...salles]} />
       </label>
     </FenetreAjout>
   );
@@ -3284,8 +3351,8 @@ function Infrastructure({ etat, setEtat, enregistrerPosition, partie }: { etat: 
       </Carte>
       )}
       {fenetre === "batiment" && <FenetreBatiment refs={refs} etats={etats} pris={noms.batiment} fermer={() => setFenetre(null)} ajouter={(b) => setEtat((e) => ({ ...e, nouveauxBatiments: [...(e.nouveauxBatiments ?? []), b] }))} />}
-      {fenetre === "salle" && <FenetreSalle refs={refs} etats={etats} debut={estEcole ? "Salle" : "Bureau"} batiments={choixBatiments} pris={noms.salle} fermer={() => setFenetre(null)} ajouter={(l) => setEtat((e) => ({ ...e, nouvellesSalles: [...(e.nouvellesSalles ?? []), ...l] }))} />}
-      {fenetre === "classe" && <FenetreClasse niveaux={niveaux} salles={choixSalles} pris={noms.classe} niveauxPris={[...classes, ...nc].map((c) => c.niveau)} fermer={() => setFenetre(null)} ajouter={(c) => setEtat((e) => ({ ...e, nouvellesClasses: [...(e.nouvellesClasses ?? []), c] }))} />}
+      {fenetre === "salle" && <FenetreSalle refs={refs} etats={etats} debut={estEcole ? "Salle" : "Bureau"} batiments={choixBatiments} suivre={(v) => valeurSuivie(etat, v, p.batiments)} pris={noms.salle} fermer={() => setFenetre(null)} ajouter={(l) => setEtat((e) => suivreCles({ ...e, nouvellesSalles: [...(e.nouvellesSalles ?? []), ...l] }))} />}
+      {fenetre === "classe" && <FenetreClasse niveaux={niveaux} salles={choixSalles} suivre={(v) => valeurSuivie(etat, v, salles)} pris={noms.classe} niveauxPris={[...classes, ...nc].map((c) => c.niveau)} fermer={() => setFenetre(null)} ajouter={(c) => setEtat((e) => suivreCles({ ...e, nouvellesClasses: [...(e.nouvellesClasses ?? []), c] }))} />}
     </>
   );
 }
@@ -3305,7 +3372,7 @@ function ChangerElement({ quoi, nom, changer, autres = [], eleves }: { quoi: Quo
     setFilles(eleves?.effectifFilles?.toString() ?? "");
     setFenetre("renommer");
   };
-  const faux = !eleves ? null : Number(effectif) > 300 || Number(filles) > 300 ? "300 élèves au plus dans une classe : vérifiez le nombre." : effectif && filles && Number(filles) > Number(effectif) ? "Plus de filles que d’élèves : vérifiez les deux nombres." : null;
+  const faux = !eleves ? null : Number(effectif) > ELEVES_MAX || Number(filles) > ELEVES_MAX ? TROP_D_ELEVES : effectif && filles && Number(filles) > Number(effectif) ? "Plus de filles que d’élèves : vérifiez les deux nombres." : null;
   // (deux salles, deux classes du même nom : on ne saurait plus laquelle est laquelle)
   const pris = (n: string) => autres.some((x) => x !== nom && x.trim().toLowerCase() === n.trim().toLowerCase());
   const le = { batiment: "le bâtiment", salle: "la salle", classe: "la classe" }[quoi];
@@ -3358,7 +3425,10 @@ function ChangerElement({ quoi, nom, changer, autres = [], eleves }: { quoi: Quo
             {pris(nouveau) && <p className="text-[13px] text-rouge-700">« {nouveau.trim()} » existe déjà ici : choisissez un autre nom.</p>}
             {faux && <p className="text-[13px] text-rouge-700">{faux}</p>}
             <div className="flex justify-end gap-2">
-              <Bouton onClick={() => setFenetre(null)}>Annuler</Bouton>
+              {/* (type « button » : sans lui, la touche Entrée du clavier annulait au lieu de renommer) */}
+              <Bouton type="button" onClick={() => setFenetre(null)}>
+                Annuler
+              </Bouton>
               <Bouton type="submit" variante="principal" disabled={!nouveau.trim() || pris(nouveau) || !!faux}>
                 {eleves ? "Enregistrer" : "Renommer"}
               </Bouton>
@@ -3530,9 +3600,10 @@ function Organigramme({ etat, setEtat, voirAgents }: { etat: Etat; setEtat: (f: 
   const ajouter = () => {
     const n = nom.replace(/\s+/g, " ").trim();
     if (n.length < 3) return setErreur("Écrivez le nom de l’unité tel qu’on le dit sur place.");
-    const memeNom = (x: string) => x.trim().toUpperCase() === n.toUpperCase();
-    if (unites.some((u) => memeNom(u.nom) || (u.sigle && memeNom(u.sigle))) || nouvelles.some((u) => memeNom(u.nom))) return setErreur(`« ${n} » est déjà dans la liste : confirmez-la au lieu de l’ajouter.`);
-    if (envoyees.some((u) => memeNom(u.nom))) return setErreur(`« ${n} » est déjà envoyée : la DGRHAS la crée au contrôle.`);
+    // (avec ou sans accents : « carrieres » et « carrières », c'est la même unité)
+    const deja = (x: string) => memeNom(x, n);
+    if (unites.some((u) => deja(u.nom) || (u.sigle && deja(u.sigle))) || nouvelles.some((u) => deja(u.nom))) return setErreur(`« ${n} » est déjà dans la liste : confirmez-la au lieu de l’ajouter.`);
+    if (envoyees.some((u) => deja(u.nom))) return setErreur(`« ${n} » est déjà envoyée : la DGRHAS la crée au contrôle.`);
     const sg = sigleAjout.replace(/\s+/g, " ").trim();
     if (sg.length > 30) return setErreur("Le sigle est trop long : 30 caractères au plus.");
     setErreur(null);
@@ -4398,6 +4469,10 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
               retour="Retour"
               fermer={() => setSection(null)}
               enregistrer={() => {
+                // (la fin avant le début : ces horaires ne sont pas gardés ; on y mène au lieu de dire
+                // « enregistré », 27/12/2026)
+                const faux = document.querySelector("[data-horaire-faux]");
+                if (faux) return faux.scrollIntoView({ behavior: "smooth", block: "center" });
                 setSection(null);
                 setMessage({ ton: "vert", texte: "Enregistré sur l’appareil." });
               }}
@@ -5253,20 +5328,26 @@ function useDejaConnus(q: string, etat: Etat, enLigne: boolean, max = 4) {
  * « C'est lui » : l'agent est déjà dans la base (souvent dans une autre école) ; sa fiche remplace la
  * ligne qu'on était en train de remplir. « Il travaille ici » (il arrive) ou « aussi ici » (deux écoles).
  */
-async function rattacherAgent(setEtat: (f: (e: Etat) => Etat) => void, remplacer: string, id: number, hors?: LigneAnnuaire, aussi = false) {
+async function rattacherAgent(setEtat: (f: (e: Etat) => Etat) => void, remplacer: string, id: number, hors?: LigneAnnuaire, aussi = false): Promise<string | null> {
   const marquer = (l: Ligne): Ligne => (aussi ? { ...l, aussi: true, presence: "AUSSI_ICI", presenceLe: new Date().toISOString() } : l);
-  const mettre = (agent: Parameters<typeof nouvelleLigne>[1]) => setEtat((e) => ({ ...e, lignes: [marquer(nouvelleLigne(e.paquet, agent, true)), ...e.lignes.filter((l) => l.cle !== remplacer)] }));
+  const mettre = (agent: Parameters<typeof nouvelleLigne>[1]) => {
+    setEtat((e) => ({ ...e, lignes: [{ ...marquer(nouvelleLigne(e.paquet, agent, true)), ...(remplacer ? { suiteDe: remplacer } : {}) }, ...e.lignes.filter((l) => l.cle !== remplacer)] }));
+    return null;
+  };
   // Son école est sur l'appareil : sa fiche complète, sans réseau
   const locale = ficheLocale(id);
   if (locale) return mettre(locale);
   try {
     if (!navigator.onLine && hors) throw new Error("hors ligne");
     const f = await api.get<{ agent: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown> } }>(`/recensement/terrain/agent/${id}`);
-    mettre(f.agent);
-  } catch {
-    if (!hors) return;
+    return mettre(f.agent);
+  } catch (e) {
+    // (fiche fusionnée ou supprimée depuis, ou trouvée avec le réseau et le réseau a coupé : rien
+    // n'est ajouté, l'écran dit pourquoi ; toute la fiche se remplissait sinon pour rien)
+    if (refusParServeur(e)) return (e as Error).message;
+    if (!hors) return "Le réseau a coupé : réessayez dans un instant.";
     // (tout ce que la liste nationale connaît : naissance, genre, grade, matricule)
-    mettre({
+    return mettre({
       id: hors[0],
       nomComplet: hors[1],
       statut: hors[5],
@@ -5281,6 +5362,8 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
   const q = (ligne.valeurs.NOMS_PRENOMS ?? "").trim() || (ligne.valeurs.MATRICULE_SOLDE ?? "").trim();
   const { ici, dansAnnuaire, resultats, cherche } = useDejaConnus(q, etat, enLigne);
   const p = etat.paquet;
+  const [rate, setRate] = useState<string | null>(null);
+  const rattacher = (id: number, nom: string, hors?: LigneAnnuaire, aussi = false) => rattacherAgent(setEtat, ligne.cle, id, hors, aussi).then((raison) => setRate(raison && `${nom} n’est pas ajouté(e). ${raison}`));
   if (!ici.length && !dansAnnuaire.length && !resultats.length && !cherche) return null;
   return (
     <div className="space-y-1.5 rounded-xl bg-or-50 p-2.5 text-[13px] ring-1 ring-or-300">
@@ -5301,7 +5384,7 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
               {l[3] ? ` · ${l[3]}` : ""}
             </span>
           </span>
-          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => void rattacherAgent(setEtat, ligne.cle, l[0], l)} aussi={() => void rattacherAgent(setEtat, ligne.cle, l[0], l, true)} />
+          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => rattacher(l[0], l[1], l)} aussi={() => void rattacher(l[0], l[1], l, true)} />
         </div>
       ))}
       {resultats.map((r) => (
@@ -5309,10 +5392,11 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
           <span className="min-w-0 flex-1">
             <strong>{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
           </span>
-          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => void rattacherAgent(setEtat, ligne.cle, r.id)} aussi={() => void rattacherAgent(setEtat, ligne.cle, r.id, undefined, true)} />
+          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => rattacher(r.id, r.nomComplet)} aussi={() => void rattacher(r.id, r.nomComplet, undefined, true)} />
         </div>
       ))}
       {cherche && <p className="text-zinc-500">Recherche dans la base…</p>}
+      {rate && <Alerte>{rate}</Alerte>}
       <p className="text-[12px] text-or-800">Ce n’est aucun d’eux ? Continuez la ligne, puis « Enregistrer ».</p>
     </div>
   );
@@ -5325,6 +5409,8 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
 function TrouvesAilleurs({ q, etat, setEtat, enLigne, apres }: { q: string; etat: Etat; setEtat: (f: (e: Etat) => Etat) => void; enLigne: boolean; apres: (nom: string) => void }) {
   const { dansAnnuaire, resultats, cherche } = useDejaConnus(q, etat, enLigne, 8);
   const p = etat.paquet;
+  const [rate, setRate] = useState<string | null>(null);
+  const rattacher = (id: number, nom: string, hors?: LigneAnnuaire, aussi = false) => rattacherAgent(setEtat, "", id, hors, aussi).then((raison) => (raison ? setRate(`${nom} n’est pas ajouté(e). ${raison}`) : apres(nom)));
   if (!dansAnnuaire.length && !resultats.length && !cherche) return enLigne ? null : <p className="px-1 text-[12px] text-zinc-500">Ailleurs sur l’appareil : personne ne ressemble à « {q.trim()} ».</p>;
   return (
     <div className="space-y-1.5 rounded-2xl bg-zinc-50 p-2.5 text-[13px] ring-1 ring-zinc-200">
@@ -5339,7 +5425,7 @@ function TrouvesAilleurs({ q, etat, setEtat, enLigne, apres }: { q: string; etat
               {l[3] ? ` · ${l[3]}` : ""}
             </span>
           </span>
-          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => void rattacherAgent(setEtat, "", l[0], l).then(() => apres(l[1]))} aussi={() => void rattacherAgent(setEtat, "", l[0], l, true).then(() => apres(l[1]))} />
+          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => rattacher(l[0], l[1], l)} aussi={() => void rattacher(l[0], l[1], l, true)} />
         </div>
       ))}
       {resultats.map((r) => (
@@ -5347,10 +5433,11 @@ function TrouvesAilleurs({ q, etat, setEtat, enLigne, apres }: { q: string; etat
           <span className="min-w-0 flex-1">
             <strong className="text-[14px]">{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
           </span>
-          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => void rattacherAgent(setEtat, "", r.id).then(() => apres(r.nomComplet))} aussi={() => void rattacherAgent(setEtat, "", r.id, undefined, true).then(() => apres(r.nomComplet))} />
+          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => rattacher(r.id, r.nomComplet)} aussi={() => void rattacher(r.id, r.nomComplet, undefined, true)} />
         </div>
       ))}
       {cherche && <p className="px-1 text-zinc-500">Recherche dans la base…</p>}
+      {rate && <Alerte>{rate}</Alerte>}
       <p className="px-1 text-[12px] text-zinc-500">« Il travaille ici » le met dans la liste de {(p.ecole.type ?? "ETABLISSEMENT") === "ETABLISSEMENT" ? "cette école" : "cette structure"}.</p>
     </div>
   );
@@ -5380,6 +5467,36 @@ function RetirerLigne({ ligne, setEtat, grand }: { ligne: Ligne; setEtat: (f: (e
             <Bouton onClick={() => setOuvert(false)}>Non, garder</Bouton>
             <Bouton variante="danger" onClick={() => retirer(setEtat, ligne.cle)}>
               Oui, retirer
+            </Bouton>
+          </div>
+        </Modale>
+      )}
+    </>
+  );
+}
+
+/** « Annuler ce que j'ai saisi » : on demande d'abord, toute la saisie de la fiche partait d'un doigt (27/12/2026). */
+function AnnulerSaisie({ ligne, setEtat, grand }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; grand?: boolean }) {
+  const [ouvert, setOuvert] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        title="Annuler ce que vous avez saisi sur cette ligne (elle revient comme dans la base)"
+        onClick={() => setOuvert(true)}
+        className={cx("cursor-pointer underline hover:text-rouge-600", grand ? "text-[13px] text-zinc-600" : "ml-2 text-[12px] text-zinc-500")}
+      >
+        {grand ? "Annuler ce que j’ai saisi pour cet agent" : "annuler"}
+      </button>
+      {ouvert && (
+        <Modale titre="Annuler votre saisie ?" ouverte fermer={() => setOuvert(false)}>
+          <p className="text-[14px]">
+            {ligne.origine.NOMS_PRENOMS || "Cette fiche"} : tout ce que vous avez saisi et pas encore envoyé sera effacé, la fiche revient comme dans la base.
+          </p>
+          <div className="mt-4 flex justify-end gap-2">
+            <Bouton onClick={() => setOuvert(false)}>Non, garder</Bouton>
+            <Bouton variante="danger" onClick={() => (annulerLigne(setEtat, ligne.cle), setOuvert(false))}>
+              Oui, annuler
             </Bouton>
           </div>
         </Modale>
@@ -5511,7 +5628,7 @@ function Retires({ lignes, setEtat }: { lignes: Ligne[]; setEtat: (f: (e: Etat) 
  * Un agent d'ailleurs trouvé dans cette école : il y est passé (sa fiche vient ici), ou il partage
  * son temps entre son école et celle-ci (sa fiche ne bouge pas).
  */
-function ChoixRattachement({ ici, aussi, nom, ailleurs }: { ici: () => void; aussi: () => void; nom: string; ailleurs: string | null }) {
+function ChoixRattachement({ ici, aussi, nom, ailleurs }: { ici: () => void | Promise<void>; aussi: () => void; nom: string; ailleurs: string | null }) {
   // « Aussi ici » : on montre d'abord où il travaille déjà, puis Annuler ou Valider (18/12/2026)
   const [voir, setVoir] = useState(false);
   return (
@@ -5586,6 +5703,8 @@ function aRevoir(c: Colonne, l: Ligne, p: Paquet): string | null {
   }
   if (!v) return null;
   if (c.type === "EMAIL") return emailFaux(v) ? "Respectez le format de l’adresse e-mail : nom@exemple.com" : null;
+  // (le serveur le refuse : dit ici, l'agent ne revient plus « à corriger » après l'envoi, 27/12/2026)
+  if (c.type === "TELEPHONE") return telephoneFaux(v) ? "Numéro incomplet ou trop long : 9 chiffres au Congo (ex. 06 649 12 52)." : null;
   if (c.code === "MATRICULE_SOLDE") return matriculeFaux(v) ? "Le matricule solde se termine toujours par une lettre." : null;
   if (c.code !== "NOMBRE_ENFANTS" || !p.colonnes.some((x) => x.code === "ENFANTS")) return null;
   const n = Number(v);
@@ -5863,7 +5982,7 @@ function Semblables({ ligne, setEtat }: { ligne: Ligne; setEtat: (f: (e: Etat) =
     setEtat((e) => ({
       ...e,
       lignes: e.lignes.map((l) =>
-        l.cle === ligne.cle ? { ...l, cle: `a${s.id}`, agentId: s.id, nouveau: false, rattacher: true, statutOrigine: l.statut, origine: {}, semblables: undefined, erreur: undefined, forcer: false } : l,
+        l.cle === ligne.cle ? { ...l, cle: `a${s.id}`, suiteDe: l.cle, agentId: s.id, nouveau: false, rattacher: true, statutOrigine: l.statut, origine: {}, semblables: undefined, erreur: undefined, forcer: false } : l,
       ),
     }));
   const pasLui = () => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, forcer: true, semblables: undefined, erreur: undefined } : l)) }));
@@ -7090,7 +7209,7 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
       return { ...l, erreur: undefined, valeurs };
     }),
   }));
-const ecrireStatut = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, v: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, statut: v } : l)) }));
+const ecrireStatut = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, v: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === cle ? { ...l, statut: v, erreur: undefined } : l)) }));
 const retirer = (setEtat: (f: (e: Etat) => Etat) => void, cle: string) => setEtat((e) => ({ ...e, lignes: e.lignes.filter((l) => l.cle !== cle) }));
 const manquantsGardes = new WeakMap<Ligne, { c: Colonne[]; codes: string[] }>();
 const codesManquants = (p: Paquet, l: Ligne) => {
@@ -7187,7 +7306,7 @@ function papiersDe(p: Paquet, l: Ligne): TypePiece[] {
   const divorce: TypePiece[] = avecPiece(p, ACTE_DIVORCE) && !liste.some((x) => x.code === ACTE_DIVORCE) ? [{ code: ACTE_DIVORCE, libelle: "Acte de divorce", si: { champ: "SITUATION_MATRIMONIALE", valeurs: ["DIVORCE"] } }] : [];
   // Un papier pris, puis retiré de la liste par la DGRHAS : il reste à l'écran, sinon rien ne permettrait de l'ôter
   const connus = new Set([...liste, ...divorce].map((x) => x.code));
-  const retires: TypePiece[] = [...new Set((l.photos ?? []).filter((x) => !x.ligne && !connus.has(x.type) && !avecPiece(p, x.type)).map((x) => x.type))].map((code) => ({ code, libelle: "Papier qui n’est plus demandé" }));
+  const retires: TypePiece[] = [...new Set((l.photos ?? []).filter((x) => !x.ligne && !connus.has(x.type) && x.type !== ACTE_DECES && !avecPiece(p, x.type)).map((x) => x.type))].map((code) => ({ code, libelle: "Papier qui n’est plus demandé" }));
   return [...[...liste.filter((x) => x.code === "PHOTO"), ...liste.filter((x) => x.code !== "PHOTO"), ...divorce].filter((x) => papierUtile(x, l)), ...retires];
 }
 
@@ -7321,11 +7440,7 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
         ) : (
           <>
         {m ? <span className="text-rouge-700">manque {m}</span> : <span className="text-marque-700">complet</span>}
-        {modifiee(l) && (
-          <button type="button" title="Annuler ce que vous avez saisi sur cette ligne (elle revient comme dans la base)" className="ml-2 cursor-pointer text-[12px] text-zinc-500 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
-            annuler
-          </button>
-        )}
+        {modifiee(l) && <AnnulerSaisie ligne={l} setEtat={setEtat} />}
         {(l.nouveau || l.rattacher) && (
           <RetirerLigne ligne={l} setEtat={setEtat} />
         )}
@@ -7792,7 +7907,13 @@ function UnePersonne({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; 
   };
   const ordre = figee ?? liste.map((x) => x.cle);
   const n = ouverte ? ordre.indexOf(ouverte) : -1;
-  const l = ouverte ? (etat.lignes.find((x) => x.cle === ouverte) ?? null) : null;
+  const l = ouverte ? (etat.lignes.find((x) => x.cle === ouverte) ?? etat.lignes.find((x) => x.suiteDe === ouverte) ?? null) : null;
+  // « Travaille ici » dans la fiche d'un nouvel agent : la fiche trouvée prend sa place à l'écran, à la
+  // première étape (elle se fermait sans rien dire, et on cherchait la personne dans la liste, 27/12/2026)
+  if (l && l.cle !== ouverte) {
+    setFigee(figee && figee.map((x) => (x === ouverte ? l.cle : x)));
+    setOuverte(l.cle);
+  }
   const etapes = l ? etapesFiche(p, l) : [];
   // (une étape peut disparaître en cours de saisie : on reste sur la dernière)
   const nEtape = Math.min(etape, Math.max(etapes.length - 1, 0));
@@ -8177,11 +8298,7 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
               <Smartphone className="mt-0.5 size-4 shrink-0" /> Tout est déjà gardé sur l’appareil. « Enregistrer » ferme la fiche ; elle partira avec « Envoyer ».
             </p>
             <div className="flex flex-wrap gap-4">
-              {modifiee(l) && (
-                <button type="button" className="cursor-pointer text-[13px] text-zinc-600 underline hover:text-rouge-600" onClick={() => annulerLigne(setEtat, l.cle)}>
-                  Annuler ce que j’ai saisi pour cet agent
-                </button>
-              )}
+              {modifiee(l) && <AnnulerSaisie ligne={l} setEtat={setEtat} grand />}
               {(l.nouveau || l.rattacher) && (
                 <RetirerLigne ligne={l} setEtat={setEtat} grand />
               )}

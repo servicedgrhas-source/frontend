@@ -394,6 +394,10 @@ export function Coquille({ children }: { children: ReactNode }) {
           <p className="text-[13px] leading-relaxed text-zinc-500">
             Les données gardées sur cet appareil restent chiffrées : à la prochaine connexion, votre code (ou votre doigt) les rouvre. Pensez à envoyer ce qui attend quand vous avez du réseau.
           </p>
+          {/* (sans réseau, la connexion ne se fait plus : le recenseur resterait dehors, 27/12/2026) */}
+          {confirmerSortie && !navigator.onLine && (
+            <p className="mt-3 text-[13px] font-medium text-rouge-700">Pas de réseau : une fois déconnecté, vous ne pourrez plus entrer avant son retour. Pour cacher votre travail, touchez plutôt le cadenas.</p>
+          )}
           <div className="mt-6 flex justify-end gap-2">
             <Bouton onClick={() => setConfirmerSortie(false)}>Annuler</Bouton>
             <Bouton variante="sombre" onClick={deconnexion}>

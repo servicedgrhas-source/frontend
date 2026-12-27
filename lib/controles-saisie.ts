@@ -6,6 +6,15 @@ export const emailFaux = (v: string) => !!v.trim() && !/^[^\s@]+@[^\s@]+\.[a-z]{
 /** Un matricule solde se termine toujours par une lettre (« 179407Z »). */
 export const matriculeFaux = (v: string) => !!v.trim() && !/[A-Z]$/i.test(v.trim());
 
+/** Même règle que le serveur : un ou deux numéros (séparés par « / »), 8 à 15 chiffres sans le +242. */
+export function telephoneFaux(v: string) {
+  const numeros = v
+    .split(/\s*[/;|]\s*|\s+(?:ou|et)\s+/i)
+    .map((t) => t.replace(/[^\d+]/g, "").replace(/^\+?242/, "").replace(/\D/g, ""))
+    .filter(Boolean);
+  return !!v.trim() && (!numeros.length || numeros.some((n) => n.length < 8 || n.length > 15));
+}
+
 /**
  * Le numéro espacé pendant la frappe, comme la DGRHAS l'écrit : « 06 945 67 23 » (2, 3, 2 et 2 chiffres,
  * « +242 » gardé devant). Deux numéros (« / »), des lettres ou plus de 9 chiffres : laissé tel quel,

@@ -223,7 +223,7 @@ export function EcolesAuControle({ campagne }: { campagne?: number } = {}) {
                   <div className="flex items-center gap-1 text-[12px] text-zinc-500">
                     <MapPinned className="size-3.5" />
                     {g.distanceKm !== null
-                      ? `Équipe à ${g.distanceKm < 1 ? `${Math.round(g.distanceKm * 1000)} m` : `${g.distanceKm.toLocaleString("fr-FR")} km`} de la position connue de l’école`
+                      ? `Équipe à ${g.distanceKm < 1 ? `${Math.round(g.distanceKm * 1000)} m` : `${g.distanceKm.toLocaleString("fr-FR")} km`} de la position connue`
                       : g.positionEquipe
                         ? `Position de l’équipe : ${g.positionEquipe.latitude.toFixed(5)}, ${g.positionEquipe.longitude.toFixed(5)}`
                         : `Position : ${g.proposition?.latitude?.toFixed(5)}, ${g.proposition?.longitude?.toFixed(5)}`}
