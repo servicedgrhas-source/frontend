@@ -8,6 +8,7 @@ import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/co
 import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
 import { emailFaux, espacerTelephone, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
+import type { CycleDUnDiplome } from "@/lib/cycle-diplome";
 
 /* ------------------------------ Configuration ------------------------------ */
 
@@ -52,7 +53,7 @@ export interface ChampFiche {
 }
 /** Rubriques qui se remplissent toutes seules sur le terrain (structure, bureau, constat, nomination). */
 /** Demandées sur le terrain même si la fiche les dit facultatives (même liste que le serveur). */
-export const EXIGEES_TERRAIN = ["TELEPHONE_1", "FONCTION", "FONCTION_STRUCTURE", "ENFANTS"];
+export const EXIGEES_TERRAIN = ["TELEPHONE_1", "FONCTION", "FONCTION_STRUCTURE", "ENFANTS", "CYCLE_DIPLOME"];
 export const AUTOMATIQUES_TERRAIN = ["LIEU_SERVICE", "VILLE", "DIRECTION_GENERALE", "DIRECTION_CENTRALE", "SERVICE", "BUREAU", "DEPARTEMENT", "INSPECTION", "POSITION"];
 /** Types que le formulaire du terrain sait faire remplir. */
 export const TYPES_TERRAIN = ["TEXTE", "NOMBRE", "DATE", "LISTE", "TELEPHONE", "EMAIL", "TABLEAU"];
@@ -99,6 +100,8 @@ export interface ReponseConfigRecensement {
   configuration: ConfigRecensement;
   defaut: ConfigRecensement;
   types: Record<TypeChamp, string>;
+  /** Le cycle de chaque diplôme, d'après la table de la DGRHAS. */
+  cyclesDiplomes?: CycleDUnDiplome[];
 }
 
 export function useConfigRecensement() {

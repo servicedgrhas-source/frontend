@@ -14,7 +14,7 @@ interface Ecole {
   localite: string | null;
   departement: string | null;
   classes: number;
-  /** Élèves des classes de l'année, classes en pléthore, classes avec peu d'élèves. */
+  /** Élèves des classes de l'année, classes en pléthore, classes en déficit d'élèves. */
   eleves: number | null;
   trop: number;
   peu: number;
@@ -34,7 +34,7 @@ const COLONNES: ColonneImprimee<Ecole>[] = [
   { titre: "Salles", largeur: 5, valeur: (l) => l.salles, droite: true },
   { titre: "Agents", largeur: 7, valeur: (l) => l.agents, droite: true },
 ];
-/** Filtre « trop / peu d'élèves » : la feuille donne les élèves et le nombre de classes concernées. */
+/** Filtre « pléthore / déficit d'élèves » : la feuille donne les élèves et le nombre de classes concernées. */
 const avecEleves = (titre: string, valeur: (l: Ecole) => number): ColonneImprimee<Ecole>[] => [
   ...COLONNES.slice(0, 8),
   { titre: "Élèves", largeur: 6, valeur: (l) => l.eleves ?? "—", droite: true },
@@ -42,7 +42,7 @@ const avecEleves = (titre: string, valeur: (l: Ecole) => number): ColonneImprime
   ...COLONNES.slice(8),
 ];
 const COLONNES_TROP = avecEleves("Classes en pléthore", (l) => l.trop);
-const COLONNES_PEU = avecEleves("Avec peu d’élèves", (l) => l.peu);
+const COLONNES_PEU = avecEleves("Classes en déficit", (l) => l.peu);
 const sousTitre = (d: Record<string, unknown>) => String(d.sousTitre ?? "");
 const arrete = (n: number) => `Arrêtée la présente liste à ${n.toLocaleString("fr-FR")} école(s).`;
 

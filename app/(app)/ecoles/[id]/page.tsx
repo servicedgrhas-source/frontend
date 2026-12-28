@@ -12,7 +12,7 @@ import { BarreExport } from "@/components/export-liste";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, cx, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
-import { type Besoins, CYCLES, decimal, ecartTexte, ETATS_BESOIN, ETATS_LOCAL, type EtatEleves, type LimitesEleves, nomCourtNiveau } from "@/lib/ecoles";
+import { type Besoins, CYCLES, decimal, ecartTexte, ETATS_BESOIN, ETATS_LOCAL, type EtatEleves, nomCourtNiveau } from "@/lib/ecoles";
 import { peut } from "@/lib/libelles";
 
 interface Batiment extends Position {
@@ -39,8 +39,9 @@ interface Classe {
   salleId: number | null;
   effectif: number | null;
   effectifFilles: number | null;
-  /** Trop d'élèves (pléthore), peu, normal ou à renseigner, d'après les limites du cycle. */
+  /** Pléthore, déficit, normal ou à renseigner, face à la norme du cycle ; et de combien, en % de la norme. */
   eleves: EtatEleves;
+  pourcentEleves?: number | null;
 }
 interface Fiche {
   structure: {
@@ -59,7 +60,8 @@ interface Fiche {
   batiments: Batiment[];
   salles: Salle[];
   classes: Classe[];
-  limitesEleves?: LimitesEleves;
+  /** `max` : la norme d'élèves par classe du cycle. */
+  limitesEleves?: { max: number | null };
   /** `fonction` : la qualification (« Fonction / profession ») ; `fonctionStructure` : ce qu'il fait dans l'école. */
   agents: {
     id: number;
@@ -88,20 +90,33 @@ const annees = (a: string) => {
   return [n - 1, n, n + 1].map((x) => `${x}-${x + 1}`);
 };
 
-/** Une classe a trop d'élèves (pléthore) ou peu d'élèves, d'après les limites de son cycle (26/12/2026). */
-function ElevesDeLaClasse({ c, limites }: { c: Classe; limites?: LimitesEleves }) {
-  if (c.eleves === "TROP") {
-    const trop = (c.effectif ?? 0) - (limites?.max ?? 0);
-    return <Badge ton="rouge" titre={`Limite : ${limites?.max} élèves par classe`}>{`Pléthore : ${trop} élève${trop > 1 ? "s" : ""} de trop`}</Badge>;
-  }
-  if (c.eleves === "PEU") return <Badge ton="jaune" titre={`Moins de ${limites?.peu} élèves`}>Peu d’élèves</Badge>;
-  if (c.eleves === "NORMAL") return <Badge ton="vert">Normal</Badge>;
+/** Un pourcentage à deux décimales, comme au tableau de bord (DG, 05/12/2026). */
+const pourcent = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 2 });
+
+/**
+ * Une classe face à la norme de son cycle (27/12/2026) : en dessous, déficit ; au-dessus, pléthore ; juste la
+ * norme (70 sur 70), normal. L'écart en % de la norme, puis en élèves.
+ */
+function ElevesDeLaClasse({ c, norme }: { c: Classe; norme: number | null }) {
   if (c.eleves === "A_RENSEIGNER") return <span className="text-[12px] text-rouge-600">Nombre d’élèves à renseigner</span>;
-  return <span className="text-zinc-400">—</span>;
+  if (!c.eleves || c.effectif === null || !norme) return <span className="text-zinc-400">—</span>;
+  const titre = `${c.effectif} élève${c.effectif > 1 ? "s" : ""} pour une norme de ${norme}`;
+  if (c.eleves === "NORMAL") return <Badge ton="vert" titre={titre}>Normal</Badge>;
+  const trop = c.eleves === "TROP";
+  const ecart = Math.abs(c.effectif - norme);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+      <Badge ton={trop ? "rouge" : "jaune"} titre={titre}>
+        {trop ? "Pléthore" : "Déficit"}
+        {typeof c.pourcentEleves === "number" && ` : ${pourcent.format(c.pourcentEleves)} %`}
+      </Badge>
+      <span className="text-[12px] whitespace-nowrap text-zinc-500">{`${ecart} élève${ecart > 1 ? "s" : ""} ${trop ? "de trop" : "de moins"}`}</span>
+    </span>
+  );
 }
 
-/** « 2 classes ont trop d'élèves (pléthore), 1 a peu d'élèves, 3 sont à renseigner », puis les limites du cycle. */
-function BilanEleves({ classes, limites, cycle, modifiable }: { classes: Classe[]; limites: LimitesEleves; cycle: string; modifiable: boolean }) {
+/** « 1 classe en pléthore d'élèves, 2 en déficit, 3 sans nombre d'élèves », puis la norme du cycle. */
+function BilanEleves({ classes, norme, cycle, modifiable }: { classes: Classe[]; norme: number | null; cycle: string; modifiable: boolean }) {
   const n = (e: EtatEleves) => classes.filter((c) => c.eleves === e).length;
   const [trop, peu, vides, bien] = [n("TROP"), n("PEU"), n("A_RENSEIGNER"), n("NORMAL")];
   const reglage = modifiable && (
@@ -114,20 +129,19 @@ function BilanEleves({ classes, limites, cycle, modifiable }: { classes: Classe[
       )
     </>
   );
-  if (limites.max === null && limites.peu === null)
-    return modifiable ? <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Pas de limite d’élèves par classe écrite pour ce cycle{reglage}.</p> : null;
+  if (norme === null) return modifiable ? <p className="-mt-2 mb-3 text-[12px] text-zinc-500">Pas de norme d’élèves par classe écrite pour ce cycle{reglage}.</p> : null;
   const classe = (x: number) => `${x} classe${x > 1 ? "s" : ""}`;
   return (
     <div className="-mt-2 mb-3 space-y-0.5 text-[13px]">
       <p className="flex flex-wrap gap-x-3 gap-y-0.5">
-        {!!trop && <strong className="font-semibold text-rouge-600">{classe(trop)} avec trop d’élèves (pléthore)</strong>}
-        {!!peu && <span className="font-medium text-or-700">{classe(peu)} avec peu d’élèves</span>}
-        {!!bien && <span className="text-zinc-600">{bien === classes.length ? "Toutes les classes ont un nombre d’élèves normal" : `${classe(bien)} normale${bien > 1 ? "s" : ""}`}</span>}
+        {!!trop && <strong className="font-semibold text-rouge-600">{classe(trop)} en pléthore d’élèves</strong>}
+        {!!peu && <span className="font-medium text-or-700">{classe(peu)} en déficit d’élèves</span>}
+        {!!bien && <span className="text-zinc-600">{bien === classes.length ? "Toutes les classes sont à la norme" : `${classe(bien)} normale${bien > 1 ? "s" : ""}`}</span>}
         {!!vides && <span className="text-rouge-600">{classe(vides)} sans nombre d’élèves</span>}
       </p>
       <p className="text-[12px] text-zinc-500">
-        {cycle} : {[limites.max !== null && `${limites.max} élèves au plus par classe`, limites.peu !== null && `peu d’élèves en dessous de ${limites.peu}`].filter(Boolean).join(", ")}
-        {reglage}.{!!vides && " Le nombre d’élèves s’écrit avec le crayon ici, ou au recensement sur le terrain (« Classes et élèves »)."}
+        {cycle} : la norme est de {norme} élèves par classe{reglage}. En dessous : déficit ; au-dessus : pléthore.
+        {!!vides && " Le nombre d’élèves s’écrit avec le crayon ici, ou au recensement sur le terrain (« Classes et élèves »)."}
       </p>
     </div>
   );
@@ -176,6 +190,8 @@ function FicheEcole() {
   };
   const b = d.besoins;
   const enseignants = d.agents.filter((a) => a.enseignant && a.enPoste).length;
+  const norme = d.limitesEleves?.max ?? null;
+  const classesEn = (e: EtatEleves) => d.classes.filter((c) => c.eleves === e).length;
 
   return (
     <div className="space-y-5">
@@ -237,7 +253,8 @@ function FicheEcole() {
             detail={
               <>
                 {d.classes.reduce((t, c) => t + (c.effectif ?? 0), 0)} élève(s) déclaré(s)
-                {d.classes.some((c) => c.eleves === "TROP") && <span className="block font-medium text-rouge-600">{d.classes.filter((c) => c.eleves === "TROP").length} en pléthore</span>}
+                {!!classesEn("TROP") && <span className="block font-medium text-rouge-600">{classesEn("TROP")} en pléthore</span>}
+                {!!classesEn("PEU") && <span className="block font-medium text-or-700">{classesEn("PEU")} en déficit</span>}
               </>
             }
           />
@@ -301,7 +318,7 @@ function FicheEcole() {
             </Vide>
           ) : (
             <>
-            {d.limitesEleves && <BilanEleves classes={d.classes} limites={d.limitesEleves} cycle={CYCLES[s.cycle ?? ""] ?? "Ce cycle"} modifiable={peut.modifierConfiguration(profil.role)} />}
+            <BilanEleves classes={d.classes} norme={norme} cycle={CYCLES[s.cycle ?? ""] ?? "Ce cycle"} modifiable={peut.modifierConfiguration(profil.role)} />
             <Tableau>
               <thead>
                 <tr>
@@ -310,7 +327,7 @@ function FicheEcole() {
                   <th>Salle</th>
                   <th className="text-right">Élèves</th>
                   <th className="text-right">dont filles</th>
-                  <th>Trop ou peu d’élèves</th>
+                  <th>Pléthore ou déficit</th>
                   <th />
                 </tr>
               </thead>
@@ -323,7 +340,7 @@ function FicheEcole() {
                     <td className="text-right tabular-nums">{c.effectif ?? "—"}</td>
                     <td className="text-right tabular-nums">{c.effectifFilles ?? "—"}</td>
                     <td>
-                      <ElevesDeLaClasse c={c} limites={d.limitesEleves} />
+                      <ElevesDeLaClasse c={c} norme={norme} />
                     </td>
                     <td className="text-right">
                       <BoutonIcone libelle="Modifier" onClick={() => setEdition({ quoi: "classes", v: { ...c } })}>
@@ -415,18 +432,15 @@ function FicheEcole() {
                             {x.type && <span className="text-zinc-500">· {x.type}</span>}
                             {x.capacite && <span className="text-zinc-500">· {x.capacite} places</span>}
                             <Badge ton={x.etat === "MAUVAIS" ? "rouge" : x.etat === "MOYEN" ? "jaune" : "vert"}>{ETATS_LOCAL[x.etat] ?? x.etat}</Badge>
-                            {/* La classe logée ici, et si elle est trop pleine : pour la salle (places), puis pour le cycle */}
+                            {/* La classe logée ici : déficit, normal ou pléthore face à la norme, puis si elle dépasse les places de la salle */}
                             {d.classes
                               .filter((c) => c.salleId === x.id)
                               .map((c) => (
                                 <span key={c.id} className="flex items-center gap-1.5 text-[12px] text-zinc-500">
                                   {c.nom}
                                   {c.effectif !== null && ` : ${c.effectif} élève${c.effectif > 1 ? "s" : ""}`}
-                                  {c.effectif !== null && x.capacite !== null && c.effectif > x.capacite ? (
-                                    <Badge ton="rouge">{`${c.effectif - x.capacite} de plus que de places`}</Badge>
-                                  ) : (
-                                    (c.eleves === "TROP" || c.eleves === "PEU") && <ElevesDeLaClasse c={c} limites={d.limitesEleves} />
-                                  )}
+                                  {c.effectif !== null && c.eleves && <ElevesDeLaClasse c={c} norme={norme} />}
+                                  {c.effectif !== null && x.capacite !== null && c.effectif > x.capacite && <Badge ton="rouge">{`${c.effectif - x.capacite} de plus que de places`}</Badge>}
                                 </span>
                               ))}
                             <span className="ml-auto flex">
@@ -742,7 +756,7 @@ function EditionLocal({ ecole, edition, fiche, fermer, apres }: { ecole: number;
               />
             </Champ>
             <div className="grid grid-cols-2 gap-3">
-              <Champ libelle="Élèves" aide={fiche.limitesEleves?.max ? `${fiche.limitesEleves.max} au plus par classe dans ce cycle.` : undefined}>
+              <Champ libelle="Élèves" aide={fiche.limitesEleves?.max ? `Norme de ce cycle : ${fiche.limitesEleves.max} par classe.` : undefined}>
                 <Saisie type="number" min={0} value={txt("effectif")} onChange={(e) => maj("effectif", e.target.value)} />
               </Champ>
               <Champ libelle="dont filles">

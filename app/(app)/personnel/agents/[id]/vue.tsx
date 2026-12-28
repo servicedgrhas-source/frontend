@@ -32,6 +32,7 @@ import { ModaleDoublons } from "@/components/doublons";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, BoutonIcone, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, SaisieDate, Segments, Zone, useConfirmation } from "@/components/ui";
 import { api, relireAffiches, useApi } from "@/lib/api";
+import { cycleApresDiplome, type CycleDUnDiplome } from "@/lib/cycle-diplome";
 import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
@@ -204,6 +205,7 @@ export function VueFiche() {
   return (
     <Formulaire
       c={c}
+      cyclesDiplomes={config.donnees?.cyclesDiplomes}
       precedente={nouveau ? precedente : null}
       ajout={ajout}
       viaRecensement={viaRecensement}
@@ -228,6 +230,7 @@ export function VueFiche() {
 
 function Formulaire({
   c,
+  cyclesDiplomes,
   precedente,
   ajout = false,
   viaRecensement = false,
@@ -242,6 +245,8 @@ function Formulaire({
   apresSuppression,
 }: {
   c: ConfigRecensement;
+  /** Le cycle de chaque diplôme (table de la DGRHAS) : il suit le diplôme choisi dans la fiche. */
+  cyclesDiplomes?: CycleDUnDiplome[];
   precedente?: string | null;
   ajout?: boolean;
   /** Ouverte depuis le Recensement : les modifications partent au contrôle (DG, 30/10/2026). */
@@ -638,7 +643,14 @@ function Formulaire({
                     changer={(v) => {
                       // Une ligne d'enfant supprimée décale les suivantes : les actes choisis sont à rechoisir
                       if (ch.code === "ENFANTS" && (Array.isArray(v) ? v.length : 0) < (Array.isArray(d.ENFANTS) ? d.ENFANTS.length : 0)) setActesEnAttente({});
-                      setD((x) => ({ ...x, [ch.code]: v }));
+                      setD((x) => ({
+                        ...x,
+                        [ch.code]: v,
+                        // Le cycle du diplôme suit le diplôme choisi ; revenu à celui de la fiche, le sien (28/12/2026)
+                        ...(ch.code === "DIPLOME_PRO" && champs.some((y) => y.code === "CYCLE_DIPLOME")
+                          ? { CYCLE_DIPLOME: (v === a?.donnees.DIPLOME_PRO && a?.donnees.CYCLE_DIPLOME) || cycleApresDiplome(cyclesDiplomes, String(x.DIPLOME_PRO ?? ""), String(v ?? ""), String(x.CYCLE_DIPLOME ?? "")) }
+                          : {}),
+                      }));
                     }}
                     requis={requis}
                     manquant={verifier && requis && estVide(nettoyer(ch, d[ch.code]))}

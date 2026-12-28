@@ -22,7 +22,7 @@ interface Ligne {
   classes: number;
   salles: number;
   agents: number;
-  /** Élèves des classes de l'année ; combien de classes en ont trop (pléthore) ou peu. */
+  /** Élèves des classes de l'année ; combien de classes au-dessus de la norme (pléthore) ou en dessous (déficit). */
   eleves: number | null;
   trop: number;
   peu: number;
@@ -45,7 +45,7 @@ function Ecoles() {
   const [q, setQ] = useState("");
   const [departement, setDepartement] = useState("");
   const [cycle, setCycle] = useState("");
-  // Classes pléthoriques ou peu remplies (26/12/2026)
+  // Classes en pléthore ou en déficit d'élèves (26 et 27/12/2026)
   const [eleves, setEleves] = useState("");
   const [recherche, setRecherche] = useState("");
   const [page, setPage] = useState(1);
@@ -91,7 +91,7 @@ function Ecoles() {
         <Liste aria-label="Élèves par classe" value={eleves} onChange={(e) => {
             setEleves(e.target.value);
             setPage(1);
-          }} vide="Élèves : toutes les écoles" options={[{ valeur: "TROP", libelle: "Trop d’élèves (pléthore)" }, { valeur: "PEU", libelle: "Peu d’élèves" }]} />
+          }} vide="Élèves : toutes les écoles" options={[{ valeur: "TROP", libelle: "Pléthore d’élèves" }, { valeur: "PEU", libelle: "Déficit d’élèves" }]} />
       </div>
       {d.erreur && <Alerte>{d.erreur}</Alerte>}
       {erreurExport && <Alerte>{erreurExport}</Alerte>}
@@ -105,7 +105,7 @@ function Ecoles() {
         {!d.donnees ? (
           <Chargement />
         ) : !d.donnees.lignes.length ? (
-          <Vide>{eleves ? `Aucune école dont une classe a ${eleves === "TROP" ? "trop" : "peu"} d’élèves. Le nombre d’élèves s’écrit dans la fiche de l’école (Classes) ou au recensement sur le terrain.` : "Aucune école trouvée."}</Vide>
+          <Vide>{eleves ? `Aucune école dont une classe est en ${eleves === "TROP" ? "pléthore" : "déficit"} d’élèves. Le nombre d’élèves s’écrit dans la fiche de l’école (Classes) ou au recensement sur le terrain.` : "Aucune école trouvée."}</Vide>
         ) : (
           <>
             <p className="-mt-2 mb-3 text-[12px] text-zinc-500">
@@ -141,7 +141,7 @@ function Ecoles() {
                     <td className="text-right tabular-nums">
                       {l.eleves ?? <span className="text-zinc-400">—</span>}
                       {!!l.trop && <span className="block text-[11px] font-medium whitespace-nowrap text-rouge-600">{l.trop} classe{l.trop > 1 ? "s" : ""} en pléthore</span>}
-                      {!!l.peu && <span className="block text-[11px] whitespace-nowrap text-or-700">{l.peu} avec peu d’élèves</span>}
+                      {!!l.peu && <span className="block text-[11px] whitespace-nowrap text-or-700">{l.peu} classe{l.peu > 1 ? "s" : ""} en déficit</span>}
                     </td>
                     <td className="text-right tabular-nums">{l.salles || <span className="text-zinc-400">0</span>}</td>
                     <td className="text-right tabular-nums">{l.agents || <span className="text-zinc-400">0</span>}</td>

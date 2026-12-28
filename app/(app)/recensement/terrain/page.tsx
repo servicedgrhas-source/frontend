@@ -17,6 +17,7 @@ import { Scanner, type DocumentScanne } from "@/components/recensement/scanner";
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Carte, EnTete, Liste, Modale, Saisie, Segments, Vide, cx } from "@/components/ui";
 import { api, APPAREIL_EFFACE, ErreurApi, SESSION_ROUVERTE } from "@/lib/api";
+import { cycleApresDiplome, cycleDuDiplome, type CycleDUnDiplome } from "@/lib/cycle-diplome";
 import { dateDeLaDerniereLigne, dateDePromotionQuiSuit, dernieresPromotions, jourDe } from "@/lib/dernier-arrete";
 import { CYCLES } from "@/lib/ecoles";
 import { TYPES_STRUCTURE, typeStructure } from "@/lib/structures";
@@ -58,6 +59,8 @@ interface Colonne {
   choix?: { valeur: string; libelle: string; detail?: string }[];
   /** La fonction : celles que l'on trouve dans chaque type de lieu (« BUREAU », « ETABLISSEMENT:LYCEE », 19/12/2026). */
   parLieu?: Record<string, string[]>;
+  /** Le cycle du diplôme : celui de chaque diplôme, d'après la table de la DGRHAS (28/12/2026). */
+  parDiplome?: CycleDUnDiplome[];
   aide: string;
 }
 interface Paquet {
@@ -614,6 +617,8 @@ const ACTE_DECES = "ACTE_DECES";
 const ACTE_DIVORCE = "ACTE_DIVORCE";
 /** Le papier qui prouve la date de prise de service (23/12/2026). */
 const PRISE_SERVICE = "PRISE_SERVICE";
+/** La note d'affectation actuelle : sa référence, et son scan (28/12/2026). */
+const NOTE_AFFECTATION = "NOTE_AFFECTATION";
 const sansActeDeces = (l: Ligne) => l.photos?.filter((x) => x.type !== ACTE_DECES);
 /** Décédé ou même personne, sans autre saisie : rien ne change avant la confirmation de la DGRHAS. */
 const attendConfirmation = (l: Ligne) => l.presence === "DECEDE" || l.presence === "DOUBLON";
@@ -712,6 +717,12 @@ const modificationsDe = (e: Etat) =>
   aEnvoyer(e).map((l) => {
     const donnees: Record<string, unknown> = {};
     for (const k of l.nouveau || l.rattacher ? Object.keys(l.valeurs).filter((k) => l.valeurs[k]) : changees(l)) donnees[k] = l.valeurs[k] ?? "";
+    // (avec un autre diplôme, son cycle part toujours, même pareil à l'ancien : c'est celui que l'équipe a vu ;
+    // pas encore choisi, il ne part pas : le bureau l'a peut-être mis depuis, une case vide l'effacerait)
+    if ("DIPLOME_PRO" in donnees && "CYCLE_DIPLOME" in l.valeurs) {
+      if (l.valeurs.CYCLE_DIPLOME) donnees.CYCLE_DIPLOME = l.valeurs.CYCLE_DIPLOME;
+      else delete donnees.CYCLE_DIPLOME;
+    }
     return {
       cle: l.cle,
       agentId: l.agentId,
@@ -1479,7 +1490,11 @@ function rangerPaquet(brut: PaquetBase, dansMission: boolean): boolean {
     const manquantes = p.colonnes.filter((c) => !(c.code in l.valeurs));
     if (!a || !manquantes.length) return l;
     const ajout = Object.fromEntries(manquantes.map((c) => [c.code, enTexte(c, a.donnees[c.code])]));
-    return { ...l, valeurs: { ...ajout, ...l.valeurs }, origine: l.rattacher ? l.origine : { ...ajout, ...l.origine } };
+    const valeurs = { ...ajout, ...l.valeurs };
+    // (son diplôme a déjà été changé ici : le cycle de la base est celui de l'ancien)
+    const cycle = manquantes.find((c) => c.code === "CYCLE_DIPLOME");
+    if (cycle && l.valeurs.DIPLOME_PRO !== l.origine.DIPLOME_PRO) valeurs.CYCLE_DIPLOME = cycleApresDiplome(cycle.parDiplome, l.origine.DIPLOME_PRO, l.valeurs.DIPLOME_PRO, ajout.CYCLE_DIPLOME);
+    return { ...l, valeurs, origine: l.rattacher ? l.origine : { ...ajout, ...l.origine } };
   });
   const parAgent = new Map(attente.filter((l) => l.agentId !== null).map((l) => [l.agentId as number, l]));
   const presents = new Set(p.agents.map((a) => a.id));
@@ -5765,6 +5780,13 @@ function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
       : lieu.type === "INSPECTION" && lieu.cycle
         ? "Le cycle dont s’occupe l’inspection, pour tous ceux qui y travaillent."
         : "« Administration » : il ne travaille pas dans une école.";
+  if (c.code === "CYCLE_DIPLOME") {
+    const propose = cycleDuDiplome(c.parDiplome, l.valeurs.DIPLOME_PRO);
+    const choisi = l.valeurs.CYCLE_DIPLOME;
+    if (propose && choisi && choisi !== propose) return `Choisi à la main : d’après la table des diplômes, c’est « ${c.options.find((o) => o.code === propose)?.libelle ?? propose} ».`;
+    if (propose && choisi) return "Mis d’après son diplôme : choisissez-en un autre s’il ne convient pas. Ce n’est pas le cycle où il travaille.";
+    return !choisi && /^CFEE?N/i.test(l.valeurs.DIPLOME_PRO ?? "") ? "Le CFEEN existe en primaire et en préscolaire : choisissez le sien." : "Le cycle de ce diplôme, pas celui où il travaille.";
+  }
   if (c.code === "SPECIALITE") {
     const oui = enseigne(l.valeurs.FONCTION_STRUCTURE);
     if (oui === null) return "Ce qu’il enseigne : maths, français, primaire… S’il n’enseigne pas : son domaine de travail (administration, secrétariat…). Ce n’est pas son diplôme.";
@@ -5818,7 +5840,11 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
   if (aToucher(c.code)) return <ChoixAToucher code={c.code} {...choix} />;
   if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
   if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
-  if (REFERENCES.includes(c.code)) return <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={aRevoir(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} />;
+  if (REFERENCES.includes(c.code)) {
+    const reference = <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={aRevoir(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} />;
+    const note = c.code === NOTE_AFFECTATION && !grande ? outils.actes(NOTE_AFFECTATION) : undefined;
+    return note ? <AvecSonPapier titre="Note d’affectation" actes={note}>{reference}</AvecSonPapier> : reference;
+  }
   // Ce qu'il fait là où il travaille : sa nomination, son métier, puis les fonctions du lieu (19/12/2026)
   if (c.code === "FONCTION_STRUCTURE") return <CaseFonction {...choix} lieu={outils.lieu} parLieu={c.parLieu} postes={c.choix ?? SANS_CHOIX} metier={ligne.valeurs.FONCTION} nomination={ligne.nomination} avant={ligne.rattacher ? ligne.chef : null} autreChef={outils.autreChef} />;
   // Grade, spécialité, métier : choisis dans une liste qui monte du bas, avec une recherche
@@ -5891,13 +5917,15 @@ function Case({ c, ligne, maj, manques, grande, idCase, auClavier, outils }: { c
       onChange={(e) => (c.type === "TELEPHONE" ? taperTelephone(e, v, maj) : maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value))}
     />
   );
-  // Dans la grille, le papier « Prise de service » se scanne à côté de sa date ; sur la fiche, juste dessous
   const prise = c.code === "DATE_PRISE_SERVICE" ? outils.actes(PRISE_SERVICE) : undefined;
-  if (!prise) return saisie;
+  return prise ? <AvecSonPapier titre="Prise de service" actes={prise}>{saisie}</AvecSonPapier> : saisie;
+}
+/** Dans la grille, le papier d'une rubrique se scanne à côté d'elle ; sur la fiche, sa carte est juste dessous. */
+function AvecSonPapier({ titre, actes, children }: { titre: string; actes: ActesLignes; children: React.ReactNode }) {
   return (
     <div className="flex items-start gap-2">
-      <div className="min-w-0 flex-1">{saisie}</div>
-      <IconePiece titre="Prise de service" {...prise.icone(0)} petite />
+      <div className="min-w-0 flex-1">{children}</div>
+      <IconePiece titre={titre} {...actes.icone(0)} petite />
     </div>
   );
 }
@@ -7196,6 +7224,9 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
       }
       // Un autre diplôme : la série du bac n'est pas la spécialité d'une licence
       if (code === "DIPLOME_PRO" && valeurs.SPECIALITE_DIPLOME && familleDiplome(v) !== familleDiplome(l.valeurs.DIPLOME_PRO)) valeurs.SPECIALITE_DIPLOME = "";
+      // … et son cycle change avec lui (28/12/2026) ; revenu au diplôme de la base, celui de la base
+      const cycle = code === "DIPLOME_PRO" && e.paquet.colonnes.find((c) => c.code === "CYCLE_DIPLOME");
+      if (cycle) valeurs.CYCLE_DIPLOME = (v === l.origine.DIPLOME_PRO && l.origine.CYCLE_DIPLOME) || cycleApresDiplome(cycle.parDiplome, l.valeurs.DIPLOME_PRO, v, l.valeurs.CYCLE_DIPLOME);
       // La date de la dernière promotion suit la ligne la plus récente des grades successifs (DG, 22/12/2026)
       if ((code === "PROMOTIONS" || code === "DATE_GRADE") && "DATE_GRADE" in valeurs) {
         const r = dateDePromotionQuiSuit(
@@ -7248,8 +7279,8 @@ const ICONES_ETAPES: Record<string, React.ReactNode> = {
   FIN: <CheckCircle2 />,
 };
 
-/** Le parcours de l'agent : son diplôme, sa série ou spécialité, l'école, l'année. */
-const ORDRE_FORMATION = ["DIPLOME_PRO", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES"];
+/** Le parcours de l'agent : son diplôme, son cycle, sa série ou spécialité, l'école, l'année. */
+const ORDRE_FORMATION = ["DIPLOME_PRO", "CYCLE_DIPLOME", "SPECIALITE_DIPLOME", "ECOLE_FORMATION", "PROMOTION_FORMATION", "AUTRES_DIPLOMES"];
 /** Sa fonction, puis le cycle et la spécialité : avec son poste, en premier, pas au bout de la formation (19/12/2026). */
 const AVEC_LE_POSTE = ["FONCTION_STRUCTURE", "CYCLE", "SPECIALITE"];
 type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: number; papiers: PapierPlace[] };
@@ -7270,7 +7301,8 @@ const PLACES_PAPIERS: Record<string, { volet: string; apres?: string[] }> = {
   BULLETIN_SOLDE: { volet: "CARRIERE", apres: ["INDICE_SOLDE", "MATRICULE_SOLDE"] },
   TEXTE_RECRUTEMENT: { volet: "CARRIERE", apres: ["TEXTE_RECRUTEMENT", "NATURE_TEXTE_RECRUTEMENT", "DATE_RECRUTEMENT"] },
   ARRETE_GRADE: { volet: "CARRIERE", apres: ["PROMOTIONS", "DATE_GRADE", "ECHELON", "GRADE"] },
-  DIPLOME: { volet: "FORMATION", apres: ["DIPLOME_PRO", "SPECIALITE_DIPLOME"] },
+  DIPLOME: { volet: "FORMATION", apres: ["CYCLE_DIPLOME", "DIPLOME_PRO", "SPECIALITE_DIPLOME"] },
+  [NOTE_AFFECTATION]: { volet: "POSTE", apres: [NOTE_AFFECTATION] },
   [PRISE_SERVICE]: { volet: "POSTE", apres: ["DATE_PRISE_SERVICE"] },
   ATTESTATION_PRESENCE: { volet: "POSTE", apres: ["REFERENCE_PRESENCE", "PRESENCE_POSTE"] },
 };
@@ -7286,6 +7318,7 @@ const NOMS_PAPIERS: Record<string, { defaut: string; nom: string }> = {
   BULLETIN_SOLDE: { defaut: "Bulletin de solde récent (3 mois au plus)", nom: "Bulletin de solde" },
   TEXTE_RECRUTEMENT: { defaut: "Note ou contrat de recrutement ou d’affectation", nom: "Note ou contrat" },
   ARRETE_GRADE: { defaut: "Arrêté de la dernière promotion, de l’avancement ou du reclassement", nom: "Dernier arrêté" },
+  [NOTE_AFFECTATION]: { defaut: "Note d’affectation actuelle", nom: "Note d’affectation" },
   ATTESTATION_PRESENCE: { defaut: "Attestation de présence au poste", nom: "Attestation de présence" },
 };
 const nomPapier = (x: TypePiece) => (NOMS_PAPIERS[x.code]?.defaut === x.libelle ? NOMS_PAPIERS[x.code].nom : x.libelle);
@@ -7512,7 +7545,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
             {p.colonnes
               .filter((c) => c.code !== "NOMS_PRENOMS")
               .map((c) => (
-                <th key={c.code} className={cx("border-b border-zinc-200 px-2 py-2", c.type === "TABLEAU" ? "min-w-72" : c.code === "DATE_PRISE_SERVICE" ? "min-w-46" : c.type === "DATE" ? "min-w-36" : "min-w-32")} title={c.aide}>
+                <th key={c.code} className={cx("border-b border-zinc-200 px-2 py-2", c.type === "TABLEAU" ? "min-w-72" : c.code === "DATE_PRISE_SERVICE" || c.code === NOTE_AFFECTATION ? "min-w-46" : c.type === "DATE" ? "min-w-36" : "min-w-32")} title={c.aide}>
                   {nomCase(c)}
                   {manques && vides(c.code) > 0 && <span className="ml-1 rounded-full bg-rouge-100 px-1.5 text-[10px] text-rouge-700">{vides(c.code)}</span>}
                 </th>

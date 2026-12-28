@@ -240,7 +240,7 @@ function detailDe(type: string, v: Valeur) {
         .filter(Boolean)
         .join(" · ");
     case "CYCLE":
-      return [d.description, d.quotaDefaut !== undefined && `quota par défaut ${d.quotaDefaut}`, d.avecSeries === true && "avec séries", d.elevesMax && `${d.elevesMax} élèves au plus par classe`, d.elevesPeu && `peu d’élèves en dessous de ${d.elevesPeu}`].filter(Boolean).join(" · ");
+      return [d.description, d.quotaDefaut !== undefined && `quota par défaut ${d.quotaDefaut}`, d.avecSeries === true && "avec séries", d.elevesMax && `norme : ${d.elevesMax} élèves par classe`].filter(Boolean).join(" · ");
     case "NIVEAU":
     case "TYPE_MATIERE":
     case "SERIE":
@@ -1476,14 +1476,9 @@ function Edition({ v, cycles, echelles, fermer, apres }: { v: Partial<Valeur>; c
           </Champ>
         )}
         {type === "CYCLE" && (
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Champ libelle="Élèves au plus par classe" aide="Au-delà, la page de l’école dit « pléthore ». Vide : pas de limite.">
-              <Saisie inputMode="numeric" value={d("elevesMax")} onChange={(e) => setD("elevesMax", Number(e.target.value) || null)} placeholder="Ex. 50" />
-            </Champ>
-            <Champ libelle="Peu d’élèves en dessous de" aide="Vide : la page de l’école ne le dit pas.">
-              <Saisie inputMode="numeric" value={d("elevesPeu")} onChange={(e) => setD("elevesPeu", Number(e.target.value) || null)} placeholder="Ex. 25" />
-            </Champ>
-          </div>
+          <Champ libelle="Norme : élèves par classe" aide="Page de l’école : au-dessus, pléthore ; en dessous, déficit. Vide : rien n’est dit.">
+            <Saisie inputMode="numeric" value={d("elevesMax")} onChange={(e) => setD("elevesMax", Number(e.target.value) || null)} placeholder="Ex. 50" />
+          </Champ>
         )}
         {type === "CYCLE" && (
           <label className="flex items-center gap-2 text-[13px]">
