@@ -13,7 +13,7 @@ import type { Proposition } from "@/components/recensement/specialites-academiqu
 import { Bouton, cx } from "@/components/ui";
 import { romain } from "@/lib/libelles";
 import { chercher, preparer } from "@/lib/recherche-souple";
-import { referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
+import { QUESTION_RECTIFICATIF, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
 import { direManquesReference, ecrireReference, lireReference, manquesReference, type Reference } from "@/lib/references-actes";
 
 const CASE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
@@ -450,7 +450,7 @@ export function SaisieActe({ valeur, maj, titre, dateChoisie, natures = ACTES_DE
 
 /* ------------------------------ Le rectificatif d'une note ------------------------------ */
 
-export const QUESTION_RECTIFICATIF = "Y a-t-il un rectificatif ?";
+export { QUESTION_RECTIFICATIF };
 /**
  * « Y a-t-il un rectificatif ? » (29/12/2026) : la note qui corrige une erreur de celle que l'on vient
  * d'écrire (« de » : « la note d'affectation », « cet acte »). « Oui » ouvre son numéro, ses lettres et sa

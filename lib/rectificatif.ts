@@ -6,6 +6,7 @@ import { direManquesReference, lireReference, manquesReference } from "@/lib/ref
  * Dans la fiche : vide (la question n'a pas eu de réponse), « Non », « Oui » (sa référence reste à écrire),
  * ou sa référence (« Rectificatif n° 45/MEPPSA-CAB du 12/03/2024 »).
  */
+export const QUESTION_RECTIFICATIF = "Y a-t-il un rectificatif ?";
 export const estRectificatif = (code: string) => /^RECTIFICATIF(_|$)/.test(code);
 
 export const reponseRectificatif = (v: string | null | undefined): "" | "OUI" | "NON" => {

@@ -9,7 +9,8 @@ import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
 import { emailFaux, espacerTelephone, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 import type { CycleDUnDiplome } from "@/lib/cycle-diplome";
-import { estRectificatif, pasDeRectificatif, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
+import { estRectificatif, manqueAuRectificatif, pasDeRectificatif, QUESTION_RECTIFICATIF, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
+import { ecrireReference, lireReference } from "@/lib/references-actes";
 import { A_LA_DISPOSITION } from "@/lib/structures";
 
 /* ------------------------------ Configuration ------------------------------ */
@@ -477,8 +478,14 @@ export function SaisieRubrique({
       break;
     case "TEXTE":
       if (estRectificatif(ch.code)) {
-        saisie = <CaseRectificatif libelle={ch.libelle} valeur={enTexte(valeur)} changer={(v) => changer(v || null)} desactive={desactive} />;
-        break;
+        // (pas dans un <label> : toucher son titre répondrait « Oui »)
+        return (
+          <div id={`champ-${ch.code}`} className="col-span-full scroll-mt-24 rounded-xl bg-zinc-50 p-3 ring-1 ring-zinc-200 transition-shadow">
+            <p className="mb-1.5 text-xs font-medium text-zinc-500">{ch.libelle.replace(" (n° et date)", "")}</p>
+            <SaisieRectificatif valeur={enTexte(valeur)} changer={changer} desactive={desactive} />
+            {erreur && <p className="mt-1 text-[11px] font-medium text-rouge-600">{erreur}</p>}
+          </div>
+        );
       }
       if (ANNEES.has(ch.code)) {
         saisie = <SaisieAnnee aria-label={ch.libelle} valeur={enTexte(valeur)} changer={(v) => changer(v || null)} desactive={desactive} />;
@@ -688,56 +695,72 @@ const casesOrdonnees = (ch: ChampFiche) => {
   return [...ch.colonnes].sort((x, y) => rang(x.code) - rang(y.code));
 };
 
-/** La référence d'un rectificatif ; « Non », répondu au recensement, se lit « Aucun ». */
-function CaseRectificatif({ valeur, changer, desactive, libelle, className }: { valeur: string; changer: (v: string) => void; desactive?: boolean; libelle: string; className?: string }) {
+/**
+ * « Y a-t-il un rectificatif ? » (29/12/2026), la même question que sur le téléphone : « Oui » ouvre son numéro,
+ * ses lettres et sa date, dans l'ordre des notes. Répondre « Non » par erreur, puis « Oui » : la référence revient.
+ */
+function SaisieRectificatif({ valeur, changer, desactive }: { valeur: string; changer: (v: string | null) => void; desactive?: boolean }) {
   const reponse = reponseRectificatif(valeur);
+  const reference = referenceRectificatif(valeur);
+  const [r, setR] = useState(() => lireReference(reference));
+  const [vu, setVu] = useState(reference);
+  const [gardee, setGardee] = useState(reference);
+  if (reference !== vu) {
+    setVu(reference);
+    setR(lireReference(reference));
+  }
+  if (reference && reference !== gardee) setGardee(reference);
+  const poser = (n: Partial<typeof r>) => {
+    const x = { ...r, ...n, nature: "Rectificatif" };
+    const texte = ecrireReference(x);
+    setR(x);
+    setVu(texte);
+    changer(texte || "Oui");
+  };
+  const propre = (t: string) => t.toUpperCase().replace(/[|;]/g, "");
+  // « 45/MFPTSS » collé d'un coup : chaque morceau va à sa place
+  const numero = (t: string) => {
+    const [n, ...reste] = propre(t).split("/");
+    poser(t.includes("/") ? { numero: n.trim(), suite: reste.join("/") || r.suite } : { numero: n });
+  };
+  const repondre = (x: "OUI" | "NON") => changer(x === "NON" ? (reponse === "NON" ? null : "Non") : reponse === "OUI" ? (reference ? valeur : null) : gardee || "Oui");
+  const manque = manqueAuRectificatif(valeur);
+  const mot = "text-[12px] whitespace-nowrap text-zinc-500";
   return (
-    <Saisie
-      type="text"
-      aria-label={libelle}
-      value={referenceRectificatif(valeur)}
-      disabled={desactive}
-      onChange={(e) => changer(e.target.value)}
-      placeholder={reponse === "NON" ? "Aucun" : reponse === "OUI" ? "Il y en a un : son numéro et sa date à écrire" : "S’il y en a un : son numéro et sa date"}
-      className={className}
-    />
-  );
-}
-/** Sous une ligne : le rectificatif de son acte, seulement s'il y en a un ; sinon un petit bouton pour l'écrire. */
-function RectificatifDeLigne({ valeur, changer, desactive }: { valeur: string; changer: (v: string | null) => void; desactive?: boolean }) {
-  const [ouvert, setOuvert] = useState(false);
-  if (reponseRectificatif(valeur) !== "OUI" && !ouvert)
-    return desactive ? null : (
-      <button
-        type="button"
-        title={`Une autre note qui corrige une erreur de celle-ci (nom, date, lieu)${valeur ? " ; au recensement : il n’y en a pas" : ""}`}
-        onClick={(e) => {
-          e.preventDefault();
-          setOuvert(true);
-        }}
-        className="w-fit rounded px-1 text-[11px] font-medium text-zinc-500 hover:text-marque-700"
-      >
-        + Rectificatif
-      </button>
-    );
-  return (
-    // (en grille : la case se rétrécit au lieu d'élargir la fiche sur un petit écran)
-    <div className="grid grid-cols-[auto_minmax(0,28rem)_auto] items-center justify-start gap-2">
-      <span className="px-1 text-[11px] font-medium text-zinc-500">Rectificatif</span>
-      <CaseRectificatif libelle="Rectificatif" valeur={valeur} changer={(v) => changer(v || null)} desactive={desactive} className="w-full min-w-0 bg-white" />
-      {!desactive && (
-        <button
-          type="button"
-          title="Pas de rectificatif"
-          onClick={(e) => {
-            e.preventDefault();
-            setOuvert(false);
-            changer(null);
-          }}
-          className="rounded-full p-1 text-zinc-400 hover:bg-rouge-100 hover:text-rouge-600"
-        >
-          <X className="size-3.5" />
-        </button>
+    <div className="space-y-1.5 text-sm font-normal">
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={QUESTION_RECTIFICATIF}>
+        <span className="text-[12px] font-medium text-zinc-600" title="Une autre note qui corrige une erreur de celle-ci : nom, date, lieu…">
+          {QUESTION_RECTIFICATIF}
+        </span>
+        {(["OUI", "NON"] as const).map((x) => (
+          <button
+            key={x}
+            type="button"
+            disabled={desactive}
+            aria-pressed={reponse === x}
+            onClick={(e) => {
+              e.preventDefault();
+              repondre(x);
+            }}
+            className={cx("rounded-full px-3 py-0.5 text-[12px] font-medium ring-1", reponse === x ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-600 ring-zinc-300 hover:ring-marque-500")}
+          >
+            {x === "OUI" ? "Oui" : "Non"}
+          </button>
+        ))}
+      </div>
+      {reponse === "OUI" && (
+        <>
+          <div className="grid max-w-2xl grid-cols-[auto_minmax(0,1fr)] items-center gap-2 sm:grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1.6fr)_auto_minmax(0,1.3fr)]">
+            <span className={mot}>Rectificatif n°</span>
+            <Saisie type="text" aria-label="Rectificatif : numéro" placeholder="numéro" value={r.numero} disabled={desactive} onChange={(e) => numero(e.target.value)} className="w-full min-w-0 bg-white" />
+            <span className={mot}>/</span>
+            <Saisie type="text" aria-label="Rectificatif : lettres après la barre" placeholder="lettres" value={r.suite} disabled={desactive} onChange={(e) => poser({ suite: propre(e.target.value) })} className="w-full min-w-0 bg-white" />
+            <span className={mot}>du</span>
+            <SaisieDate aria-label="Rectificatif : date" value={r.date} disabled={desactive} onChange={(v) => poser({ date: v })} className="min-w-0 [&>input]:bg-white" />
+          </div>
+          {reference && reference !== ecrireReference({ ...r, nature: "Rectificatif" }) && <p className="text-[11px] text-or-800">Dans la fiche : « {reference} »</p>}
+          <p className="text-[11px] text-zinc-500">{[manque, "Son scan se dépose dans les pièces de la fiche."].filter(Boolean).join(" ")}</p>
+        </>
       )}
     </div>
   );
@@ -762,7 +785,7 @@ function SaisieTableau({
 }) {
   const lignes = lignesTableau(ch, valeur);
   const maj = (i: number, code: string, v: unknown) => changer(lignes.map((l, j) => (j === i ? { ...l, [code]: v === "" ? null : v } : l)));
-  // Le rectificatif de l'acte se met sous sa ligne, seulement s'il y en a un (29/12/2026)
+  // La question du rectificatif de l'acte se pose sous sa ligne (29/12/2026)
   const colonnes = casesOrdonnees(ch).filter((c) => !estRectificatif(c.code));
   const rectificatif = ch.colonnes.find((c) => estRectificatif(c.code));
   const part = (code: string) => PART_DE_CASE[code] ?? 1;
@@ -852,7 +875,7 @@ function SaisieTableau({
             )}
             {rectificatif && (
               <div className="col-span-full">
-                <RectificatifDeLigne valeur={enTexte(l[rectificatif.code])} changer={(v) => maj(i, rectificatif.code, v)} desactive={desactive} />
+                <SaisieRectificatif valeur={enTexte(l[rectificatif.code])} changer={(v) => maj(i, rectificatif.code, v)} desactive={desactive} />
               </div>
             )}
           </div>
@@ -871,7 +894,7 @@ function SaisieTableau({
             {extraLigne?.(i)}
             {retirer(i, "max-sm:absolute max-sm:right-1.5 max-sm:top-1")}
           </div>
-          {rectificatif && <RectificatifDeLigne valeur={enTexte(l[rectificatif.code])} changer={(v) => maj(i, rectificatif.code, v)} desactive={desactive} />}
+          {rectificatif && <SaisieRectificatif valeur={enTexte(l[rectificatif.code])} changer={(v) => maj(i, rectificatif.code, v)} desactive={desactive} />}
         </div>
         ),
       )}
