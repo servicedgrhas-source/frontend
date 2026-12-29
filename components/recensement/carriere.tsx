@@ -277,8 +277,8 @@ export function CarteCarriere({
         <>
           <Situation d={d.donnees} />
           <p className="mt-4 mb-3 text-[12px] text-zinc-500">
-            Tout ce qui est arrivé à l’agent depuis son entrée, avec l’acte de chaque étape. L’intégration ou l’engagement, les grades et échelons successifs de la fiche, les notes d’affectation et
-            les mutations accordées s’ajoutent seuls ; les promotions, avancements, reclassements, nominations et changements de position se saisissent ici (y compris les anciens, pour
+            Tout ce qui est arrivé à l’agent depuis son entrée, avec l’acte de chaque étape. L’intégration ou l’engagement, les grades et échelons successifs de la fiche, ses nominations, les notes
+            d’affectation et les mutations accordées s’ajoutent seuls ; les promotions, avancements, reclassements, nominations et changements de position se saisissent ici (y compris les anciens, pour
             reconstituer le dossier) et mettent la fiche à jour.
           </p>
           <Frise

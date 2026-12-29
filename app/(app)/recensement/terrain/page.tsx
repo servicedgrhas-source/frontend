@@ -5,9 +5,9 @@ import Link from "next/link";
 import { AppareilPhoto } from "@/components/recensement/appareil-photo";
 import { dispositionsProches, GroupeDisposition, nomDeDisposition, type Disposition } from "@/components/recensement/disposition-terrain";
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
-import { CaseFonction, enseigne, estChef, rangDeLaFonction, type LieuFonction } from "@/components/recensement/fonction-terrain";
+import { CaseFonction, cleFonction, enseigne, estChef, fonctionsDuLieu, memeFonction, rangDeLaFonction, type LieuFonction } from "@/components/recensement/fonction-terrain";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
-import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, DEJA_SCANNE, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
+import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, ChoixRapides, DEJA_SCANNE, IconePiece, QUESTION_RECTIFICATIF, SaisieActe, SaisieRectificatif, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +26,8 @@ import { edtEnAttente, envoyerEdt, HorairesEcole, PlagesEnseignants, type EdtEnA
 import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, garderImage, lire, lireImage, nettoyerImages, noterEnAttente, noterServeur, reglerRangement, surAvantEffacement } from "@/lib/coffre-terrain";
 import { emailFaux, espacerTelephone, matriculeFaux, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
+import { avecMention, direLigneDuPoste, encoreSonPoste, estUnPosteNomme, manqueALaLigne, niveauDe, plusSonPoste, sansMention } from "@/lib/lignes-du-poste";
+import { estRectificatif, manqueAuRectificatif, rectificatifLisible, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
 import { direManquesReference, ecrireReference, lireReference, manquesReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
 import { dernierePosition, envoyerPositions, useSuiviPosition } from "@/lib/suivi-position";
@@ -726,15 +728,27 @@ const ACTE_DECES = "ACTE_DECES";
 const ACTE_DIVORCE = "ACTE_DIVORCE";
 /** Le papier qui prouve la date de prise de service (23/12/2026). */
 const PRISE_SERVICE = "PRISE_SERVICE";
-/** La note d'affectation actuelle : sa référence, et son scan (28/12/2026). */
+/** La note d'affectation actuelle : sa référence, et son scan (28/12/2026) ; son rectificatif va avec elle (29/12/2026). */
 const NOTE_AFFECTATION = "NOTE_AFFECTATION";
+const DE_LA_NOTE = [NOTE_AFFECTATION, "RECTIFICATIF_AFFECTATION"];
 const sansActeDeces = (l: Ligne) => l.photos?.filter((x) => x.type !== ACTE_DECES);
 /** Décédé ou même personne, sans autre saisie : rien ne change avant la confirmation de la DGRHAS. */
 const attendConfirmation = (l: Ligne) => l.presence === "DECEDE" || l.presence === "DOUBLON";
 /** Une ligne a été changée ici (valeurs, statut, constat) : on peut annuler avant l'envoi. */
 const modifiee = (l: Ligne) => !l.nouveau && !l.rattacher && (changees(l).length > 0 || l.statut !== l.statutOrigine || !!l.presence || l.bureau !== undefined || l.dispo !== undefined || (!!l.aVerifier && !l.aVerifierEnvoye));
-/** Le tableau dont chaque ligne a sa pièce. */
-const TABLEAU_DE: Record<string, string> = { ACTE_NAISSANCE_ENFANT: "ENFANTS", ARRETE_PROMOTION: "PROMOTIONS", NOTE_AFFECTATION_ANCIENNE: "AFFECTATIONS_SUCCESSIVES", AUTRE_DIPLOME: "AUTRES_DIPLOMES" };
+/** Le tableau dont chaque ligne a ses pièces : son acte, sa prise de service, et son rectificatif s'il y en a un (29/12/2026). */
+const TABLEAU_DE: Record<string, string> = {
+  ACTE_NAISSANCE_ENFANT: "ENFANTS",
+  AUTRE_DIPLOME: "AUTRES_DIPLOMES",
+  ARRETE_PROMOTION: "PROMOTIONS",
+  RECTIFICATIF_PROMOTION: "PROMOTIONS",
+  NOTE_AFFECTATION_ANCIENNE: "AFFECTATIONS_SUCCESSIVES",
+  PRISE_SERVICE_ANCIENNE: "AFFECTATIONS_SUCCESSIVES",
+  RECTIFICATIF_AFFECTATION_ANCIENNE: "AFFECTATIONS_SUCCESSIVES",
+  NOTE_NOMINATION: "NOMINATIONS",
+  PRISE_SERVICE_NOMINATION: "NOMINATIONS",
+  RECTIFICATIF_NOMINATION: "NOMINATIONS",
+};
 /** Les lignes d'un tableau telles que la base les a envoyées : 1, 2, 3… */
 const lignesRecues = (l: Ligne, type: string) => lignesDuTableau(l.origine[TABLEAU_DE[type]]).map((_, i) => i + 1);
 const lignesDuTableau = (t: string | undefined) => (t ?? "").split(" ; ").filter((x) => x.split(" | ").some((y) => y.trim()));
@@ -1621,10 +1635,12 @@ const idsBase = () => cles("base:").filter((k) => /^base:\d+$/.test(k));
 function placeDeLaLigne(ligne: string, apres: string[]) {
   const pareille = apres.indexOf(ligne) + 1;
   if (pareille) return pareille;
+  // (« Oui », « Nationale » : des réponses que plusieurs lignes ont en commun ne désignent personne)
+  const parle = (x: string) => !!x && !/^(oui|non|nationale|locale)$/i.test(x);
   const cases = ligne.split(" | ").map((x) => x.trim());
-  const notes = apres.map((x) => x.split(" | ").filter((y, k) => y.trim() && y.trim() === cases[k]).length);
+  const notes = apres.map((x) => x.split(" | ").filter((y, k) => parle(y.trim()) && y.trim() === cases[k]).length);
   const mieux = Math.max(0, ...notes);
-  return mieux && mieux * 2 >= cases.filter(Boolean).length ? notes.indexOf(mieux) + 1 : 0;
+  return mieux && mieux * 2 >= cases.filter(parle).length ? notes.indexOf(mieux) + 1 : 0;
 }
 /** Le même contenu (l'ordre ne compte pas). */
 const memesCodes = (a: string[], b: string[]) => a.length === b.length && a.every((x) => b.includes(x));
@@ -2276,7 +2292,7 @@ const fonctionAilleurs = (c: Colonne, l: { aussi?: boolean }) => c.code === "FON
  * À la disposition (28/12/2026) : ni fonction, ni prise de service, ni présence au poste. Une date déjà
  * écrite reste visible ; la note aussi, facultative : celle qui l'a mis à la disposition.
  */
-const sansPosteIci = (c: Colonne, l: Ligne) => dispoDe(l) !== null && (c.code === "FONCTION_STRUCTURE" || (!!c.posteSeulement && c.code !== NOTE_AFFECTATION && !l.valeurs[c.code]));
+const sansPosteIci = (c: Colonne, l: Ligne) => dispoDe(l) !== null && (c.code === "FONCTION_STRUCTURE" || (!!c.posteSeulement && !DE_LA_NOTE.includes(c.code) && !l.valeurs[c.code]));
 /** Rubrique sans objet pour cet agent (le conjoint d'un célibataire, la spécialité d'un BEPC) : ni demandée ni montrée. */
 const horsSujet = (c: Colonne, l: Ligne) => fonctionAilleurs(c, l) || sansPosteIci(c, l) || !l.valeurs[c.code] && (!siRempli(c, l) || (c.code === "SPECIALITE_DIPLOME" && !["BAC", "SUPERIEUR"].includes(familleDiplome(l.valeurs.DIPLOME_PRO))));
 
@@ -3005,7 +3021,7 @@ function ChoixEcole({ enLigne, ouvrir, recenseur, mission }: { enLigne: boolean;
           </div>
           <Segments valeur={cycle} changer={setCycle} options={[{ valeur: "", libelle: "Tout" }, ...Object.entries(CYCLES).map(([valeur, libelle]) => ({ valeur, libelle })), { valeur: "ADMIN", libelle: "Services et directions" }]} />
           {!ecoles.length && <p className="text-[13px] text-zinc-500">{enLigne ? "Chargement des écoles…" : "La liste des écoles n’a pas encore été chargée sur cet appareil : connectez-vous une première fois."}</p>}
-          {q.trim().length >= 2 && !trouvees.length && !inspections.length && !ailleurs.length && <Vide>{cycle ? `Rien ne ressemble à « ${q.trim()} » dans « ${cycle === "ADMIN" ? "Services et directions" : CYCLES[cycle as keyof typeof CYCLES]} ». Touchez « Tout » pour chercher partout.` : `Aucune école ni structure ne ressemble à « ${q.trim()} ».`} Essayez un autre mot du nom ou le village. Si elle n’existe vraiment pas dans la liste, signalez-la ci-dessous.</Vide>}
+          {!!ecoles.length && q.trim().length >= 2 && !trouvees.length && !inspections.length && !ailleurs.length && <Vide>{cycle ? `Rien ne ressemble à « ${q.trim()} » dans « ${cycle === "ADMIN" ? "Services et directions" : CYCLES[cycle as keyof typeof CYCLES]} ». Touchez « Tout » pour chercher partout.` : `Aucune école ni structure ne ressemble à « ${q.trim()} ».`} Essayez un autre mot du nom ou le village. Si elle n’existe vraiment pas dans la liste, signalez-la ci-dessous.</Vide>}
           {!missionDAbord && horsMission}
           {!recenseur && inspections.map((i) => (
             <div key={i.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-marque-200 bg-marque-50/60 px-3 py-2.5">
@@ -6208,6 +6224,7 @@ function fauteDe(c: Colonne, l: Ligne, p: Paquet): string | null {
     const r = lireReference(v);
     return direManquesReference(manquesReference(r, natureChoisie(c, l)), r.suite) || null;
   }
+  if (estRectificatif(c.code)) return manqueAuRectificatif(v) || null;
   if (!v) return null;
   if (c.type === "EMAIL") return emailFaux(v) ? "Respectez le format de l’adresse e-mail : nom@exemple.com" : null;
   // (le serveur le refuse : dit ici, l'agent ne revient plus « à corriger » après l'envoi, 27/12/2026)
@@ -6262,7 +6279,7 @@ function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, 
 }
 
 /** Rubriques à plusieurs boutons : leur titre n'est pas une étiquette (la toucher n'ouvre rien). */
-const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || c.code === "SITUATION_MATRIMONIALE";
+const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || estRectificatif(c.code) || c.code === "SITUATION_MATRIMONIALE";
 /** Ce qu'il faut écrire, dit sous la case, pour les rubriques que l'on confond (19/12/2026) : selon qu'il enseigne ou non, et là où il travaille. */
 function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
   if (c.code === "FONCTION") return "Son métier : enseignant, secrétaire, gardien…";
@@ -6297,6 +6314,8 @@ function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
       ? "Prise de la ligne la plus récente de « Grade et échelon successifs », plus bas. Pour la changer, corrigez cette ligne."
       : "La date d’effet (« pour compter du ») sur l’arrêté de sa dernière promotion ou de son dernier avancement. Elle suit toute seule la ligne la plus récente des grades successifs.";
   if (c.code === "PROMOTIONS" && suit) return `La plus récente (${jour(derniere)}) donne aussi la date de sa dernière promotion, plus haut.`;
+  if (c.code === "AFFECTATIONS_SUCCESSIVES") return "Celles d’avant. La note d’affectation actuelle, plus haut, n’est pas à retaper ici.";
+  if (c.code === "NOMINATIONS") return "S’il a été nommé à un poste : directeur, économe, chef de bureau… Celui d’aujourd’hui aussi.";
   return null;
 }
 /** Les rubriques dont le nom seul ne suffit pas (un nom changé par la DGRHAS reste le sien). */
@@ -6304,12 +6323,17 @@ const NOMS_CASES: Record<string, { defaut: string; nom: string }> = {
   SPECIALITE: { defaut: "Spécialité", nom: "Spécialité d’enseignement ou de service" },
   CYCLE: { defaut: "Cycle", nom: "Cycle où il travaille" },
   TEXTE_RECRUTEMENT: { defaut: "Texte de recrutement ou d’affectation (référence)", nom: "Texte de recrutement / d’intégration (référence)" },
+  AFFECTATIONS_SUCCESSIVES: { defaut: "Affectations successives (une ligne chacune)", nom: "Affectations successives" },
+  NOMINATIONS: { defaut: "Nominations successives (une ligne chacune)", nom: "Nominations successives" },
 };
 const nomCase = (c: Colonne) => (NOMS_CASES[c.code]?.defaut === c.libelle ? NOMS_CASES[c.code].nom : c.libelle);
 /** Le nom de la rubrique, pour cet agent : « Série du baccalauréat » ou « Spécialité du diplôme » ; jamais confondues avec ce qu'il enseigne. */
 const libelleCase = (c: Colonne, l: Ligne) =>
   c.code === "SPECIALITE" && c.libelle === NOMS_CASES.SPECIALITE.defaut && enseigne(fonctionIci(l)) !== null ? (enseigne(fonctionIci(l)) ? "Spécialité d’enseignement" : "Spécialité de service") :
   c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : nomCase(c);
+
+/** Le titre d'une rubrique à l'écran : la question, pour un rectificatif ; ailleurs (ce qui manque, à corriger), son nom. */
+const titreRubrique = (c: Colonne, l: Ligne) => (estRectificatif(c.code) ? QUESTION_RECTIFICATIF : libelleCase(c, l));
 
 const SANS_CHOIX: Proposition[] = [];
 /** S'il n'enseigne pas, les domaines de travail (administration, secrétariat…) passent avant les matières. */
@@ -6376,8 +6400,8 @@ function CaseSeule({ c, ligne, maj, manques, grande, idCase, auClavier, outils }
   if (c.code === "ENFANTS" && c.type === "TABLEAU") return <CaseEnfants valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} actes={outils.actes(ACTE_ENFANT)} />;
   // Les autres diplômes : de la même façon (25/11/2026)
   if (c.code === "AUTRES_DIPLOMES" && c.type === "TABLEAU") return <CaseDiplomes c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} specialites={outils.specialites} actes={outils.actes(AUTRE_DIPLOME)} />;
-  // Les autres tableaux (grades successifs, affectations successives, 18/12/2026)
-  if (c.type === "TABLEAU") return <CaseTableau c={c} valeur={v} maj={maj} grande={grande} classe={cls} commun={commun} outils={outils} />;
+  // Les autres tableaux (grades successifs, affectations et nominations successives, 18/12/2026)
+  if (c.type === "TABLEAU") return <CaseTableau c={c} ligne={ligne} maj={maj} grande={grande} classe={cls} commun={commun} outils={outils} />;
   if (aToucher(c.code)) return <ChoixAToucher code={c.code} {...choix} />;
   if (c.code === "PROMOTION_FORMATION") return <ChoixAnnee {...choix} />;
   if (c.code === "SPECIALITE_DIPLOME") return <ChoixListe {...choix} liste={propositionsDiplome(ligne.valeurs.DIPLOME_PRO)} />;
@@ -6385,6 +6409,11 @@ function CaseSeule({ c, ligne, maj, manques, grande, idCase, auClavier, outils }
     const reference = <CaseReference c={c} ligne={ligne} maj={maj} grande={grande} classe={fauteDe(c, ligne, outils.paquet) ? rouge : cls} commun={commun} manque={manque} change={change} />;
     const note = c.code === NOTE_AFFECTATION && !grande ? outils.actes(NOTE_AFFECTATION) : undefined;
     return note ? <AvecSonPapier titre="Note d’affectation" actes={note}>{reference}</AvecSonPapier> : reference;
+  }
+  if (estRectificatif(c.code)) {
+    const question = <CaseRectificatif c={c} ligne={ligne} maj={maj} grande={grande} classe={fauteDe(c, ligne, outils.paquet) ? rouge : cls} commun={commun} change={change} />;
+    const scan = !grande && reponseRectificatif(v) === "OUI" ? outils.actes(c.code) : undefined;
+    return scan ? <AvecSonPapier titre="Rectificatif" actes={scan}>{question}</AvecSonPapier> : question;
   }
   // Ce qu'il fait là où il travaille : sa nomination, son métier, puis les fonctions du lieu (19/12/2026)
   if (c.code === "FONCTION_STRUCTURE") return <CaseFonction {...choix} lieu={outils.lieu} parLieu={c.parLieu} postes={c.choix ?? SANS_CHOIX} metier={ligne.valeurs.FONCTION} nomination={ligne.nomination} avant={ligne.rattacher ? ligne.chef : null} autreChef={outils.autreChef} />;
@@ -6529,6 +6558,34 @@ function CaseReference({ c, ligne, maj, grande, classe, commun, manque, change }
           }
         >
           {cases}
+        </FeuilleBas>
+      )}
+    </>
+  );
+}
+
+/** La note dont le rectificatif corrige une erreur, à la suite de « une erreur de ». */
+const NOTES_RECTIFIEES: Record<string, string> = { RECTIFICATIF_RECRUTEMENT: "la note ou du contrat de recrutement", RECTIFICATIF_AFFECTATION: "la note d’affectation" };
+/** « Y a-t-il un rectificatif ? » (29/12/2026) : sur la fiche, la question et sa référence ; dans la grille, un bouton qui les ouvre. */
+function CaseRectificatif({ c, ligne, maj, grande, classe, commun, change }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; change: boolean }) {
+  const [ouverte, setOuverte] = useState(false);
+  const v = ligne.valeurs[c.code] ?? "";
+  const question = <SaisieRectificatif valeur={v} maj={maj} de={NOTES_RECTIFIEES[c.code] ?? "cette note"} change={change} faux={!!refusDe(ligne, c.code)} commun={grande ? commun : undefined} />;
+  if (grande) return question;
+  return (
+    <>
+      <CaseOuvrir texte={reponseRectificatif(v) === "NON" ? "Non" : rectificatifLisible(v)} vide="Oui ou non ?" ouvrir={() => setOuverte(true)} classe={classe} grande={false} commun={commun} />
+      {ouverte && (
+        <FeuilleBas
+          titre={QUESTION_RECTIFICATIF}
+          fermer={() => setOuverte(false)}
+          pied={
+            <Bouton variante="principal" className="h-12 w-full text-[15px]" onClick={() => setOuverte(false)}>
+              Terminé
+            </Bouton>
+          }
+        >
+          {question}
         </FeuilleBas>
       )}
     </>
@@ -7136,16 +7193,40 @@ interface ActesLignes {
 const ACTE_ENFANT = "ACTE_NAISSANCE_ENFANT";
 /** Le scan de chaque autre diplôme (20/12/2026). */
 const AUTRE_DIPLOME = "AUTRE_DIPLOME";
-/** La pièce de chaque ligne de ces tableaux, et son nom dans la fenêtre. */
-const PIECES_DES_LIGNES: Record<string, { type: string; titre: string }> = {
-  PROMOTIONS: { type: "ARRETE_PROMOTION", titre: "Acte de ce changement" },
-  AFFECTATIONS_SUCCESSIVES: { type: "NOTE_AFFECTATION_ANCIENNE", titre: "Note de cette affectation" },
+/** Un papier d'une ligne : son acte (note, arrêté), sa prise de service, le rectificatif de l'acte (29/12/2026). */
+interface PapierDeLigne {
+  quel: "acte" | "prise" | "rectificatif";
+  type: string;
+  /** Sur son bouton : « Note », « Prise de service ». */
+  nom: string;
+  /** En tête du scanner. */
+  titre: string;
+  /** Quelles pages prendre. */
+  conseil?: string;
+}
+const PAPIERS_DES_LIGNES: Record<string, PapierDeLigne[]> = {
+  PROMOTIONS: [
+    { quel: "acte", type: "ARRETE_PROMOTION", nom: "Acte", titre: "Acte de ce changement" },
+    { quel: "rectificatif", type: "RECTIFICATIF_PROMOTION", nom: "Rectificatif", titre: "Rectificatif de cet acte" },
+  ],
+  AFFECTATIONS_SUCCESSIVES: [
+    { quel: "acte", type: "NOTE_AFFECTATION_ANCIENNE", nom: "Note", titre: "Note d’affectation" },
+    { quel: "prise", type: "PRISE_SERVICE_ANCIENNE", nom: "Prise de service", titre: "Prise de service" },
+    { quel: "rectificatif", type: "RECTIFICATIF_AFFECTATION_ANCIENNE", nom: "Rectificatif", titre: "Rectificatif" },
+  ],
+  NOMINATIONS: [
+    { quel: "acte", type: "NOTE_NOMINATION", nom: "Note", titre: "Note de nomination", conseil: "Une longue note : la première page, la page où est son nom, et la page signée." },
+    { quel: "prise", type: "PRISE_SERVICE_NOMINATION", nom: "Prise de service", titre: "Prise de service" },
+    { quel: "rectificatif", type: "RECTIFICATIF_NOMINATION", nom: "Rectificatif", titre: "Rectificatif" },
+  ],
 };
+/** « Une erreur de… » */
+const NOTE_DE_LA_LIGNE: Record<string, string> = { PROMOTIONS: "cet acte", AFFECTATIONS_SUCCESSIVES: "cette note d’affectation", NOMINATIONS: "cette note de nomination" };
 /** La fiche demande-t-elle cette pièce ? (une école téléchargée avant le 19/12/2026 ne connaît pas les nouvelles) */
 function avecPiece(p: Paquet, type: string) {
   const l = piecesDe(p);
   if (l.some((x) => x.code === type)) return true;
-  return l.length > 0 && !l.some((x) => "nombreSelon" in x) && [ACTE_DIVORCE, ...Object.values(PIECES_DES_LIGNES).map((x) => x.type)].includes(type);
+  return l.length > 0 && !l.some((x) => "nombreSelon" in x) && [ACTE_DIVORCE, "ARRETE_PROMOTION", "NOTE_AFFECTATION_ANCIENNE"].includes(type);
 }
 /** Les pièces de l'agent, parties ou à envoyer (« ACTE:2 » et « ACTE » : une seule pièce, pas deux). */
 function nombrePieces(l: Ligne) {
@@ -7205,21 +7286,34 @@ function actesDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, t
   };
 }
 
-/** Une ligne déjà saisie : on la touche pour la corriger ; à droite, l'icône de sa pièce. */
-function CarteLigne({ n, titre, detail, manque, ouvrir, children }: { n: number; titre: string; detail?: string; /** Ce qui reste à dire, en rouge (n'empêche rien). */ manque?: string; ouvrir: () => void; children?: React.ReactNode }) {
+/** Une ligne déjà saisie : on la touche pour la corriger ; à droite, l'icône de sa pièce ; dessous, ses papiers quand elle en a plusieurs. */
+function CarteLigne({ n, titre, marque, detail, suite, manque, papiers, ouvrir, children }: { /** Absent : l'ordre des lignes ne dit rien. */ n?: number; titre: string; /** « Poste actuel ». */ marque?: string; detail?: string; /** Son rectificatif. */ suite?: string; /** Ce qui reste à dire, en rouge (n'empêche rien). */ manque?: string; papiers?: React.ReactNode; ouvrir: () => void; children?: React.ReactNode }) {
   return (
-    <li className="flex items-center gap-2 rounded-xl bg-zinc-50 py-1.5 pr-2 pl-3 ring-1 ring-zinc-200">
-      <button type="button" onClick={ouvrir} aria-label={`Ouvrir : ${titre}`} className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
-        <span className="w-4 shrink-0 text-[12px] font-normal text-zinc-400">{n}.</span>
-        <span className="min-w-0 flex-1">
-          <span className="line-clamp-2 text-[15px] leading-snug font-medium text-encre">{titre}</span>
-          {detail && <span className="block text-[12px] leading-snug font-normal text-zinc-500">{detail}</span>}
-          {manque && <span className="block text-[12px] leading-snug font-normal text-rouge-700">{manque}</span>}
-        </span>
-        <PenLine className="size-4 shrink-0 text-zinc-400" />
-      </button>
-      {children}
+    <li className="rounded-xl bg-zinc-50 py-1.5 pr-2 pl-3 ring-1 ring-zinc-200">
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={ouvrir} aria-label={`Ouvrir : ${titre}`} className="flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-2 text-left">
+          {n !== undefined && <span className="w-4 shrink-0 text-[12px] font-normal text-zinc-400">{n}.</span>}
+          <span className="min-w-0 flex-1">
+            <span className="line-clamp-2 text-[15px] leading-snug font-medium text-encre">{titre}</span>
+            {marque && <span className="mt-0.5 mb-1 block w-fit rounded-full bg-marque-600 px-2 py-0.5 text-[11px] leading-tight font-semibold text-white">{marque}</span>}
+            {detail && <span className="block text-[12px] leading-snug font-normal text-zinc-500">{detail}</span>}
+            {suite && <span className="block text-[12px] leading-snug font-normal text-zinc-700">{suite}</span>}
+            {manque && <span className="block text-[12px] leading-snug font-normal text-rouge-700">{manque}</span>}
+          </span>
+          <PenLine className="size-4 shrink-0 text-zinc-400" />
+        </button>
+        {children}
+      </div>
+      {papiers && <div className={cx("flex flex-wrap gap-2 pt-1 pb-1.5", n !== undefined && "pl-6")}>{papiers}</div>}
     </li>
+  );
+}
+/** « Ajouter… », en pointillés, sous les lignes déjà saisies. */
+function BoutonAjouter({ texte, ajouter }: { texte: string; ajouter: () => void }) {
+  return (
+    <button type="button" onClick={ajouter} className="flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-zinc-300 px-3 py-2 text-[15px] leading-tight font-medium text-marque-700 active:bg-marque-50">
+      <Plus className="size-5 shrink-0" /> <span className="min-w-0">{texte}</span>
+    </button>
   );
 }
 /** Les lignes d'une rubrique, puis « Ajouter… » : la saisie se fait dans une fenêtre. */
@@ -7227,9 +7321,7 @@ function Lignes({ children, ajouter, texte }: { children: React.ReactNode; ajout
   return (
     <div className="mt-1 space-y-2">
       <ul className="space-y-2 empty:hidden">{children}</ul>
-      <button type="button" onClick={ajouter} className="flex h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-zinc-300 text-[15px] font-medium text-marque-700 active:bg-marque-50">
-        <Plus className="size-5" /> {texte}
-      </button>
+      <BoutonAjouter texte={texte} ajouter={ajouter} />
     </div>
   );
 }
@@ -7265,15 +7357,18 @@ function ChampFenetre({ titre, children }: { titre: string; children: React.Reac
     </div>
   );
 }
+/** Le rectificatif, dans son cadre : ses cases ressemblent à celles de la note, on ne doit pas les confondre. */
+const BOITE_RECTIFICATIF = "space-y-3 rounded-2xl bg-zinc-50 p-3 ring-1 ring-zinc-200";
 const CASE_FENETRE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
 /** (« | » et « ; » séparent les cases et les lignes à l'envoi) */
 const sansSeparateur = (t: string) => t.replace(/[|;]/g, "");
 
 /** La pièce de la ligne, dans sa fenêtre : scannée maintenant, gardée avec « Enregistrer ». */
-function PieceDeLigne({ titre, etat, scanne, setScanne }: { titre: string; etat: EtatPiece; scanne: DocumentScanne | null; setScanne: (d: DocumentScanne | null) => void }) {
+function PieceDeLigne({ titre, etat, scanne, setScanne, conseil }: { titre: string; etat: EtatPiece; scanne: DocumentScanne | null; setScanne: (d: DocumentScanne | null) => void; /** Quelles pages prendre. */ conseil?: string }) {
   const [scan, setScan] = useState(false);
   return (
     <ChampFenetre titre={`${titre} (facultatif)`}>
+      {conseil && !scanne && !etat && <p className="mb-1.5 text-[12px] leading-snug text-zinc-500">{conseil}</p>}
       {scanne ? (
         <div className="flex items-center gap-3 rounded-xl border border-zinc-200 p-2">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -7408,7 +7503,7 @@ function ListeEnfants({ valeur, maj, actes }: { valeur: string; maj: (v: string)
   );
 }
 
-/** Deux boutons, l'un ou l'autre ; retoucher celui qui est choisi l'efface. */
+/** Deux boutons (ou quatre), l'un ou l'autre ; retoucher celui qui est choisi l'efface. */
 function DeuxChoix({ valeur, choix, maj }: { valeur: string; choix: [string, string][]; maj: (v: string) => void }) {
   return (
     <div className="grid grid-cols-2 gap-2">
@@ -7476,18 +7571,30 @@ const ecrireLignes = (l: string[][]) =>
 /** Une date du tableau : la case date veut 2020-05-12, la fiche peut dire 12/05/2020. */
 const versIso = (d: string) => (/^\d{2}\/\d{2}\/\d{4}$/.test(d) ? d.split("/").reverse().join("-") : d);
 
-function CaseTableau({ c, valeur, maj, grande, classe, commun, outils }: { c: Colonne; valeur: string; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; outils: OutilsCase }) {
+/** Les cases d'une ligne, chacune par son code. */
+const parCode = (c: Colonne, x: string[]): Record<string, string> => Object.fromEntries(c.colonnes.map((k, m) => [k.code, x[m] ?? ""]));
+const lignesParCode = (c: Colonne | undefined, l: Ligne) => (c ? lireLignes(l.valeurs[c.code] ?? "", c.colonnes.length).map((x) => parCode(c, x)) : []);
+/** Les affectations et les nominations successives (DG, 29/12/2026) : on y demande la même chose, et une nomination a sa fonction en plus. */
+const DU_POSTE = ["AFFECTATIONS_SUCCESSIVES", "NOMINATIONS"];
+/** Directeur, économe, chef de bureau… et sa nomination n'est pas écrite : sa fonction, pour le rappeler ; sinon vide. */
+function nominationAEcrire(c: Colonne, l: Ligne): string {
+  const f = c.code === "NOMINATIONS" ? fonctionIci(l) : "";
+  return estUnPosteNomme(f) && !lignesParCode(c, l).some((x) => encoreSonPoste(x) || (!plusSonPoste(x) && memeFonction(x.FONCTION, f))) ? f : "";
+}
+
+/** Grille : un bouton « 2 lignes » qui ouvre la liste ; une personne à la fois : la liste directement. */
+function CaseTableau({ c, ligne, maj, grande, classe, commun, outils }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; grande?: boolean; classe: string; commun: Record<string, unknown>; outils: OutilsCase }) {
   const [ouverte, setOuverte] = useState(false);
-  const n = lireLignes(valeur, c.colonnes?.length ?? 0).length;
-  const liste = <ListeTableau c={c} valeur={valeur} maj={maj} outils={outils} />;
+  const liste = <ListeTableau c={c} ligne={ligne} maj={maj} outils={outils} />;
   if (grande) return liste;
+  const n = lireLignes(ligne.valeurs[c.code] ?? "", c.colonnes.length).length;
   return (
     <>
       <button type="button" {...commun} className={cx(classe, "cursor-pointer text-left")} onClick={() => setOuverte(true)}>
         {n ? `${n} ligne${n > 1 ? "s" : ""}` : <span className="text-zinc-400">+ Ajouter</span>}
       </button>
       {ouverte && (
-        <FeuilleBas titre={c.libelle} fermer={() => setOuverte(false)}>
+        <FeuilleBas titre={nomCase(c)} fermer={() => setOuverte(false)}>
           {liste}
         </FeuilleBas>
       )}
@@ -7495,112 +7602,428 @@ function CaseTableau({ c, valeur, maj, grande, classe, commun, outils }: { c: Co
   );
 }
 
-/** Une ligne de tableau en clair : « Instituteur principal, échelon 3 », puis son acte et sa date. */
-function direLigne(c: Colonne, x: string[]): { titre: string; detail: string } {
-  const v = (code: string) => x[(c.colonnes ?? []).findIndex((k) => k.code === code)] ?? "";
-  const dire = (...l: (string | false)[]) => l.filter(Boolean).join(" · ");
-  const le = v("DATE") && jourFr(v("DATE"));
+/** Une ligne de tableau en clair : « Instituteur principal, échelon 3 », puis son acte et sa date ; en rouge, ce qui lui manque. */
+function direLigne(c: Colonne, x: Record<string, string>): { titre: string; marque?: string; detail: string; manque?: string } {
+  const dire = (...l: (string | false | undefined)[]) => l.filter(Boolean).join(" · ");
+  const rectificatif = manqueAuRectificatif(x.RECTIFICATIF);
+  const enRouge = (reste: string[] = []) => dire(reste.length > 0 && `À remplir : ${reste.join(", ")}`, rectificatif && `Rectificatif : ${rectificatif.replace(/^Il/, "il")}`) || undefined;
   if (c.code === "PROMOTIONS") {
-    const titre = [v("GRADE"), v("ECHELON") && `échelon ${v("ECHELON")}`].filter(Boolean).join(", ");
-    return { titre: titre || v("NATURE") || "Grade à dire", detail: dire(v("TEXTE"), titre ? v("NATURE") : "", le && !v("TEXTE").includes(le) && `le ${le}`) };
+    const nature = c.colonnes.find((k) => k.code === "NATURE")?.options?.find((o) => o.code === x.NATURE)?.libelle ?? x.NATURE;
+    const le = x.DATE && jourFr(x.DATE);
+    const titre = [x.GRADE, x.ECHELON && `échelon ${x.ECHELON}`].filter(Boolean).join(", ");
+    return { titre: titre || nature || "Grade à dire", detail: dire(x.TEXTE, titre ? nature : "", le && !x.TEXTE?.includes(le) && `le ${le}`), manque: enRouge() };
   }
-  if (c.code === "AFFECTATIONS_SUCCESSIVES") return { titre: v("LIEU") || "Lieu à dire", detail: dire(v("NOTE"), le && `prise de service le ${le}`) };
-  const dits = x.filter(Boolean).map(jourFr);
-  return { titre: dits[0] ?? "—", detail: dits.slice(1).join(" · ") };
+  if (DU_POSTE.includes(c.code)) {
+    const nomination = c.code === "NOMINATIONS";
+    return {
+      titre: nomination ? x.FONCTION || "Fonction à dire" : x.LIEU || "Lieu à dire",
+      marque: nomination && encoreSonPoste(x) ? "Poste actuel" : undefined,
+      detail: direLigneDuPoste(x, nomination),
+      manque: enRouge(manqueALaLigne(x, nomination)),
+    };
+  }
+  const dits = c.colonnes.filter((k) => !estRectificatif(k.code)).map((k) => x[k.code]).filter(Boolean).map(jourFr);
+  return { titre: dits[0] ?? "—", detail: dits.slice(1).join(" · "), manque: enRouge() };
 }
-const AJOUTER_LIGNE: Record<string, string> = { PROMOTIONS: "Ajouter un grade ou un échelon", AFFECTATIONS_SUCCESSIVES: "Ajouter une affectation" };
+const AJOUTER_LIGNE: Record<string, string> = { PROMOTIONS: "Ajouter un grade ou un échelon", AFFECTATIONS_SUCCESSIVES: "Ajouter une affectation", NOMINATIONS: "Ajouter une nomination" };
+const NOMS_LIGNES: Record<string, string> = { PROMOTIONS: "Grade ou échelon", AFFECTATIONS_SUCCESSIVES: "Affectation", NOMINATIONS: "Nomination" };
 
-function ListeTableau({ c, valeur, maj, outils }: { c: Colonne; valeur: string; maj: (v: string) => void; outils: OutilsCase }) {
-  const lignes = lireLignes(valeur, c.colonnes?.length ?? 0);
-  const [ouverte, setOuverte] = useState<number | null>(null);
-  const piece = PIECES_DES_LIGNES[c.code];
-  const actes = piece && outils.actes(piece.type);
-  const ajouter = AJOUTER_LIGNE[c.code] ?? "Ajouter une ligne";
+/** Un papier de la ligne, et où il en est. */
+interface PapierPret extends PapierDeLigne {
+  actes: ActesLignes;
+  /** Le numéro de sa ligne ; 0 pour celui qui est gardé plus haut. */
+  place: number;
+  etat: EtatPiece;
+  /** Le même papier que celui de l'affectation actuelle : c'est là qu'il est gardé. */
+  plusHaut: boolean;
+}
+type DocsDeLigne = Partial<Record<PapierDeLigne["quel"], DocumentScanne | null>>;
+/** Les papiers de l'affectation actuelle, en haut de la même étape. */
+const PLUS_HAUT: Record<PapierDeLigne["quel"], string> = { acte: NOTE_AFFECTATION, prise: PRISE_SERVICE, rectificatif: "RECTIFICATIF_AFFECTATION" };
+const aPlat = (t: string | undefined) => (t ?? "").replace(/\s+/g, " ").trim().toUpperCase();
+/** Sa note d'affectation actuelle, si son numéro est écrit. */
+const noteActuelle = (l: Ligne) => (lireReference(l.valeurs[NOTE_AFFECTATION] ?? "").numero ? l.valeurs[NOTE_AFFECTATION] : "");
+/** Cette ligne vient de la même note que son affectation actuelle : le directeur affecté et nommé par une seule note. */
+const memeNote = (l: Ligne, x: Record<string, string>) => !!noteActuelle(l) && aPlat(sansMention(x.NOTE).reference) === aPlat(noteActuelle(l));
+/**
+ * Les papiers de cette ligne (« n » : 0 tant qu'elle n'est pas enregistrée). La même note que l'affectation
+ * actuelle : son scan est celui d'en haut, on ne le redemande pas. Un papier que l'école téléchargée ne
+ * connaît pas encore n'y est pas.
+ */
+function papiersDeLaLigne(c: Colonne, x: Record<string, string>, n: number, l: Ligne, outils: OutilsCase): PapierPret[] {
+  const meme = memeNote(l, x);
+  const memes: Record<PapierDeLigne["quel"], boolean> = {
+    acte: meme,
+    prise: meme && !!x.DATE && versIso(x.DATE) === versIso(l.valeurs.DATE_PRISE_SERVICE ?? ""),
+    rectificatif: meme && !!referenceRectificatif(x.RECTIFICATIF) && aPlat(x.RECTIFICATIF) === aPlat(l.valeurs.RECTIFICATIF_AFFECTATION),
+  };
+  return (PAPIERS_DES_LIGNES[c.code] ?? []).flatMap((papier) => {
+    const siens = outils.actes(papier.type);
+    if (!siens) return [];
+    const etat = n ? siens.etat(n) : null;
+    const enHaut = !etat && memes[papier.quel] ? outils.actes(PLUS_HAUT[papier.quel]) : undefined;
+    return [enHaut ? { ...papier, actes: enHaut, place: 0, etat: enHaut.etat(0), plusHaut: true } : { ...papier, actes: siens, place: n, etat, plusHaut: false }];
+  });
+}
+
+/** Une ligne de tableau : on la touche pour la corriger. L'icône de son acte est à droite ; une affectation ou une nomination a un bouton par papier. */
+function CarteDuTableau({ c, x, n, ligne, outils, ouvrir }: { c: Colonne; x: Record<string, string>; n: number; ligne: Ligne; outils: OutilsCase; ouvrir: () => void }) {
+  const dite = direLigne(c, x);
+  const papiers = papiersDeLaLigne(c, x, n, ligne, outils);
+  const reference = rectificatifLisible(x.RECTIFICATIF);
+  if (!DU_POSTE.includes(c.code)) {
+    const [acte, scan] = [papiers.find((p) => p.quel === "acte"), papiers.find((p) => p.quel === "rectificatif")];
+    const suite = reference && `${reference}${!scan ? "" : scan.etat === "refuse" ? " · scan refusé, à reprendre" : scan.etat ? " · scanné" : " · pas encore scanné"}`;
+    return (
+      <CarteLigne n={n} {...dite} suite={suite} ouvrir={ouvrir}>
+        {acte && <IconePiece titre={`${acte.titre} (${(NOMS_LIGNES[c.code] ?? "ligne").toLowerCase()} n° ${n})`} {...acte.actes.icone(acte.place)} />}
+      </CarteLigne>
+    );
+  }
+  const nomination = c.code === "NOMINATIONS";
+  const sujet = nomination ? x.FONCTION : x.LIEU;
+  const boutons = papiers
+    .filter((p) => p.quel !== "rectificatif" || reference || p.etat)
+    .map((p) => <IconePiece key={p.quel} libelle={p.nom} titre={sujet ? `${p.titre} : ${sujet}` : p.titre} detail={p.conseil} {...p.actes.icone(p.place)} />);
+  return <CarteLigne n={nomination ? undefined : n} {...dite} suite={reference} papiers={boutons.length ? boutons : undefined} ouvrir={ouvrir} />;
+}
+
+/** Ce que l'on sait déjà de la nomination à son poste : la fonction, le lieu, et la note si elle a été signée dans le système. */
+function departDeLaNomination(ligne: Ligne, outils: OutilsCase, fonction: string): Record<string, string> {
+  const signee = lignesParCode(outils.paquet.colonnes.find((k) => k.code === "AFFECTATIONS_SUCCESSIVES"), ligne)
+    .map((x) => sansMention(x.NOTE))
+    .find((x) => /^nomination\s*:/i.test(x.mention) && memeFonction(x.mention.replace(/^nomination\s*:/i, ""), fonction));
+  return { FONCTION: fonction, EN_COURS: "Oui", LIEU: sansSeparateur(outils.lieu.nom), ...(signee ? { NIVEAU: "Nationale", NOTE: signee.reference } : {}) };
+}
+
+/**
+ * Les lignes d'un tableau, et « Ajouter… ». Les nominations : le poste d'aujourd'hui en premier (à l'écran
+ * seulement : l'ordre gardé ne change pas, chaque papier suit sa ligne) ; en rouge, celle qui manque.
+ */
+function ListeTableau({ c, ligne, maj, outils }: { c: Colonne; ligne: Ligne; maj: (v: string) => void; outils: OutilsCase }) {
+  const [ouverte, setOuverte] = useState<{ n: number; depart?: Record<string, string> } | null>(null);
+  const lignes = lireLignes(ligne.valeurs[c.code] ?? "", c.colonnes.length);
+  const lues = lignes.map((x) => parCode(c, x));
+  const nomination = c.code === "NOMINATIONS";
+  const ordre = lues.map((_, i) => i);
+  if (nomination) ordre.sort((a, b) => Number(encoreSonPoste(lues[b])) - Number(encoreSonPoste(lues[a])));
+  const aEcrire = nominationAEcrire(c, ligne);
+  // (chef de bureau par une note locale, et nommé par le ministère : les deux se peuvent)
+  const deux = nomination && ["Nationale", "Locale", ""].some((k) => lues.filter((x) => encoreSonPoste(x) && niveauDe(x) === k).length > 1);
+  // Relevé de ses fonctions, « à la disposition de… » : aucun poste n'est plus le sien
+  const sansPoste = nomination && dispoDe(ligne) !== null && lues.some(encoreSonPoste);
+  const enregistrer = (n: number, x: string[], docs: DocsDeLigne) => {
+    const lue = parCode(c, x);
+    const aUnRectificatif = reponseRectificatif(lue.RECTIFICATIF) === "OUI";
+    maj(ecrireLignes(lignes[n] ? lignes.map((y, k) => (k === n ? x : y)) : [...lignes, x]));
+    for (const p of papiersDeLaLigne(c, lue, n + 1, ligne, outils)) {
+      const doc = docs[p.quel];
+      if (p.quel === "rectificatif" && !aUnRectificatif) {
+        // (« Non », finalement : son scan pas encore parti s'en va avec la réponse)
+        if (p.etat === "attente" || p.etat === "refuse") p.actes.icone(p.place).oter();
+      } else if (doc) p.actes.garder(p.place, doc);
+    }
+    setOuverte(null);
+  };
+  const retirer = (n: number) => {
+    maj(ecrireLignes(lignes.filter((_, k) => k !== n)));
+    for (const p of PAPIERS_DES_LIGNES[c.code] ?? []) outils.actes(p.type)?.retirer(n + 1);
+    setOuverte(null);
+  };
   return (
-    <>
-      <Lignes texte={ajouter} ajouter={() => setOuverte(lignes.length)}>
-        {lignes.map((x, i) => (
-          <CarteLigne key={i} n={i + 1} {...direLigne(c, x)} ouvrir={() => setOuverte(i)}>
-            {actes && <IconePiece titre={`${piece.titre} (ligne ${i + 1})`} {...actes.icone(i + 1)} />}
-          </CarteLigne>
+    <div className="mt-1 space-y-2">
+      {aEcrire && (
+        <button type="button" onClick={() => setOuverte({ n: lignes.length, depart: departDeLaNomination(ligne, outils, aEcrire) })} className="flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-xl border-2 border-dashed border-rouge-300 bg-rouge-50 px-3 py-2 text-left active:bg-rouge-100">
+          <Briefcase className="size-5 shrink-0 text-rouge-700" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[15px] leading-snug font-medium text-encre">{aEcrire}</span>
+            <span className="mt-0.5 block text-[12px] leading-snug font-normal text-rouge-700">Sa nomination à ce poste n’est pas écrite. Touchez pour l’ajouter.</span>
+          </span>
+          <ChevronRight className="size-5 shrink-0 text-rouge-600" />
+        </button>
+      )}
+      <ul className="space-y-2 empty:hidden">
+        {ordre.map((i) => (
+          <CarteDuTableau key={i} c={c} x={lues[i]} n={i + 1} ligne={ligne} outils={outils} ouvrir={() => setOuverte({ n: i })} />
         ))}
-      </Lignes>
-      {ouverte !== null && (
+      </ul>
+      {(sansPoste || deux) && <p className="text-[12px] leading-snug font-normal text-rouge-700">{espacesColles(`${sansPoste ? "Il n’a plus de poste" : "Deux postes actuels"} : touchez celui qui a été quitté, puis « Non ».`)}</p>}
+      <BoutonAjouter texte={AJOUTER_LIGNE[c.code] ?? "Ajouter une ligne"} ajouter={() => setOuverte({ n: lignes.length })} />
+      {ouverte && (
         <FenetreTableau
           c={c}
-          titre={lignes[ouverte] ? `Ligne ${ouverte + 1}` : ajouter}
-          ligne={lignes[ouverte]}
-          grades={outils.grades}
-          piece={actes && piece ? { titre: piece.titre, etat: lignes[ouverte] ? actes.etat(ouverte + 1) : null } : undefined}
+          n={ouverte.n}
+          avant={lignes[ouverte.n]}
+          depart={ouverte.depart}
+          ligne={ligne}
+          outils={outils}
           fermer={() => setOuverte(null)}
-          retirer={() => {
-            maj(ecrireLignes(lignes.filter((_, k) => k !== ouverte)));
-            actes?.retirer(ouverte + 1);
-            setOuverte(null);
-          }}
-          enregistrer={(x, doc) => {
-            maj(ecrireLignes(lignes[ouverte] ? lignes.map((y, k) => (k === ouverte ? x : y)) : [...lignes, x]));
-            if (doc) actes?.garder(ouverte + 1, doc);
-            setOuverte(null);
-          }}
+          enregistrer={(x, docs) => enregistrer(ouverte.n, x, docs)}
+          retirer={() => retirer(ouverte.n)}
         />
       )}
-    </>
+    </div>
   );
 }
 
-/** Une ligne de tableau dans sa fenêtre : l'acte aidé, la date, le grade et l'échelon choisis. */
-function FenetreTableau({ c, titre, ligne, grades, piece, fermer, enregistrer, retirer }: { c: Colonne; titre: string; ligne?: string[]; grades: Proposition[]; piece?: { titre: string; etat: EtatPiece }; fermer: () => void; enregistrer: (x: string[], doc: DocumentScanne | null) => void; retirer: () => void }) {
-  const colonnes = c.colonnes ?? [];
-  const [x, setX] = useState<string[]>(ligne ?? colonnes.map(() => ""));
-  const [doc, setDoc] = useState<DocumentScanne | null>(null);
-  const changer = (m: number, v: string) => setX((l) => l.map((y, k) => (k === m ? v : y)));
-  // La date du changement est le plus souvent celle de l'acte : elle se remplit avec lui si elle est vide
-  const dateDeLActe = (d: string) => {
-    const m = colonnes.findIndex((k) => k.code === "DATE");
-    if (m >= 0) setX((l) => (l[m] ? l : l.map((y, k) => (k === m ? d : y))));
-  };
-  // (l'acte d'abord : c'est le papier que l'agent montre)
-  const ordre = colonnes.map((k, m) => ({ k, m })).sort((a, b) => Number(b.k.code === "TEXTE") - Number(a.k.code === "TEXTE"));
-  // (la date d'effet, « pour compter du » : souvent plus ancienne que la signature de l'arrêté, 22/12/2026)
-  const intitule = (code: string, libelle: string) => (code === "TEXTE" ? "Acte" : code === "NATURE" ? "Nature du changement" : code === "DATE" && c.code === "PROMOTIONS" ? "Date d’effet (« pour compter du »)" : libelle);
+/** Nationale : la note vient du ministère ; locale : on l'a mis dans un bureau, un service, une division de sa structure. */
+const NIVEAUX = [
+  { valeur: "Nationale", detail: "note du ministère" },
+  { valeur: "Locale", detail: "bureau, service, division" },
+];
+function ChoixNiveau({ valeur, maj }: { valeur: string; maj: (v: string) => void }) {
   return (
-    <FenetreLigne titre={titre} fermer={fermer} attente={x.some((y) => y.trim()) ? null : "Remplissez au moins une case"} enregistrer={() => enregistrer(x, doc)} retirer={ligne ? retirer : undefined}>
-      {ordre.map(({ k, m }) => {
-        const v = x[m] ?? "";
-        const maj = (y: string) => changer(m, y);
+    <div className="grid grid-cols-2 gap-2">
+      {NIVEAUX.map((x) => {
+        const oui = valeur === x.valeur;
         return (
-          <ChampFenetre key={k.code} titre={intitule(k.code, k.libelle)}>
-            {k.code === "TEXTE" ? (
-              <SaisieActe valeur={v} maj={maj} titre="Acte" dateChoisie={dateDeLActe} />
-            ) : k.code === "NOTE" ? (
-              <SaisieReference valeur={v} maj={maj} nature={natureEcrite(v, "Note de service")} titre="Note" />
-            ) : k.type === "DATE" ? (
-              <>
-                <ChoixDate valeur={versIso(v)} maj={maj} titre={intitule(k.code, k.libelle)} />
-                {c.code === "PROMOTIONS" && <p className="mt-1 text-[12px] leading-snug text-zinc-500">Si l’arrêté dit « pour compter du … », mettez cette date, pas celle de la signature. Prise de l’acte, elle se change ici.</p>}
-              </>
-            ) : k.code === "ECHELON" ? (
-              <ChoixAToucher code="ECHELON" valeur={v} maj={maj} titre={k.libelle} />
-            ) : k.code === "GRADE" ? (
-              <ChoixListe titre={k.libelle} valeur={v} maj={maj} liste={grades} />
-            ) : k.type === "LISTE" && k.options?.length ? (
-              <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label={k.libelle} value={k.options.find((o) => o.code === v || o.libelle === v)?.libelle ?? v} onChange={(e) => maj(e.target.value)}>
-                <option value="">—</option>
-                {v && !k.options.some((o) => o.code === v || o.libelle === v) && <option value={v}>{v}</option>}
-                {k.options.map((o) => (
-                  <option key={o.code} value={o.libelle}>
-                    {o.libelle}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input className={CASE_FENETRE} aria-label={k.libelle} inputMode={k.type === "NOMBRE" ? "numeric" : undefined} value={v} onChange={(e) => maj(sansSeparateur(e.target.value))} />
-            )}
+          <button key={x.valeur} type="button" aria-pressed={oui} onClick={() => maj(oui ? "" : x.valeur)} className={cx("min-h-16 cursor-pointer rounded-xl border px-2 py-2.5 text-center", oui ? "border-marque-600 bg-marque-600 text-white" : "border-zinc-300 bg-white text-encre active:bg-marque-50")}>
+            <span className="block text-[15px] leading-tight font-semibold">{x.valeur}</span>
+            <span className={cx("mt-1 block text-[12px] leading-snug", oui ? "text-marque-100" : "text-zinc-500")}>{x.detail}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+/**
+ * La note d'une affectation ou d'une nomination : son numéro, ses lettres, sa date. C'est une note de service ;
+ * une nomination vient parfois d'un arrêté ou d'un décret : on le choisit alors.
+ */
+function SaisieNote({ valeur, maj, titre, nomination }: { valeur: string; maj: (v: string) => void; titre: string; nomination: boolean }) {
+  const { reference, mention } = sansMention(valeur);
+  const [autreActe, setAutreActe] = useState(() => nomination && !/^(note|$)/i.test(lireReference(reference).nature));
+  const poser = (y: string) => maj(avecMention(y, mention));
+  return (
+    <div className="space-y-1.5">
+      {autreActe ? (
+        <SaisieActe valeur={reference} maj={poser} titre={titre} natures={["Note de service", "Arrêté", "Décret"]} habitude="Note de service" />
+      ) : (
+        <SaisieReference valeur={reference} maj={poser} nature={natureEcrite(reference, "Note de service")} titre={titre} />
+      )}
+      {mention && <p className="text-[12px] text-zinc-500">{mention.replace(/^./, (x) => x.toUpperCase())}</p>}
+      {nomination && !autreActe && (
+        <button type="button" onClick={() => setAutreActe(true)} className="cursor-pointer py-1 text-[13px] text-zinc-500 underline underline-offset-2">
+          Ce n’est pas une note de service ?
+        </button>
+      )}
+    </div>
+  );
+}
+/** La note et la prise de service d'une ligne, côte à côte dans sa fenêtre : scannées maintenant, gardées avec « Enregistrer ». */
+function ScansDeLigne({ papiers, docs, poser }: { papiers: PapierPret[]; docs: DocsDeLigne; poser: (quel: PapierDeLigne["quel"], d: DocumentScanne | null) => void }) {
+  const [scan, setScan] = useState<PapierPret | null>(null);
+  if (!papiers.length) return null;
+  const conseil = papiers.find((p) => p.conseil && !p.etat && !docs[p.quel])?.conseil;
+  return (
+    <ChampFenetre titre="Papiers à scanner (facultatif)">
+      <div className={cx("grid gap-2", papiers.length > 1 && "grid-cols-2")}>
+        {papiers.map((p) => {
+          const doc = docs[p.quel];
+          const refuse = !doc && p.etat === "refuse";
+          const fait = !!doc || (!!p.etat && !refuse);
+          const nom = p.nom.toLowerCase();
+          return (
+            <div key={p.quel} className="flex min-w-0 flex-col gap-1">
+              <button
+                type="button"
+                onClick={() => setScan(p)}
+                className={cx("flex min-h-16 w-full flex-1 cursor-pointer items-center gap-2 rounded-xl px-2.5 py-2 text-left text-[14px] leading-tight font-medium", refuse ? "bg-rouge-50 text-rouge-800 ring-1 ring-rouge-300" : fait ? "bg-marque-50 text-marque-800 ring-1 ring-marque-200" : "border-2 border-dashed border-marque-400 bg-marque-50/60 text-marque-700 active:bg-marque-100")}
+              >
+                {doc ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={doc.image} alt="" className="h-12 w-9 shrink-0 rounded-md object-cover ring-1 ring-zinc-200" />
+                ) : fait ? (
+                  <CheckCircle2 className="size-5 shrink-0" />
+                ) : (
+                  <Camera className="size-5 shrink-0" />
+                )}
+                <span className="min-w-0 flex-1">
+                  {refuse ? `Refusée : reprendre la ${nom}` : fait ? `${p.nom} scannée` : `Scanner la ${nom}`}
+                  {fait && <span className="mt-0.5 block text-[12px] leading-snug font-normal">{[doc && doc.pages > 1 && `${doc.pages} pages`, !doc && p.plusHaut && "plus haut", "toucher pour reprendre"].filter(Boolean).join(" · ")}</span>}
+                </span>
+              </button>
+              {doc && (
+                <button type="button" onClick={() => poser(p.quel, null)} className="w-fit cursor-pointer px-1 py-1 text-[13px] text-zinc-500 underline underline-offset-2">
+                  Retirer ce scan
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      {conseil && <p className="mt-1.5 text-[12px] leading-snug text-zinc-500">{conseil}</p>}
+      {scan && (
+        <Scanner
+          titre={scan.titre}
+          fermer={() => setScan(null)}
+          termine={(d) => {
+            poser(scan.quel, d);
+            setScan(null);
+          }}
+        />
+      )}
+    </ChampFenetre>
+  );
+}
+
+const CHEFS_LOCAUX = ["Chef de bureau", "Chef de service", "Chef de division"];
+/** À quoi on est nommé, là où il travaille : sa fonction d'aujourd'hui, le titre du chef, les autres postes du lieu ; puis toute la liste. */
+function fonctionsNommees(outils: OutilsCase, ligne: Ligne, niveau: string): { rapides: Proposition[]; toutes: Proposition[] } {
+  const c = outils.paquet.colonnes.find((k) => k.code === "FONCTION_STRUCTURE");
+  const { duLieu, toutes } = fonctionsDuLieu(outils.lieu, c?.parLieu, c?.choix ?? SANS_CHOIX);
+  const dire = (x: string): Proposition => ({ valeur: x, libelle: x });
+  const vues = new Set<string>();
+  // (« Enseignant » : on y est affecté, pas nommé)
+  const seules = (l: Proposition[]) => l.filter((x) => enseigne(x.valeur) !== true && !vues.has(cleFonction(x.valeur)) && !!vues.add(cleFonction(x.valeur)));
+  const chefs = CHEFS_LOCAUX.map(dire);
+  const rapides = seules([fonctionIci(ligne), ...(niveau === "Locale" ? CHEFS_LOCAUX : [])].filter(estUnPosteNomme).map(dire).concat(duLieu.filter((x) => estUnPosteNomme(x.valeur))));
+  const suite = seules([...toutes, ...chefs]);
+  return { rapides: rapides.slice(0, 5), toutes: [...rapides, ...suite.filter((x) => estUnPosteNomme(x.valeur)), ...suite.filter((x) => !estUnPosteNomme(x.valeur))] };
+}
+
+/** L'ordre des cases : l'acte d'abord, c'est le papier que l'agent montre. */
+const ORDRE_CASES: Record<string, string[]> = { PROMOTIONS: ["TEXTE"], AFFECTATIONS_SUCCESSIVES: ["NIVEAU", "NOTE", "LIEU", "DATE"], NOMINATIONS: ["NIVEAU", "NOTE", "FONCTION", "EN_COURS", "FIN", "LIEU", "DATE"] };
+const INTITULES: Record<string, string> = {
+  TEXTE: "Acte",
+  NATURE: "Nature du changement",
+  // (la date d'effet, « pour compter du » : souvent plus ancienne que la signature de l'arrêté, 22/12/2026)
+  "PROMOTIONS.DATE": "Date d’effet (« pour compter du »)",
+  "AFFECTATIONS_SUCCESSIVES.NOTE": "Note d’affectation",
+  "NOMINATIONS.NOTE": "Note de nomination",
+};
+const INTITULES_DU_POSTE: Record<string, string> = { NIVEAU: "Nationale ou locale ?", FONCTION: "Fonction", EN_COURS: "Est-ce encore son poste aujourd’hui ?", FIN: "Jusqu’au (si on le sait)", LIEU: "Lieu de service", DATE: "Date de prise de service" };
+
+/**
+ * Une ligne de tableau dans sa fenêtre : l'acte aidé, la date, le grade et l'échelon choisis. Pour une
+ * affectation ou une nomination (29/12/2026) : nationale ou locale, la note, le lieu, la prise de service et
+ * leurs scans ; pour une nomination, la fonction aussi, et si c'est encore son poste.
+ */
+function FenetreTableau({ c, n, avant, depart, ligne, outils, fermer, enregistrer, retirer }: { c: Colonne; /** Sa place dans la liste, à partir de 0. */ n: number; /** La ligne à corriger ; absente : on en ajoute une. */ avant?: string[]; /** Ce que l'on sait déjà d'une ligne à ajouter. */ depart?: Record<string, string>; ligne: Ligne; outils: OutilsCase; fermer: () => void; enregistrer: (x: string[], docs: DocsDeLigne) => void; retirer: () => void }) {
+  const [v, setV] = useState<Record<string, string>>(() => (avant ? parCode(c, avant) : (depart ?? {})));
+  const [docs, setDocs] = useState<DocsDeLigne>({});
+  const [reprises, setReprises] = useState(0);
+  // (ce que « encore son poste » a rempli, la fonction et le lieu d'en haut, s'en va si l'on répond « non »)
+  const [remplies, setRemplies] = useState<string[]>(depart?.LIEU ? ["LIEU"] : []);
+  const changer = (x: Record<string, string>) => setV((y) => ({ ...y, ...x }));
+  const poser = (quel: PapierDeLigne["quel"], d: DocumentScanne | null) => setDocs((y) => ({ ...y, [quel]: d }));
+  // La date du changement est le plus souvent celle de l'acte : elle se remplit avec lui si elle est vide
+  const dateDeLActe = (d: string) => setV((y) => (y.DATE ? y : { ...y, DATE: d }));
+  const nomination = c.code === "NOMINATIONS";
+  const duPoste = DU_POSTE.includes(c.code);
+  const niveau = niveauDe(v);
+  // Là où on le recense ; à la disposition, il n'est nulle part
+  const place = dispoDe(ligne) === null;
+  const ici = place ? sansSeparateur(nomination || niveau === "Locale" ? outils.lieu.nom : outils.paquet.ecole.nom) : "";
+  const unites = place && niveau === "Locale" ? [...new Map((outils.paquet.unites ?? []).map((u) => [sansSeparateur(u.nom), { valeur: sansSeparateur(u.nom), libelle: sansSeparateur(u.nom), detail: u.sigle ?? undefined }])).values()] : [];
+  const occuper = (r: string) => {
+    const enHaut: Record<string, string> = { FONCTION: estUnPosteNomme(fonctionIci(ligne)) ? sansSeparateur(fonctionIci(ligne)) : "", LIEU: ici };
+    const vides = Object.keys(enHaut).filter((k) => enHaut[k] && !v[k]?.trim());
+    changer({ EN_COURS: r, ...(r === "Non" ? {} : { FIN: "" }), ...Object.fromEntries(r === "Oui" ? vides.map((k) => [k, enHaut[k]]) : remplies.map((k) => [k, ""])) });
+    setRemplies(r === "Oui" ? [...remplies, ...vides] : []);
+  };
+  /** Écrit à la main : la case ne se vide plus toute seule. */
+  const ecrire = (code: string, y: string) => {
+    setRemplies(remplies.filter((k) => k !== code));
+    changer({ [code]: y });
+  };
+  // Nommé et affecté par la même note : on la reprend d'en haut, sans la retaper ni la rescanner
+  const aReprendre = nomination && !v.NOTE && !plusSonPoste(v) ? noteActuelle(ligne) : "";
+  const reprendre = () => {
+    changer({ NOTE: aReprendre, DATE: v.DATE || versIso(ligne.valeurs.DATE_PRISE_SERVICE ?? ""), RECTIFICATIF: v.RECTIFICATIF || (ligne.valeurs.RECTIFICATIF_AFFECTATION ?? "") });
+    setReprises((x) => x + 1);
+  };
+  const papiers = papiersDeLaLigne(c, v, avant ? n + 1 : 0, ligne, outils);
+  const [acte, scan] = [papiers.find((p) => p.quel === "acte"), papiers.find((p) => p.quel === "rectificatif")];
+  const fonctions = nomination ? fonctionsNommees(outils, ligne, niveau) : null;
+  const rang = (code: string) => (ORDRE_CASES[c.code]?.includes(code) ? ORDRE_CASES[c.code].indexOf(code) : 99);
+  const cases = c.colonnes.filter((k) => !estRectificatif(k.code) && (!nomination || k.code !== "FIN" || plusSonPoste(v) || !!v.FIN)).sort((a, b) => rang(a.code) - rang(b.code));
+  const saisie = (k: Colonne["colonnes"][number], titre: string) => {
+    const x = v[k.code] ?? "";
+    const maj = (y: string) => ecrire(k.code, y);
+    if (duPoste && k.code === "NIVEAU") return <ChoixNiveau valeur={niveau} maj={maj} />;
+    if (duPoste && k.code === "NOTE")
+      return (
+        <div className="space-y-2">
+          {aReprendre && (
+            <button type="button" onClick={reprendre} className="flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-xl border-2 border-dashed border-marque-400 bg-marque-50/60 px-3 py-2 text-left active:bg-marque-100">
+              <Link2 className="size-5 shrink-0 text-marque-700" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[14px] leading-snug font-medium text-marque-800">C’est la même note que son affectation actuelle</span>
+                <span className="block text-[12px] leading-snug text-zinc-600">{aReprendre}</span>
+              </span>
+            </button>
+          )}
+          <SaisieNote key={reprises} valeur={x} maj={maj} titre={nomination ? "Note de nomination" : "Note"} nomination={nomination} />
+          {acte?.plusHaut && <p className="text-[12px] leading-snug text-marque-800">Même note que l’affectation actuelle, plus haut : un seul scan suffit.</p>}
+        </div>
+      );
+    if (fonctions && k.code === "FONCTION")
+      return (
+        <div className="space-y-2">
+          <ChoixListe titre={titre} valeur={x} maj={maj} liste={fonctions.toutes} />
+          {!x && <ChoixRapides choix={fonctions.rapides} prendre={maj} nom="Les postes d’ici" />}
+        </div>
+      );
+    if (nomination && k.code === "EN_COURS") return <DeuxChoix valeur={encoreSonPoste(v) ? "Oui" : plusSonPoste(v) ? "Non" : ""} choix={[["Oui", "Oui"], ["Non", "Non"]]} maj={occuper} />;
+    if (duPoste && k.code === "LIEU")
+      return (
+        <div className="space-y-2">
+          {unites.length ? <ChoixListe titre={titre} valeur={x} maj={maj} liste={unites} libre /> : <input className={CASE_FENETRE} aria-label={titre} value={x} onChange={(e) => maj(sansSeparateur(e.target.value))} />}
+          {!x.trim() && ici && <ChoixRapides choix={[{ valeur: ici, libelle: `Ici : ${ici}` }]} prendre={maj} nom="Là où on le recense" />}
+        </div>
+      );
+    if (k.code === "TEXTE") return <SaisieActe valeur={x} maj={maj} titre="Acte" dateChoisie={dateDeLActe} />;
+    if (k.code === "NOTE") return <SaisieReference valeur={x} maj={maj} nature={natureEcrite(x, "Note de service")} titre="Note" />;
+    if (k.type === "DATE")
+      return (
+        <>
+          <ChoixDate valeur={versIso(x)} maj={maj} titre={titre} />
+          {c.code === "PROMOTIONS" && <p className="mt-1 text-[12px] leading-snug text-zinc-500">Si l’arrêté dit « pour compter du … », mettez cette date, pas celle de la signature. Prise de l’acte, elle se change ici.</p>}
+        </>
+      );
+    if (k.code === "ECHELON") return <ChoixAToucher code="ECHELON" valeur={x} maj={maj} titre={k.libelle} />;
+    if (k.code === "GRADE") return <ChoixListe titre={k.libelle} valeur={x} maj={maj} liste={outils.grades} />;
+    if (k.type === "LISTE" && k.options?.length)
+      return (
+        <select className={cx(CASE_FENETRE, "cursor-pointer px-2")} aria-label={k.libelle} value={k.options.find((o) => o.code === x || o.libelle === x)?.libelle ?? x} onChange={(e) => maj(e.target.value)}>
+          <option value="">—</option>
+          {x && !k.options.some((o) => o.code === x || o.libelle === x) && <option value={x}>{x}</option>}
+          {k.options.map((o) => (
+            <option key={o.code} value={o.libelle}>
+              {o.libelle}
+            </option>
+          ))}
+        </select>
+      );
+    return <input className={CASE_FENETRE} aria-label={k.libelle} inputMode={k.type === "NOMBRE" ? "numeric" : undefined} value={x} onChange={(e) => maj(sansSeparateur(e.target.value))} />;
+  };
+  return (
+    <FenetreLigne
+      titre={!avant ? (AJOUTER_LIGNE[c.code] ?? "Ajouter une ligne") : nomination ? "Nomination" : `${NOMS_LIGNES[c.code] ?? "Ligne"} n° ${n + 1}`}
+      fermer={fermer}
+      attente={cases.some((k) => v[k.code]?.trim()) ? null : "Remplissez au moins une case"}
+      // (une case de plus, venue d'une version plus récente, est gardée)
+      enregistrer={() => enregistrer([...c.colonnes.map((k) => v[k.code] ?? ""), ...(avant?.slice(c.colonnes.length) ?? [])], docs)}
+      retirer={avant ? retirer : undefined}
+    >
+      {cases.map((k) => {
+        const titre = INTITULES[`${c.code}.${k.code}`] ?? INTITULES[k.code] ?? (duPoste ? INTITULES_DU_POSTE[k.code] : undefined) ?? k.libelle;
+        return (
+          <ChampFenetre key={k.code} titre={titre}>
+            {saisie(k, titre)}
           </ChampFenetre>
         );
       })}
-      {piece && <PieceDeLigne titre={piece.titre} etat={piece.etat} scanne={doc} setScanne={setDoc} />}
+      {duPoste ? <ScansDeLigne papiers={papiers.filter((p) => p.quel !== "rectificatif")} docs={docs} poser={poser} /> : acte && <PieceDeLigne titre={acte.titre} etat={acte.etat} scanne={docs.acte ?? null} setScanne={(d) => poser("acte", d)} />}
+      {c.colonnes.some((k) => estRectificatif(k.code)) && (
+        <div className={BOITE_RECTIFICATIF}>
+          <ChampFenetre titre={QUESTION_RECTIFICATIF}>
+            <SaisieRectificatif valeur={v.RECTIFICATIF ?? ""} maj={(y) => changer({ RECTIFICATIF: y })} de={NOTE_DE_LA_LIGNE[c.code] ?? "cet acte"} />
+          </ChampFenetre>
+          {scan && (reponseRectificatif(v.RECTIFICATIF) === "OUI" || scan.etat) && <PieceDeLigne titre="Scan du rectificatif" etat={scan.etat} scanne={docs.rectificatif ?? null} setScanne={(d) => poser("rectificatif", d)} />}
+        </div>
+      )}
     </FenetreLigne>
   );
 }
@@ -7883,7 +8306,11 @@ type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: num
 /** Ce qui reste dans une étape : « 1 à corriger · 2 à remplir » (null : rien). */
 const resteDeLEtape = (e: EtapeFiche) => [e.refus ? `${e.refus} à corriger` : "", e.vides ? `${e.vides} à remplir` : ""].filter(Boolean).join(" · ") || null;
 
-const piecesDe = (p: Paquet) => p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? [];
+/** Le scan du recrutement a changé de nom (29/12/2026) : le nouveau aussi pour une école téléchargée avant ; la note d'affectation a le sien. */
+const ANCIENS_NOMS_PAPIERS: Record<string, { avant: string; nom: string }> = { TEXTE_RECRUTEMENT: { avant: "Note ou contrat de recrutement ou d’affectation", nom: "Note ou contrat de recrutement" } };
+const piecesAJour = parObjet((l: TypePiece[]) => l.map((x) => (ANCIENS_NOMS_PAPIERS[x.code]?.avant === x.libelle ? { ...x, libelle: ANCIENS_NOMS_PAPIERS[x.code].nom } : x)));
+const AUCUNE_PIECE: TypePiece[] = [];
+const piecesDe = (p: Paquet) => piecesAJour(p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? AUCUNE_PIECE);
 
 /**
  * Chaque papier dans son volet (20/12/2026, à la place de l'étape « Photos des papiers » à la fin) :
@@ -7898,9 +8325,11 @@ const PLACES_PAPIERS: Record<string, { volet: string; apres?: string[] }> = {
   ACTE_DIVORCE: { volet: "FAMILLE", apres: ["SITUATION_MATRIMONIALE"] },
   BULLETIN_SOLDE: { volet: "CARRIERE", apres: ["INDICE_SOLDE", "MATRICULE_SOLDE"] },
   TEXTE_RECRUTEMENT: { volet: "CARRIERE", apres: ["TEXTE_RECRUTEMENT", "NATURE_TEXTE_RECRUTEMENT", "DATE_RECRUTEMENT"] },
+  RECTIFICATIF_RECRUTEMENT: { volet: "CARRIERE", apres: ["RECTIFICATIF_RECRUTEMENT"] },
   ARRETE_GRADE: { volet: "CARRIERE", apres: ["PROMOTIONS", "DATE_GRADE", "ECHELON", "GRADE"] },
   DIPLOME: { volet: "FORMATION", apres: ["CYCLE_DIPLOME", "DIPLOME_PRO", "SPECIALITE_DIPLOME"] },
   [NOTE_AFFECTATION]: { volet: "POSTE", apres: [NOTE_AFFECTATION] },
+  RECTIFICATIF_AFFECTATION: { volet: "POSTE", apres: ["RECTIFICATIF_AFFECTATION"] },
   [PRISE_SERVICE]: { volet: "POSTE", apres: ["DATE_PRISE_SERVICE"] },
   ATTESTATION_PRESENCE: { volet: "POSTE", apres: ["REFERENCE_PRESENCE", "PRESENCE_POSTE"] },
 };
@@ -7914,7 +8343,8 @@ const NOMS_PAPIERS: Record<string, { defaut: string; nom: string }> = {
   PHOTO: { defaut: "Photo d’identité en couleur", nom: "Photo d’identité" },
   CNI: { defaut: "CNI ou autre pièce d’identité valide", nom: "Carte d’identité" },
   BULLETIN_SOLDE: { defaut: "Bulletin de solde récent (3 mois au plus)", nom: "Bulletin de solde" },
-  TEXTE_RECRUTEMENT: { defaut: "Note ou contrat de recrutement ou d’affectation", nom: "Note ou contrat" },
+  RECTIFICATIF_RECRUTEMENT: { defaut: "Rectificatif de la note ou du contrat de recrutement", nom: "Rectificatif du recrutement" },
+  RECTIFICATIF_AFFECTATION: { defaut: "Rectificatif de la note d’affectation actuelle", nom: "Rectificatif de l’affectation" },
   ARRETE_GRADE: { defaut: "Arrêté de la dernière promotion, de l’avancement ou du reclassement", nom: "Dernier arrêté" },
   [NOTE_AFFECTATION]: { defaut: "Note d’affectation actuelle", nom: "Note d’affectation" },
   ATTESTATION_PRESENCE: { defaut: "Attestation de présence au poste", nom: "Attestation de présence" },
@@ -7927,8 +8357,14 @@ const etatPapier = (l: Ligne, code: string): EtatPiece => {
   const x = papierPris(l, code);
   return x ? (x.erreur ? "refuse" : "attente") : (l.piecesPrises ?? []).includes(code) ? "envoye" : null;
 };
+/** Sa condition est remplie : marié, pour l'acte de mariage ; « oui » à la question, pour un rectificatif. */
+const conditionPapier = (x: TypePiece, l: Ligne) => {
+  if (!x.si) return true;
+  const v = l.valeurs[x.si.champ] ?? "";
+  return estRectificatif(x.si.champ) ? reponseRectificatif(v) === "OUI" : x.si.valeurs.length ? x.si.valeurs.includes(v) : !!v;
+};
 /** Ce papier concerne-t-il cet agent ? (l'acte d'un enfant se prend devant son nom ; l'acte de mariage, pour un marié) */
-const papierUtile = (x: TypePiece, l: Ligne) => x.code !== ACTE_ENFANT && !x.nombreSelon && !(x.posteSeulement && x.code !== NOTE_AFFECTATION && dispoDe(l) !== null && !etatPapier(l, x.code)) && (!x.si || x.si.valeurs.includes(l.valeurs[x.si.champ] ?? "") || !!etatPapier(l, x.code));
+const papierUtile = (x: TypePiece, l: Ligne) => x.code !== ACTE_ENFANT && !x.nombreSelon && !(x.posteSeulement && !DE_LA_NOTE.includes(x.code) && dispoDe(l) !== null && !etatPapier(l, x.code)) && (conditionPapier(x, l) || !!etatPapier(l, x.code));
 /** Son statut en demande un (un volontaire n'a pas de bulletin de solde : la carte reste, plus discrète). */
 const papierAttendu = (x: TypePiece, l: Ligne) => !(x.posteSeulement && dispoDe(l) !== null) && (!x.exigeePour?.length || !l.statut || x.exigeePour.includes(l.statut));
 /** Les papiers de l'agent, sans ceux des lignes (une école téléchargée avant le 19/12/2026 n'a pas l'acte de divorce dans sa liste). */
@@ -8018,10 +8454,12 @@ interface PropsLigneGrille {
   auClavier: (e: React.KeyboardEvent<HTMLElement>, r: number, k: number) => void;
   setPhotosDe: (cle: string | null) => void;
 }
+/** Les colonnes de la grille : le nom est la première, fixe. */
+const colonnesGrille = (p: Paquet) => p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
 const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLigne, etat, memeNom, autreChef, auClavier, setPhotosDe }: PropsLigneGrille) {
   const m = manquantes(p, l);
   const pieces = piecesDe(p);
-  const cols = p.colonnes.filter((c) => c.code !== "NOMS_PRENOMS");
+  const cols = colonnesGrille(p);
   const nom = p.colonnes.find((c) => c.code === "NOMS_PRENOMS");
   const outils = outilsDe(p, l, setEtat, autreChef);
   // Une ligne sur deux est teintée (20/12/2026). La même teinte, opaque, sur la case du nom : elle reste en place quand la grille glisse
@@ -8155,9 +8593,7 @@ function Grille({ etat, lignes, setEtat, manques, enLigne }: { etat: Etat; ligne
             <th className="min-w-36 border-b border-zinc-200 px-2 py-2" title="Ce que vous constatez aujourd’hui dans l’école">
               Présence
             </th>
-            {p.colonnes
-              .filter((c) => c.code !== "NOMS_PRENOMS")
-              .map((c) => (
+            {colonnesGrille(p).map((c) => (
                 <th key={c.code} className={cx("border-b border-zinc-200 px-2 py-2", c.type === "TABLEAU" ? "min-w-72" : c.code === "DATE_PRISE_SERVICE" || c.code === NOTE_AFFECTATION ? "min-w-46" : c.type === "DATE" ? "min-w-36" : "min-w-32")} title={c.aide}>
                   {nomCase(c)}
                   {manques && vides(c.code) > 0 && <span className="ml-1 rounded-full bg-rouge-100 px-1.5 text-[10px] text-rouge-700">{vides(c.code)}</span>}
@@ -8881,13 +9317,14 @@ function CorpsFiche({ l, etat, setEtat, manques, enLigne, etapes, n, aller, sens
     const Boite = estComposee(c) || c.code === "FONCTION_STRUCTURE" ? "div" : "label";
     const aide = aideCase(c, l, outils.lieu);
     const papiers = etape.papiers.filter((x) => x.apres === c.code && !demandeParLaListe(x.piece.code, p, l));
+    const rectificatif = estRectificatif(c.code);
     return (
-      <div key={c.code} data-rubrique={c.code} className="space-y-2">
+      <div key={c.code} data-rubrique={c.code} className={rectificatif ? BOITE_RECTIFICATIF : "space-y-2"}>
       <Boite className={cx("block text-[13px] font-medium", aRemplir || aChoisir || aCorriger ? "text-rouge-700" : "text-zinc-700")}>
-        {libelleCase(c, l)}
+        {titreRubrique(c, l)}
         {aCorriger ? " · à corriger" : aRemplir && " · à remplir"}
         {aChoisir && (c.type === "LISTE" ? " · à choisir" : " · à remplir")}
-        {c.facultatif && !aChoisir && !aCorriger && <span className="font-normal text-zinc-400"> · facultatif</span>}
+        {c.facultatif && !rectificatif && !aChoisir && !aCorriger && !nominationAEcrire(c, l) && <span className="font-normal text-zinc-400"> · facultatif</span>}
         <Case c={c} ligne={l} grande maj={(v) => ecrireCase(setEtat, l.cle, c.code, v)} manques={manques} outils={outils} />
         {aide && <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">{aide}</span>}
         {l.brouillon && c.code === "NOMS_PRENOMS" && (

@@ -13,6 +13,8 @@ function datesDesLignes(promotions: unknown): string[] {
         .split(" ; ")
         .map((x) => x.split(" | ").map((y) => y.trim()))
         .filter((x) => x.some(Boolean))
+        // (la date du rectificatif de l'acte n'est pas celle du changement, 29/12/2026)
+        .map((x) => x.filter((y) => !/^rectificatif/i.test(y)))
         // (une case qui n'est qu'une date : celle du changement ; sinon la date de l'acte)
         .map((x) => jourDe(x.find((y) => /^(\d{4}-\d{2}-\d{2}|\d{2}\/\d{2}\/\d{4})$/.test(y))) || x.map(jourDe).find(Boolean) || "")
     : Array.isArray(promotions)

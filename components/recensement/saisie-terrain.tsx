@@ -13,11 +13,26 @@ import type { Proposition } from "@/components/recensement/specialites-academiqu
 import { Bouton, cx } from "@/components/ui";
 import { romain } from "@/lib/libelles";
 import { chercher, preparer } from "@/lib/recherche-souple";
+import { referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
 import { direManquesReference, ecrireReference, lireReference, manquesReference, type Reference } from "@/lib/references-actes";
 
 const CASE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
 const TUILE = (actif: boolean) => cx("flex h-12 cursor-pointer items-center justify-center rounded-lg border text-[15px]", actif ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50");
 const LIEN = "cursor-pointer text-[13px] text-zinc-500 underline";
+
+/** Les réponses les plus courantes, à toucher sous une case vide. */
+export function ChoixRapides({ choix, prendre, nom }: { choix: { valeur: string; libelle?: string }[]; prendre: (v: string) => void; nom: string }) {
+  if (!choix.length) return null;
+  return (
+    <div className="flex flex-wrap gap-2" role="group" aria-label={nom}>
+      {choix.map((x) => (
+        <button key={x.valeur} type="button" onClick={() => prendre(x.valeur)} className="min-h-10 cursor-pointer rounded-full bg-marque-50 px-3.5 py-1.5 text-left text-[14px] font-medium text-marque-800 ring-1 ring-marque-200 active:bg-marque-100">
+          {x.libelle ?? x.valeur}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 /** Une case qui ouvre une fenêtre : la valeur, une flèche. */
 export function CaseOuvrir({ texte, vide, ouvrir, classe, grande, commun }: { texte: string; vide: string; ouvrir: () => void; classe?: string; grande?: boolean; commun?: Record<string, unknown> }) {
@@ -227,7 +242,7 @@ export function ChoixAToucher({ code, valeur, maj, titre, classe, grande, commun
  * haut, les propositions juste dessous : elles se voient même clavier ouvert (19/12/2026). Une valeur
  * absente de la liste reste possible (« Garder »), toujours au-dessus du clavier.
  */
-export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, manque, vide }: { titre: string; valeur: string; maj: (v: string) => void; liste: Proposition[]; classe?: string; grande?: boolean; commun?: Record<string, unknown>; manque?: boolean; vide?: string }) {
+export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, manque, libre }: { titre: string; valeur: string; maj: (v: string) => void; liste: Proposition[]; classe?: string; grande?: boolean; commun?: Record<string, unknown>; manque?: boolean; /** La liste aide seulement : la réponse peut ne pas y être (un bureau d’autrefois), on le dit. */ libre?: boolean }) {
   const [ouvert, setOuvert] = useState(false);
   const [q, setQ] = useState("");
   // (le mot « matière » écrit sous chaque ligne n'est pas cherché : « math » ressortait toutes les matières)
@@ -249,7 +264,7 @@ export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, 
   const choisie = liste.find((o) => o.valeur === valeur);
   return (
     <>
-      <CaseOuvrir texte={choisie?.libelle ?? valeur} vide={manque ? "À choisir" : (vide ?? "Choisir…")} ouvrir={() => setOuvert(true)} classe={classe} grande={grande} commun={commun ?? { "aria-label": titre }} />
+      <CaseOuvrir texte={choisie?.libelle ?? valeur} vide={manque ? "À choisir" : libre ? "Choisir ou écrire…" : "Choisir…"} ouvrir={() => setOuvert(true)} classe={classe} grande={grande} commun={commun ?? { "aria-label": titre }} />
       {ouvert && (
         <FeuilleBas
           titre={titre}
@@ -263,7 +278,7 @@ export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, 
                 autoFocus={liste.length > 20 || !liste.length}
                 value={q}
                 onChange={(x) => setQ(x.target.value)}
-                placeholder={liste.length ? "Rechercher…" : "Écrire…"}
+                placeholder={!liste.length ? "Écrire…" : libre ? "Rechercher ou écrire…" : "Rechercher…"}
                 aria-label={`Rechercher : ${titre}`}
                 enterKeyHint="search"
                 autoComplete="off"
@@ -397,21 +412,28 @@ export function SaisieReference({ valeur, maj, nature, titre, manque, change, fa
   );
 }
 
-/** L'acte d'un changement de grade : arrêté, décret, ou un autre (que l'on nomme), puis sa référence. */
-export function SaisieActe({ valeur, maj, titre, dateChoisie }: { valeur: string; maj: (v: string) => void; titre: string; dateChoisie?: (iso: string) => void }) {
-  const [nature, setNature] = useState(() => lireReference(valeur).nature);
-  const [autre, setAutre] = useState(() => !!nature && nature !== "Arrêté" && nature !== "Décret");
+const ACTES_DE_GRADE = ["Arrêté", "Décret"];
+/**
+ * L'acte d'un changement de grade (arrêté, décret), d'une nomination (note de service, arrêté, décret),
+ * ou un autre que l'on nomme, puis sa référence. « habitude » : la nature la plus courante, déjà choisie ;
+ * rien n'est réclamé tant qu'on n'a rien écrit.
+ */
+export function SaisieActe({ valeur, maj, titre, dateChoisie, natures = ACTES_DE_GRADE, habitude = "" }: { valeur: string; maj: (v: string) => void; titre: string; dateChoisie?: (iso: string) => void; natures?: string[]; habitude?: string }) {
+  const [nature, setNature] = useState(() => lireReference(valeur).nature || (valeur ? "" : habitude));
+  const [autre, setAutre] = useState(() => !!nature && !natures.includes(nature));
+  const [touchee, setTouchee] = useState(false);
   const poser = (n: string, libre: boolean) => {
     setNature(n);
     setAutre(libre);
+    setTouchee(true);
     // (rien d'écrit : la nature seule ne fait pas une référence)
     const r = lireReference(valeur);
     if (r.numero || r.date) maj(ecrireReference({ ...r, nature: n }));
   };
   return (
     <div className="space-y-1.5">
-      <div className="grid grid-cols-3 gap-1.5">
-        {["Arrêté", "Décret", "Autre"].map((x) => {
+      <div className={cx("grid gap-1.5", natures.length % 2 ? "grid-cols-2" : "grid-cols-3")}>
+        {[...natures, "Autre"].map((x) => {
           const oui = x === "Autre" ? autre : !autre && nature === x;
           return (
             <button key={x} type="button" aria-pressed={oui} onClick={() => (x === "Autre" ? poser("", true) : poser(x, false))} className={TUILE(oui)}>
@@ -420,8 +442,39 @@ export function SaisieActe({ valeur, maj, titre, dateChoisie }: { valeur: string
           );
         })}
       </div>
-      {autre && <input className={CASE} value={nature} onChange={(e) => poser(e.target.value.replace(/[|;]/g, "").replace(/^./, (x) => x.toUpperCase()), true)} placeholder="Quel acte ? (décision, note de service…)" aria-label={`${titre} : nature de l’acte`} />}
-      {(nature || autre) && <SaisieReference valeur={valeur} maj={maj} nature={nature.trim()} titre={titre} commence={!!nature.trim()} dateChoisie={dateChoisie} />}
+      {autre && <input className={CASE} value={nature} onChange={(e) => poser(e.target.value.replace(/[|;]/g, "").replace(/^./, (x) => x.toUpperCase()), true)} placeholder={`Quel acte ? (décision${natures.includes("Note de service") ? "" : ", note de service"}…)`} aria-label={`${titre} : nature de l’acte`} />}
+      {(nature || autre) && <SaisieReference valeur={valeur} maj={maj} nature={nature.trim()} titre={titre} commence={!!nature.trim() && (touchee || !!valeur)} dateChoisie={dateChoisie} />}
+    </div>
+  );
+}
+
+/* ------------------------------ Le rectificatif d'une note ------------------------------ */
+
+export const QUESTION_RECTIFICATIF = "Y a-t-il un rectificatif ?";
+/**
+ * « Y a-t-il un rectificatif ? » (29/12/2026) : la note qui corrige une erreur de celle que l'on vient
+ * d'écrire (« de » : « la note d'affectation », « cet acte »). « Oui » ouvre son numéro, ses lettres et sa
+ * date ; son scan se demande juste après. Jamais obligatoire, et rien d'autre ne change sur la fiche.
+ * Retoucher la réponse l'efface, sauf si la référence est déjà écrite ; « Non » par erreur, puis « Oui » :
+ * la référence tapée revient.
+ */
+export function SaisieRectificatif({ valeur, maj, de, change, faux, commun }: { valeur: string; maj: (v: string) => void; de: string; change?: boolean; /** Refusée par le serveur : en rouge, même remplie. */ faux?: boolean; commun?: Record<string, unknown> }) {
+  const reponse = reponseRectificatif(valeur);
+  const reference = referenceRectificatif(valeur);
+  const [gardee, setGardee] = useState(reference);
+  if (reference && reference !== gardee) setGardee(reference);
+  const repondre = (r: "OUI" | "NON") => (r === "NON" ? maj(reponse === "NON" ? "" : "Non") : reponse === "OUI" ? !reference && maj("") : maj(gardee || "Oui"));
+  return (
+    <div {...commun} className="space-y-1.5 font-normal">
+      <p className="text-[12px] leading-snug text-zinc-500">Une autre note qui corrige une erreur de {de} : nom, date, lieu…</p>
+      <div className="grid grid-cols-2 gap-1.5" role="group" aria-label={QUESTION_RECTIFICATIF}>
+        {(["OUI", "NON"] as const).map((x) => (
+          <button key={x} type="button" aria-pressed={reponse === x} onClick={() => repondre(x)} className={TUILE(reponse === x)}>
+            {x === "OUI" ? "Oui" : "Non"}
+          </button>
+        ))}
+      </div>
+      {reponse === "OUI" && <SaisieReference valeur={reference} maj={(v) => maj(v || "Oui")} nature="Rectificatif" titre="Rectificatif" change={change && !!reference} faux={faux} commence />}
     </div>
   );
 }
@@ -470,15 +523,17 @@ export function FenetrePiece({ titre, detail, etat, apercu, fermer, scanner, ote
 
 /**
  * L'icône de la pièce à côté de sa case : un appareil photo tant qu'elle manque, un rond vert quand on
- * l'a. `demander` (une valeur qui change) ouvre la question « Je ne l'ai pas / Scanner ».
+ * l'a. `demander` (une valeur qui change) ouvre la question « Je ne l'ai pas / Scanner ». Avec un `libelle`,
+ * c'est un bouton qui dit lequel : une affectation a sa note et sa prise de service (29/12/2026).
  */
-export function IconePiece({ titre, detail, etat, garder, oter, apercu, demande, fermerDemande, petite }: { titre: string; detail?: string; etat: EtatPiece; garder: (d: DocumentScanne) => void; oter?: () => void; apercu?: React.ReactNode; demande?: boolean; fermerDemande?: () => void; petite?: boolean }) {
+export function IconePiece({ titre, libelle, detail, etat, garder, oter, apercu, demande, fermerDemande, petite }: { titre: string; libelle?: string; detail?: string; etat: EtatPiece; garder: (d: DocumentScanne) => void; oter?: () => void; apercu?: React.ReactNode; demande?: boolean; fermerDemande?: () => void; petite?: boolean }) {
   const [vue, setVue] = useState<"question" | "scan" | null>(null);
   const question = vue === "question" || (demande && vue === null);
   const fermer = () => {
     setVue(null);
     fermerDemande?.();
   };
+  const dessin = petite || libelle ? "size-4" : "size-6";
   return (
     <>
       <button
@@ -486,9 +541,10 @@ export function IconePiece({ titre, detail, etat, garder, oter, apercu, demande,
         onClick={() => setVue(etat ? "question" : "scan")}
         aria-label={etat === "refuse" ? `${titre} : refusé, à reprendre` : etat ? `${titre} : scanné` : `Scanner : ${titre.toLowerCase()}`}
         title={titre}
-        className={cx("flex shrink-0 cursor-pointer items-center justify-center rounded-xl ring-1", petite ? "size-8" : "size-11", etat === "refuse" ? "bg-rouge-50 text-rouge-700 ring-rouge-400" : etat ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-marque-700 ring-zinc-300 active:bg-marque-50")}
+        className={cx("flex shrink-0 cursor-pointer items-center justify-center ring-1", libelle ? "h-10 gap-1.5 rounded-full px-3 text-[13px] font-medium" : petite ? "size-8 rounded-xl" : "size-11 rounded-xl", etat === "refuse" ? "bg-rouge-50 text-rouge-700 ring-rouge-400" : etat ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-marque-700 ring-zinc-300 active:bg-marque-50")}
       >
-        {etat === "refuse" ? <TriangleAlert className={petite ? "size-4" : "size-6"} /> : etat ? <CheckCircle2 className={petite ? "size-4" : "size-6"} /> : <Camera className={petite ? "size-4" : "size-6"} />}
+        {etat === "refuse" ? <TriangleAlert className={dessin} /> : etat ? <CheckCircle2 className={dessin} /> : <Camera className={dessin} />}
+        {libelle}
       </button>
       {question && <FenetrePiece titre={titre} detail={detail} etat={etat} apercu={apercu} fermer={fermer} scanner={() => setVue("scan")} oter={oter && (() => (oter(), fermer()))} />}
       {vue === "scan" && (

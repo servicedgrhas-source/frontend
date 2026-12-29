@@ -6,6 +6,8 @@ import { type AgentRecense, type ChampFiche, type ConfigRecensement, ETAT_AJOUT,
 import { useSession } from "@/components/session";
 import { Alerte, Badge, Bouton, Chargement, Modale } from "@/components/ui";
 import { useApi } from "@/lib/api";
+import { direLigneDuPoste, encoreSonPoste } from "@/lib/lignes-du-poste";
+import { estRectificatif, rectificatifLisible } from "@/lib/rectificatif";
 
 interface FicheLue {
   agent: AgentRecense;
@@ -18,6 +20,8 @@ const dateFr = (d: unknown) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}/.te
 /** La valeur d'une rubrique, lisible : le libellé d'une liste, la date en jj/mm/aaaa, une ligne par élément d'un tableau. */
 function valeurLisible(ch: ChampFiche, v: unknown, departements: { code: string; nom: string }[]): string[] {
   if (estVide(v)) return [];
+  // (« Non » : pas de rectificatif, rien à montrer)
+  if (estRectificatif(ch.code)) return [rectificatifLisible(String(v))].filter(Boolean);
   const option = (code: unknown, options = ch.options) => options.find((o) => o.code === String(code))?.libelle ?? String(code);
   switch (ch.type) {
     case "DATE":
@@ -32,12 +36,19 @@ function valeurLisible(ch: ChampFiche, v: unknown, departements: { code: string;
       return Array.isArray(v) ? v.map(String).filter(Boolean) : [String(v)];
     case "TABLEAU":
       return lignesTableau(ch, v)
-        .map((l) =>
-          ch.colonnes
-            .map((c) => (estVide(l[c.code]) ? "" : c.type === "DATE" ? dateFr(l[c.code]) : c.type === "LISTE" ? option(l[c.code], c.options) : String(l[c.code])))
-            .filter(Boolean)
-            .join(" · "),
-        )
+        .map((l) => {
+          const lu = (code: string) => (estVide(l[code]) ? "" : String(l[code]));
+          const rectificatif = rectificatifLisible(lu("RECTIFICATIF"));
+          const colonnes = ch.colonnes.filter((c) => !estRectificatif(c.code));
+          const lue = Object.fromEntries(colonnes.map((c) => [c.code, lu(c.code)]));
+          const cases =
+            ch.code === "NOMINATIONS"
+              ? [lue.FONCTION, encoreSonPoste(lue) && "poste actuel", direLigneDuPoste(lue, true)]
+              : ch.code === "AFFECTATIONS_SUCCESSIVES"
+                ? [lue.LIEU, direLigneDuPoste(lue, false)]
+                : colonnes.map((c) => (estVide(l[c.code]) ? "" : c.type === "DATE" ? dateFr(l[c.code]) : c.type === "LISTE" ? option(l[c.code], c.options) : String(l[c.code])));
+          return [...cases, rectificatif].filter(Boolean).join(" · ");
+        })
         .filter(Boolean);
     default:
       return [String(v)];

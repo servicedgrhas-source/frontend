@@ -18,6 +18,7 @@ import {
   peutControlerAjout,
   peutRecenser,
   piecesAttendues,
+  pieceSansObjet,
   SaisieRubrique,
   type StructureCourte,
   Taux,
@@ -1004,7 +1005,7 @@ function Pieces({ c, fiche, statut, donnees, recharger }: { c: ConfigRecensement
   const fichier = useRef<HTMLInputElement>(null);
   const [type, setType] = useState<string | null>(null);
   const [priseDePhoto, setPriseDePhoto] = useState(false);
-  const attendues = piecesAttendues(c, statut, donnees);
+  const attendues = piecesAttendues(c, statut, donnees).filter(({ piece }) => !pieceSansObjet(piece, donnees) || fiche.pieces.some((p) => p.type === piece.code));
   const a = fiche.agent;
 
   async function deposer(f: File) {

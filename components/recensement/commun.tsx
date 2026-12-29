@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronRight, Landmark, Lock, Plus, School, X } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSession } from "@/components/session";
 import { type ListeReference, SaisieReferentiel } from "@/components/saisie-referentiel";
 import { Bouton, Champ, Liste, Modale, Saisie, SaisieDate, Zone, cx } from "@/components/ui";
@@ -9,6 +9,7 @@ import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
 import { emailFaux, espacerTelephone, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 import type { CycleDUnDiplome } from "@/lib/cycle-diplome";
+import { estRectificatif, pasDeRectificatif, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
 import { A_LA_DISPOSITION } from "@/lib/structures";
 
 /* ------------------------------ Configuration ------------------------------ */
@@ -194,7 +195,7 @@ export const estVide = (v: unknown) => v === null || v === undefined || v === ""
 export function conditionRemplie(cd: Condition | null, d: Record<string, unknown>) {
   if (!cd) return true;
   const v = d[cd.champ];
-  if (estVide(v)) return false;
+  if (estVide(v) || pasDeRectificatif(cd.champ, v)) return false;
   if (!cd.valeurs.length) return true;
   const vals = Array.isArray(v) ? v.map(String) : [String(v)];
   return vals.some((x) => cd.valeurs.includes(x));
@@ -202,8 +203,8 @@ export function conditionRemplie(cd: Condition | null, d: Record<string, unknown
 
 /** Sans poste : vides, ces rubriques et ces pièces ne sont pas réclamées (mêmes listes que le serveur, valeurs.ts). */
 const SANS_OBJET_SANS_POSTE = {
-  champs: ["FONCTION_STRUCTURE", "NOTE_AFFECTATION", "DATE_PRISE_SERVICE", "PRESENCE_POSTE", "REFERENCE_PRESENCE", "INSPECTION"],
-  pieces: ["NOTE_AFFECTATION", "PRISE_SERVICE", "ATTESTATION_PRESENCE"],
+  champs: ["FONCTION_STRUCTURE", "NOTE_AFFECTATION", "RECTIFICATIF_AFFECTATION", "DATE_PRISE_SERVICE", "PRESENCE_POSTE", "REFERENCE_PRESENCE", "INSPECTION"],
+  pieces: ["NOTE_AFFECTATION", "RECTIFICATIF_AFFECTATION", "PRISE_SERVICE", "ATTESTATION_PRESENCE"],
 };
 
 export const obligatoire = (ch: ChampFiche, statut: string, d: Record<string, unknown>) =>
@@ -225,6 +226,17 @@ export function piecesAttendues(c: ConfigRecensement, statut: string, d: Record<
       return { piece: p, exigee: exigee && nombre > 0, nombre: exigee ? nombre : 0 };
     })
     .sort((a, b) => Number(b.exigee) - Number(a.exigee));
+}
+
+/** Les papiers d'une affectation ou d'une nomination successive (29/12/2026) : proposés quand il y en a une. */
+const PAPIERS_D_UNE_LIGNE = ["PRISE_SERVICE_ANCIENNE", "NOTE_NOMINATION", "PRISE_SERVICE_NOMINATION"];
+/** Le scan d'un rectificatif ne se propose que s'il y en a un (29/12/2026) : sinon, sa ligne n'encombre pas les pièces. */
+export function pieceSansObjet(p: PieceExigee, d: Record<string, unknown>) {
+  if (PAPIERS_D_UNE_LIGNE.includes(p.code)) return !!p.nombreSelon && !nombreDe(d[p.nombreSelon]);
+  if (!estRectificatif(p.code)) return false;
+  if (!p.nombreSelon) return !conditionRemplie(p.si, d);
+  const lignes = d[p.nombreSelon];
+  return !Array.isArray(lignes) || !lignes.some((l) => l && typeof l === "object" && reponseRectificatif(enTexte((l as LigneTableau).RECTIFICATIF)) === "OUI");
 }
 
 export const libelleStatut = (c: ConfigRecensement | undefined, code: string) => c?.statuts.find((s) => s.code === code)?.libelle ?? code;
@@ -265,6 +277,7 @@ const SUGGESTIONS: Record<string, { liste: ListeReference; avertissement: string
   "PROMOTIONS.ECHELON": { liste: "ECHELON", avertissement: AVERTIR_MAIN },
   "AUTRES_DIPLOMES.SPECIALITE": { liste: "SPECIALITE", avertissement: AVERTIR_MAIN },
   "ENFANTS.LIEU_NAISSANCE": { liste: "LIEU_NAISSANCE", avertissement: null },
+  "NOMINATIONS.FONCTION": { liste: "POSTE", avertissement: null },
 };
 
 /** Années d'obtention : quatre chiffres, de 1940 à cette année. */
@@ -463,6 +476,10 @@ export function SaisieRubrique({
       saisie = <Saisie inputMode="numeric" value={enTexte(valeur)} disabled={desactive} onChange={(e) => changer(e.target.value.replace(/[^\d]/g, "") || null)} placeholder={ch.exemple ? `Ex. ${ch.exemple}` : undefined} />;
       break;
     case "TEXTE":
+      if (estRectificatif(ch.code)) {
+        saisie = <CaseRectificatif libelle={ch.libelle} valeur={enTexte(valeur)} changer={(v) => changer(v || null)} desactive={desactive} />;
+        break;
+      }
       if (ANNEES.has(ch.code)) {
         saisie = <SaisieAnnee aria-label={ch.libelle} valeur={enTexte(valeur)} changer={(v) => changer(v || null)} desactive={desactive} />;
         break;
@@ -661,11 +678,73 @@ export function lignesTableau(ch: ChampFiche, v: unknown): LigneTableau[] {
 }
 
 /** L'ordre où l'on remplit les cases (celui de la configuration est aussi l'ordre d'Excel, il ne change pas). */
-const ORDRE_CASES: Record<string, string[]> = { ENFANTS: ["NOM", "SEXE", "NAISSANCE", "LIEU_NAISSANCE", "PERE", "MERE", "A_CHARGE"] };
+const ORDRE_CASES: Record<string, string[]> = {
+  ENFANTS: ["NOM", "SEXE", "NAISSANCE", "LIEU_NAISSANCE", "PERE", "MERE", "A_CHARGE"],
+  AFFECTATIONS_SUCCESSIVES: ["NIVEAU", "NOTE", "LIEU", "DATE"],
+  NOMINATIONS: ["NIVEAU", "NOTE", "FONCTION", "EN_COURS", "FIN", "LIEU", "DATE"],
+};
 const casesOrdonnees = (ch: ChampFiche) => {
   const rang = (code: string) => (ORDRE_CASES[ch.code] ?? []).indexOf(code) + 1 || 99;
   return [...ch.colonnes].sort((x, y) => rang(x.code) - rang(y.code));
 };
+
+/** La référence d'un rectificatif ; « Non », répondu au recensement, se lit « Aucun ». */
+function CaseRectificatif({ valeur, changer, desactive, libelle, className }: { valeur: string; changer: (v: string) => void; desactive?: boolean; libelle: string; className?: string }) {
+  const reponse = reponseRectificatif(valeur);
+  return (
+    <Saisie
+      type="text"
+      aria-label={libelle}
+      value={referenceRectificatif(valeur)}
+      disabled={desactive}
+      onChange={(e) => changer(e.target.value)}
+      placeholder={reponse === "NON" ? "Aucun" : reponse === "OUI" ? "Il y en a un : son numéro et sa date à écrire" : "S’il y en a un : son numéro et sa date"}
+      className={className}
+    />
+  );
+}
+/** Sous une ligne : le rectificatif de son acte, seulement s'il y en a un ; sinon un petit bouton pour l'écrire. */
+function RectificatifDeLigne({ valeur, changer, desactive }: { valeur: string; changer: (v: string | null) => void; desactive?: boolean }) {
+  const [ouvert, setOuvert] = useState(false);
+  if (reponseRectificatif(valeur) !== "OUI" && !ouvert)
+    return desactive ? null : (
+      <button
+        type="button"
+        title={`Une autre note qui corrige une erreur de celle-ci (nom, date, lieu)${valeur ? " ; au recensement : il n’y en a pas" : ""}`}
+        onClick={(e) => {
+          e.preventDefault();
+          setOuvert(true);
+        }}
+        className="w-fit rounded px-1 text-[11px] font-medium text-zinc-500 hover:text-marque-700"
+      >
+        + Rectificatif
+      </button>
+    );
+  return (
+    // (en grille : la case se rétrécit au lieu d'élargir la fiche sur un petit écran)
+    <div className="grid grid-cols-[auto_minmax(0,28rem)_auto] items-center justify-start gap-2">
+      <span className="px-1 text-[11px] font-medium text-zinc-500">Rectificatif</span>
+      <CaseRectificatif libelle="Rectificatif" valeur={valeur} changer={(v) => changer(v || null)} desactive={desactive} className="w-full min-w-0 bg-white" />
+      {!desactive && (
+        <button
+          type="button"
+          title="Pas de rectificatif"
+          onClick={(e) => {
+            e.preventDefault();
+            setOuvert(false);
+            changer(null);
+          }}
+          className="rounded-full p-1 text-zinc-400 hover:bg-rouge-100 hover:text-rouge-600"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** La place de chaque case sur la ligne : la référence d'une note ou d'un arrêté est longue, un échelon tient en un chiffre. */
+const PART_DE_CASE: Record<string, number> = { NOTE: 1.8, NIVEAU: 0.7, TEXTE: 2, NATURE: 1.6, GRADE: 1.4, ECHELON: 0.6 };
 
 /** Une ligne par élément (une promotion : date, texte, nature), ajoutée ou retirée à la main. */
 function SaisieTableau({
@@ -683,9 +762,13 @@ function SaisieTableau({
 }) {
   const lignes = lignesTableau(ch, valeur);
   const maj = (i: number, code: string, v: unknown) => changer(lignes.map((l, j) => (j === i ? { ...l, [code]: v === "" ? null : v } : l)));
-  const grille = { gridTemplateColumns: `repeat(${ch.colonnes.length}, minmax(0, 1fr))${extraLigne ? " 10.5rem" : ""} 2rem` };
+  // Le rectificatif de l'acte se met sous sa ligne, seulement s'il y en a un (29/12/2026)
+  const colonnes = casesOrdonnees(ch).filter((c) => !estRectificatif(c.code));
+  const rectificatif = ch.colonnes.find((c) => estRectificatif(c.code));
+  const part = (code: string) => PART_DE_CASE[code] ?? 1;
+  const grille = { "--cases": `${colonnes.map((c) => `minmax(0, ${part(c.code)}fr)`).join(" ")}${extraLigne ? " 10.5rem" : ""} 2rem` } as React.CSSProperties;
   // Plus de cinq cases ne tiennent plus sur une ligne (enfants, 23/12/2026) : une carte par ligne
-  const enCartes = ch.colonnes.length > 5;
+  const enCartes = colonnes.length > 5;
   const caseDe = (l: Record<string, unknown>, i: number, c: ChampFiche["colonnes"][number]) =>
     c.type === "LISTE" ? (
       <Liste
@@ -726,7 +809,7 @@ function SaisieTableau({
         className="bg-white"
       />
     );
-  const retirer = (i: number) => (
+  const retirer = (i: number, className?: string) => (
     <button
       type="button"
       disabled={desactive}
@@ -735,7 +818,7 @@ function SaisieTableau({
         e.preventDefault();
         changer(lignes.filter((_, j) => j !== i));
       }}
-      className="justify-self-center rounded-full p-1 text-zinc-400 hover:bg-rouge-100 hover:text-rouge-600"
+      className={cx("justify-self-center rounded-full p-1 text-zinc-400 hover:bg-rouge-100 hover:text-rouge-600", className)}
     >
       <X className="size-4" />
     </button>
@@ -743,8 +826,8 @@ function SaisieTableau({
   return (
     <div className="space-y-2 rounded-xl bg-zinc-100/80 p-2">
       {!!lignes.length && !enCartes && (
-        <div className="hidden gap-2 px-1 text-[11px] font-medium text-zinc-400 sm:grid" style={grille}>
-          {ch.colonnes.map((c) => (
+        <div className="hidden gap-2 px-1 text-[11px] font-medium text-zinc-400 sm:grid sm:[grid-template-columns:var(--cases)]" style={grille}>
+          {colonnes.map((c) => (
             <span key={c.code}>{c.libelle}</span>
           ))}
           {extraLigne && <span>Pièce</span>}
@@ -755,28 +838,40 @@ function SaisieTableau({
         <div key={i} className="flex items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2">
           <span className="w-4 shrink-0 pt-0.5 text-[12px] text-zinc-400">{i + 1}.</span>
           <div className="grid min-w-0 flex-1 gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
-            {casesOrdonnees(ch).map((c) => (
-              <div key={c.code} className="grid min-w-0 content-start">
+            {colonnes.map((c) => (
+              <div key={c.code} className={cx("grid min-w-0 grid-cols-1 content-start", c.code === "NOTE" && "sm:col-span-2")}>
                 <span className="mb-0.5 block text-[11px] font-medium text-zinc-500">{c.libelle}</span>
                 {caseDe(l, i, c)}
               </div>
             ))}
             {extraLigne && (
-              <div className="grid min-w-0 content-start">
+              <div className="grid min-w-0 grid-cols-1 content-start">
                 <span className="mb-0.5 block text-[11px] font-medium text-zinc-500">Pièce</span>
                 {extraLigne(i)}
+              </div>
+            )}
+            {rectificatif && (
+              <div className="col-span-full">
+                <RectificatifDeLigne valeur={enTexte(l[rectificatif.code])} changer={(v) => maj(i, rectificatif.code, v)} desactive={desactive} />
               </div>
             )}
           </div>
           {retirer(i)}
         </div>
         ) : (
-        <div key={i} className="grid gap-2 sm:items-center" style={grille}>
-          {ch.colonnes.map((c) => (
-            <Fragment key={c.code}>{caseDe(l, i, c)}</Fragment>
-          ))}
-          {extraLigne?.(i)}
-          {retirer(i)}
+        // (sur un téléphone, une case par ligne avec son nom : côte à côte, on n'y lisait plus rien)
+        <div key={i} className="space-y-1 max-sm:relative max-sm:rounded-lg max-sm:border max-sm:border-zinc-200 max-sm:bg-zinc-50 max-sm:p-2">
+          <div className="grid gap-2 sm:items-center sm:[grid-template-columns:var(--cases)]" style={grille}>
+            {colonnes.map((c) => (
+              <div key={c.code} className="grid min-w-0 grid-cols-1 content-start">
+                <span className="mb-0.5 block text-[11px] font-medium text-zinc-500 sm:hidden">{c.libelle}</span>
+                {caseDe(l, i, c)}
+              </div>
+            ))}
+            {extraLigne?.(i)}
+            {retirer(i, "max-sm:absolute max-sm:right-1.5 max-sm:top-1")}
+          </div>
+          {rectificatif && <RectificatifDeLigne valeur={enTexte(l[rectificatif.code])} changer={(v) => maj(i, rectificatif.code, v)} desactive={desactive} />}
         </div>
         ),
       )}

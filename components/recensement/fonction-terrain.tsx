@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import { ChoixListe } from "@/components/recensement/saisie-terrain";
+import { ChoixListe, ChoixRapides } from "@/components/recensement/saisie-terrain";
 import type { Proposition } from "@/components/recensement/specialites-academiques";
 
 /**
@@ -86,6 +86,10 @@ function duMetier(metier: string | undefined, lieu: LieuFonction) {
   return ABREGES.find(([r]) => r.test(m))?.[1] ?? null;
 }
 
+export { cle as cleFonction };
+/** La même fonction, à l'écriture près (« Directrice du CEG » = « Directeur de collège »). */
+export const memeFonction = (a: string | null | undefined, b: string | null | undefined) => !!cle(a) && cle(a) === cle(b);
+
 /** Toutes les fonctions à proposer dans ce lieu : la plus courante, le titre du chef, les autres du lieu, puis tous les postes. */
 export function fonctionsDuLieu(lieu: LieuFonction, parLieu: Record<string, string[]> | undefined, postes: Proposition[]) {
   const ici = parLieu?.[`${lieu.type}:${lieu.cycle ?? ""}`] ?? parLieu?.[lieu.type] ?? [];
@@ -141,15 +145,7 @@ export function CaseFonction({
   return (
     <div className="space-y-2">
       {liste}
-      {!valeur && (
-        <div className="flex flex-wrap gap-2" role="group" aria-label="Fonctions les plus courantes ici">
-          {rapides.map((x) => (
-            <button key={x} type="button" onClick={() => maj(x)} className="min-h-10 cursor-pointer rounded-full bg-marque-50 px-3.5 py-1.5 text-left text-[14px] font-medium text-marque-800 ring-1 ring-marque-200 active:bg-marque-100">
-              {x}
-            </button>
-          ))}
-        </div>
-      )}
+      {!valeur && <ChoixRapides choix={rapides.map((x) => ({ valeur: x }))} prendre={maj} nom="Fonctions les plus courantes ici" />}
       <div className="text-[12px] leading-snug font-normal text-zinc-500">
         Ce qu’il fait ici : <span className="font-medium text-zinc-700">{lieu.nom}</span>.
         {nomination ? ` Nommé en ${nomination.annee} : ${nomination.fonction}.` : ""}

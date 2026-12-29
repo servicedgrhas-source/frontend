@@ -65,7 +65,7 @@ export function FeuilleBas({ titre, fermer, children, haut, pied, pleine, demand
           </div>
           {haut && <div className={cx("shrink-0 px-4", clavier ? "py-2" : "pt-3 pb-2")}>{haut}</div>}
           <div className={cx("min-h-0 overflow-y-auto overscroll-contain px-4", pleine && "flex-1", haut ? "pt-1" : "pt-3", pied ? "pb-3" : "pb-[max(1rem,env(safe-area-inset-bottom))]")}>{children}</div>
-          {pied && <div className={cx("shrink-0 border-t border-zinc-100 bg-white px-4", clavier ? "py-2" : "pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>{pied}</div>}
+          {pied && <div className={cx("shrink-0 border-t border-zinc-100 bg-white px-4 sm:rounded-b-3xl", clavier ? "py-2" : "pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>{pied}</div>}
         </div>
       </div>
     </div>,
