@@ -17,7 +17,7 @@ import { QUESTION_RECTIFICATIF, referenceRectificatif, reponseRectificatif } fro
 import { direManquesReference, ecrireReference, lireReference, manquesReference, type Reference } from "@/lib/references-actes";
 
 const CASE = "h-11 w-full min-w-0 rounded-md border border-zinc-200 bg-white px-3 text-[15px] text-encre outline-none focus:border-marque-500 focus:ring-2 focus:ring-marque-200";
-const TUILE = (actif: boolean) => cx("flex h-12 cursor-pointer items-center justify-center rounded-lg border text-[15px]", actif ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50");
+export const TUILE = (actif: boolean) => cx("flex h-12 cursor-pointer items-center justify-center rounded-lg border text-[15px]", actif ? "border-marque-600 bg-marque-600 font-semibold text-white" : "border-zinc-200 bg-white text-encre active:bg-marque-50");
 const LIEN = "cursor-pointer text-[13px] text-zinc-500 underline";
 
 /** Les réponses les plus courantes, à toucher sous une case vide. */

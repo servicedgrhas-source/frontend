@@ -19,6 +19,7 @@ import {
   peutRecenser,
   piecesAttendues,
   pieceSansObjet,
+  SaisiePremierePrise,
   SaisieRubrique,
   type StructureCourte,
   Taux,
@@ -38,6 +39,7 @@ import { cycleApresDiplome, type CycleDUnDiplome } from "@/lib/cycle-diplome";
 import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
+import { avecPremierePrise, DATE_PREMIERE_PRISE, PREMIERE_PRISE } from "@/lib/premiere-prise";
 import { reprendreSaisie } from "@/lib/reprise-saisie";
 import { A_LA_DISPOSITION, posteEnClair, type PosteLaisse, type PosteTenu } from "@/lib/structures";
 
@@ -648,6 +650,23 @@ function Formulaire({
             <div className={GRILLES[sec.colonnes ?? 3] ?? GRILLES[3]}>
               {liste.map((ch) => {
                 const requis = obligatoire(ch, statut, d);
+                // La question et sa date ensemble (30/12/2026) ; ni volontaire, ni communautaire
+                if (ch.code === PREMIERE_PRISE)
+                  return avecPremierePrise(statut) ? (
+                    <SaisiePremierePrise
+                      key={ch.code}
+                      question={ch}
+                      date={champs.find((x) => x.code === DATE_PREMIERE_PRISE)}
+                      statut={statut}
+                      donnees={d}
+                      avant={a?.donnees}
+                      pasRecruteAvant={!!fiche?.parcours.some((x) => ["VOLONTAIRE", "COMMUNAUTAIRE"].includes(x.statut))}
+                      requis={requis}
+                      manquant={verifier && requis && !d[PREMIERE_PRISE]}
+                      changer={(v) => setD((x) => ({ ...x, ...v }))}
+                    />
+                  ) : null;
+                if (ch.code === DATE_PREMIERE_PRISE && liste.some((x) => x.code === PREMIERE_PRISE)) return null;
                 return (
                   <SaisieRubrique
                     key={ch.code}

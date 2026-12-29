@@ -7,7 +7,7 @@ import { dispositionsProches, GroupeDisposition, nomDeDisposition, type Disposit
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
 import { CaseFonction, cleFonction, enseigne, estChef, fonctionsDuLieu, memeFonction, rangDeLaFonction, type LieuFonction } from "@/components/recensement/fonction-terrain";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
-import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, ChoixRapides, DEJA_SCANNE, IconePiece, QUESTION_RECTIFICATIF, SaisieActe, SaisieRectificatif, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
+import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, ChoixRapides, DEJA_SCANNE, IconePiece, QUESTION_RECTIFICATIF, SaisieActe, SaisieRectificatif, SaisieReference, TUILE, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -27,6 +27,7 @@ import { accesDonne } from "@/lib/espaces";
 import { cles, ecrire, effacerTout, fixerEffacement, garderImage, lire, lireImage, nettoyerImages, noterEnAttente, noterServeur, reglerRangement, surAvantEffacement } from "@/lib/coffre-terrain";
 import { emailFaux, espacerTelephone, matriculeFaux, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 import { avecMention, direLigneDuPoste, encoreSonPoste, estUnPosteNomme, manqueALaLigne, niveauDe, plusSonPoste, sansMention } from "@/lib/lignes-du-poste";
+import { alertesPremierePrise, avecPremierePrise, DATE_PREMIERE_PRISE, enJour, PREMIERE_PRISE, QUESTION_PREMIERE_PRISE, sansDatePremiere, type FicheDesPrises } from "@/lib/premiere-prise";
 import { estRectificatif, manqueAuRectificatif, rectificatifLisible, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
 import { direManquesReference, ecrireReference, lireReference, manquesReference } from "@/lib/references-actes";
 import { chercher, preparer, type Prepare } from "@/lib/recherche-souple";
@@ -731,6 +732,8 @@ const PRISE_SERVICE = "PRISE_SERVICE";
 /** La note d'affectation actuelle : sa référence, et son scan (28/12/2026) ; son rectificatif va avec elle (29/12/2026). */
 const NOTE_AFFECTATION = "NOTE_AFFECTATION";
 const DE_LA_NOTE = [NOTE_AFFECTATION, "RECTIFICATIF_AFFECTATION"];
+/** « Est-ce sa toute première prise de service ? », et sa date si ce n'est pas l'actuelle (30/12/2026). */
+const DE_LA_PREMIERE = [PREMIERE_PRISE, DATE_PREMIERE_PRISE];
 const sansActeDeces = (l: Ligne) => l.photos?.filter((x) => x.type !== ACTE_DECES);
 /** Décédé ou même personne, sans autre saisie : rien ne change avant la confirmation de la DGRHAS. */
 const attendConfirmation = (l: Ligne) => l.presence === "DECEDE" || l.presence === "DOUBLON";
@@ -2294,7 +2297,7 @@ const fonctionAilleurs = (c: Colonne, l: { aussi?: boolean }) => c.code === "FON
  */
 const sansPosteIci = (c: Colonne, l: Ligne) => dispoDe(l) !== null && (c.code === "FONCTION_STRUCTURE" || (!!c.posteSeulement && !DE_LA_NOTE.includes(c.code) && !l.valeurs[c.code]));
 /** Rubrique sans objet pour cet agent (le conjoint d'un célibataire, la spécialité d'un BEPC) : ni demandée ni montrée. */
-const horsSujet = (c: Colonne, l: Ligne) => fonctionAilleurs(c, l) || sansPosteIci(c, l) || !l.valeurs[c.code] && (!siRempli(c, l) || (c.code === "SPECIALITE_DIPLOME" && !["BAC", "SUPERIEUR"].includes(familleDiplome(l.valeurs.DIPLOME_PRO))));
+const horsSujet = (c: Colonne, l: Ligne) => fonctionAilleurs(c, l) || sansPosteIci(c, l) || (DE_LA_PREMIERE.includes(c.code) && !l.valeurs[c.code] && !avecPremierePrise(l.statut)) || !l.valeurs[c.code] && (!siRempli(c, l) || (c.code === "SPECIALITE_DIPLOME" && !["BAC", "SUPERIEUR"].includes(familleDiplome(l.valeurs.DIPLOME_PRO))));
 
 export default function Page() {
   const { profil } = useSession();
@@ -6226,6 +6229,7 @@ function fauteDe(c: Colonne, l: Ligne, p: Paquet): string | null {
   }
   if (estRectificatif(c.code)) return manqueAuRectificatif(v) || null;
   if (!v) return null;
+  if (DE_LA_PREMIERE.includes(c.code)) return ((c.code === PREMIERE_PRISE) === (l.valeurs[PREMIERE_PRISE] === "OUI") && alertesDesPrises(l, p)[0]?.texte) || null;
   if (c.type === "EMAIL") return emailFaux(v) ? "Respectez le format de l’adresse e-mail : nom@exemple.com" : null;
   // (le serveur le refuse : dit ici, l'agent ne revient plus « à corriger » après l'envoi, 27/12/2026)
   if (c.type === "TELEPHONE") return telephoneFaux(v) ? "Numéro incomplet ou trop long : 9 chiffres au Congo (ex. 06 649 12 52)." : null;
@@ -6279,7 +6283,7 @@ function outilsDe(p: Paquet, l: Ligne, setEtat: (f: (e: Etat) => Etat) => void, 
 }
 
 /** Rubriques à plusieurs boutons : leur titre n'est pas une étiquette (la toucher n'ouvre rien). */
-const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || estRectificatif(c.code) || c.code === "SITUATION_MATRIMONIALE";
+const estComposee = (c: Colonne) => c.type === "TABLEAU" || c.type === "DATE" || REFERENCES.includes(c.code) || estRectificatif(c.code) || c.code === "SITUATION_MATRIMONIALE" || c.code === PREMIERE_PRISE;
 /** Ce qu'il faut écrire, dit sous la case, pour les rubriques que l'on confond (19/12/2026) : selon qu'il enseigne ou non, et là où il travaille. */
 function aideCase(c: Colonne, l: Ligne, lieu: LieuFonction): string | null {
   if (c.code === "FONCTION") return "Son métier : enseignant, secrétaire, gardien…";
@@ -6323,6 +6327,7 @@ const NOMS_CASES: Record<string, { defaut: string; nom: string }> = {
   SPECIALITE: { defaut: "Spécialité", nom: "Spécialité d’enseignement ou de service" },
   CYCLE: { defaut: "Cycle", nom: "Cycle où il travaille" },
   TEXTE_RECRUTEMENT: { defaut: "Texte de recrutement ou d’affectation (référence)", nom: "Texte de recrutement / d’intégration (référence)" },
+  DATE_PRISE_SERVICE: { defaut: "Date de prise de service", nom: "Date de prise de service actuelle" },
   AFFECTATIONS_SUCCESSIVES: { defaut: "Affectations successives (une ligne chacune)", nom: "Affectations successives" },
   NOMINATIONS: { defaut: "Nominations successives (une ligne chacune)", nom: "Nominations successives" },
 };
@@ -6330,10 +6335,12 @@ const nomCase = (c: Colonne) => (NOMS_CASES[c.code]?.defaut === c.libelle ? NOMS
 /** Le nom de la rubrique, pour cet agent : « Série du baccalauréat » ou « Spécialité du diplôme » ; jamais confondues avec ce qu'il enseigne. */
 const libelleCase = (c: Colonne, l: Ligne) =>
   c.code === "SPECIALITE" && c.libelle === NOMS_CASES.SPECIALITE.defaut && enseigne(fonctionIci(l)) !== null ? (enseigne(fonctionIci(l)) ? "Spécialité d’enseignement" : "Spécialité de service") :
-  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") : nomCase(c);
+  c.code === "SPECIALITE_DIPLOME" ? (familleDiplome(l.valeurs.DIPLOME_PRO) === "BAC" ? "Série du baccalauréat" : "Spécialité du diplôme") :
+  // (dans une phrase, « il manque : … » : son nom, pas la question)
+  c.code === PREMIERE_PRISE && c.libelle === QUESTION_PREMIERE_PRISE ? "Première prise de service" : nomCase(c);
 
 /** Le titre d'une rubrique à l'écran : la question, pour un rectificatif ; ailleurs (ce qui manque, à corriger), son nom. */
-const titreRubrique = (c: Colonne, l: Ligne) => (estRectificatif(c.code) ? QUESTION_RECTIFICATIF : libelleCase(c, l));
+const titreRubrique = (c: Colonne, l: Ligne) => (estRectificatif(c.code) ? QUESTION_RECTIFICATIF : c.code === PREMIERE_PRISE ? c.libelle : libelleCase(c, l));
 
 const SANS_CHOIX: Proposition[] = [];
 /** S'il n'enseigne pas, les domaines de travail (administration, secrétariat…) passent avant les matières. */
@@ -6452,6 +6459,7 @@ function CaseSeule({ c, ligne, maj, manques, grande, idCase, auClavier, outils }
       </>
     );
   }
+  if (c.code === PREMIERE_PRISE && grande) return <QuestionPremierePrise ligne={ligne} outils={outils} commun={commun} manque={manque} />;
   if (c.type === "LISTE") {
     const liste = (
       <select {...commun} className={cls} value={v} onChange={(e) => maj(e.target.value)}>
@@ -6469,7 +6477,16 @@ function CaseSeule({ c, ligne, maj, manques, grande, idCase, auClavier, outils }
   }
   // Sur le téléphone, une date se choisit jour, mois, année, chacun dans sa fenêtre (18/12/2026) ;
   // elle s'enregistre comme avant (AAAA-MM-JJ)
-  if (c.type === "DATE" && grande) return <ChoixDate valeur={v} maj={maj} titre={c.libelle} commun={commun} manque={manque} change={change} faux={!!refusDe(ligne, c.code)} naissance={c.code === "DATE_NAISSANCE"} />;
+  if (c.type === "DATE" && grande) {
+    const date = <ChoixDate valeur={v} maj={maj} titre={libelleCase(c, ligne)} commun={commun} manque={manque} change={change} faux={!!refusDe(ligne, c.code)} naissance={c.code === "DATE_NAISSANCE"} />;
+    if (c.code !== DATE_PREMIERE_PRISE) return date;
+    return (
+      <>
+        {date}
+        {v ? <AlertesPremierePrise ligne={ligne} outils={outils} /> : <span className="mt-1 block text-[12px] leading-snug font-normal text-zinc-500">{sansDatePremiere(prisesDe(ligne, outils.paquet))}</span>}
+      </>
+    );
+  }
   const saisie = (
     <SaisieSignalee
       {...commun}
@@ -6487,8 +6504,8 @@ function CaseSeule({ c, ligne, maj, manques, grande, idCase, auClavier, outils }
       onChange={(e) => (c.type === "TELEPHONE" ? taperTelephone(e, v, maj) : maj(c.code === "NOMS_PRENOMS" || c.code === "MATRICULE_SOLDE" ? e.target.value.toUpperCase() : e.target.value))}
     />
   );
-  const prise = c.code === "DATE_PRISE_SERVICE" ? outils.actes(PRISE_SERVICE) : undefined;
-  return prise ? <AvecSonPapier titre="Prise de service" actes={prise}>{saisie}</AvecSonPapier> : saisie;
+  const prise = c.code === "DATE_PRISE_SERVICE" ? outils.actes(PRISE_SERVICE) : c.code === DATE_PREMIERE_PRISE ? outils.actes(PREMIERE_PRISE) : undefined;
+  return prise ? <AvecSonPapier titre={c.code === DATE_PREMIERE_PRISE ? "Première prise de service" : "Prise de service actuelle"} actes={prise}>{saisie}</AvecSonPapier> : saisie;
 }
 /** Dans la grille, le papier d'une rubrique se scanne à côté d'elle ; sur la fiche, sa carte est juste dessous. */
 function AvecSonPapier({ titre, actes, children }: { titre: string; actes: ActesLignes; children: React.ReactNode }) {
@@ -6589,6 +6606,60 @@ function CaseRectificatif({ c, ligne, maj, grande, classe, commun, change }: { c
         </FeuilleBas>
       )}
     </>
+  );
+}
+
+/** Ce que la fiche dit de ses prises de service. */
+const prisesDe = (l: Ligne, p: Paquet): FicheDesPrises => {
+  const lignes = (code: string) => lignesParCode(p.colonnes.find((c) => c.code === code), l);
+  return { statut: l.statut, actuelle: l.valeurs.DATE_PRISE_SERVICE, reponse: l.valeurs[PREMIERE_PRISE], premiere: l.valeurs[DATE_PREMIERE_PRISE], recrutement: l.valeurs.DATE_RECRUTEMENT, affectations: lignes("AFFECTATIONS_SUCCESSIVES"), nominations: lignes("NOMINATIONS") };
+};
+const alertesDesPrises = (l: Ligne, p: Paquet) => alertesPremierePrise(prisesDe(l, p), { reponse: l.origine[PREMIERE_PRISE], actuelle: l.origine.DATE_PRISE_SERVICE });
+/** Répondre : « Oui » enlève l'autre date (elle serait fausse) ; « Non » peut venir avec la sienne. */
+function repondrePremiere(setEtat: (f: (e: Etat) => Etat) => void, cle: string, reponse: "OUI" | "NON" | "", date: string) {
+  ecrireCase(setEtat, cle, PREMIERE_PRISE, reponse);
+  ecrireCase(setEtat, cle, DATE_PREMIERE_PRISE, date);
+}
+/** Ce qui ne va pas avec sa première prise de service : la phrase, et le bouton qui corrige (30/12/2026). */
+function AlertesPremierePrise({ ligne, outils }: { ligne: Ligne; outils: OutilsCase }) {
+  return alertesDesPrises(ligne, outils.paquet).map((x) => (
+    <div key={x.texte} role="alert" className="mt-2 rounded-xl bg-rouge-50 p-3 text-[13px] leading-snug font-normal text-rouge-800 ring-1 ring-rouge-200">
+      {x.texte}
+      {x.prendre && (
+        <button type="button" onClick={() => repondrePremiere(outils.setEtat, ligne.cle, "NON", x.prendre!)} className="mt-2 flex min-h-11 w-full cursor-pointer items-center justify-center rounded-lg bg-white px-3 text-[14px] font-semibold text-marque-800 ring-1 ring-marque-400 active:bg-marque-50">
+          Sa première est le {enJour(x.prendre)}
+        </button>
+      )}
+    </div>
+  ));
+}
+/** « Est-ce sa toute première prise de service ? » : Oui, la date et le scan d'au-dessus servent ; Non, la sienne se demande dessous. */
+function QuestionPremierePrise({ ligne, outils, commun, manque }: { ligne: Ligne; outils: OutilsCase; commun: Record<string, unknown>; manque: boolean }) {
+  const { setEtat } = outils;
+  const reponse = ligne.valeurs[PREMIERE_PRISE] ?? "";
+  const date = ligne.valeurs[DATE_PREMIERE_PRISE] ?? "";
+  const actuelle = ligne.valeurs.DATE_PRISE_SERVICE ?? "";
+  // (« Oui » touché par erreur : la date écrite revient avec « Non »)
+  const [gardee, setGardee] = useState(date);
+  if (date && date !== gardee) setGardee(date);
+  return (
+    <div {...commun} className="mt-1 space-y-2 font-normal">
+      <div className="grid grid-cols-2 gap-1.5" role="group" aria-label={QUESTION_PREMIERE_PRISE}>
+        {(["OUI", "NON"] as const).map((x) => (
+          <button key={x} type="button" aria-pressed={reponse === x} onClick={() => (reponse === x ? repondrePremiere(setEtat, ligne.cle, "", "") : repondrePremiere(setEtat, ligne.cle, x, x === "NON" ? gardee : ""))} className={cx(TUILE(reponse === x), manque && "border-rouge-500")}>
+            {x === "OUI" ? "Oui" : "Non"}
+          </button>
+        ))}
+      </div>
+      <p className="text-[12px] leading-snug text-zinc-500">
+        {reponse === "OUI"
+          ? actuelle && !alertesDesPrises(ligne, outils.paquet).length && `Sa première prise de service est donc le ${jourFr(actuelle)}. Rien d’autre à écrire ni à scanner.`
+          : reponse === "NON"
+            ? "Écrivez la première juste dessous."
+            : "Oui : il n’a jamais changé de poste. Non : il en a eu un autre avant. Le temps de volontaire ou de communautaire ne compte pas."}
+      </p>
+      {reponse === "OUI" && <AlertesPremierePrise ligne={ligne} outils={outils} />}
+    </div>
   );
 }
 
@@ -8307,7 +8378,7 @@ type EtapeFiche = { code: string; titre: string; colonnes: Colonne[]; vides: num
 const resteDeLEtape = (e: EtapeFiche) => [e.refus ? `${e.refus} à corriger` : "", e.vides ? `${e.vides} à remplir` : ""].filter(Boolean).join(" · ") || null;
 
 /** Le scan du recrutement a changé de nom (29/12/2026) : le nouveau aussi pour une école téléchargée avant ; la note d'affectation a le sien. */
-const ANCIENS_NOMS_PAPIERS: Record<string, { avant: string; nom: string }> = { TEXTE_RECRUTEMENT: { avant: "Note ou contrat de recrutement ou d’affectation", nom: "Note ou contrat de recrutement" } };
+const ANCIENS_NOMS_PAPIERS: Record<string, { avant: string; nom: string }> = { TEXTE_RECRUTEMENT: { avant: "Note ou contrat de recrutement ou d’affectation", nom: "Note ou contrat de recrutement" }, PRISE_SERVICE: { avant: "Prise de service", nom: "Prise de service actuelle" } };
 const piecesAJour = parObjet((l: TypePiece[]) => l.map((x) => (ANCIENS_NOMS_PAPIERS[x.code]?.avant === x.libelle ? { ...x, libelle: ANCIENS_NOMS_PAPIERS[x.code].nom } : x)));
 const AUCUNE_PIECE: TypePiece[] = [];
 const piecesDe = (p: Paquet) => piecesAJour(p.pieces ?? lire<{ pieces?: TypePiece[] }>("base:colonnes")?.pieces ?? AUCUNE_PIECE);
@@ -8331,6 +8402,7 @@ const PLACES_PAPIERS: Record<string, { volet: string; apres?: string[] }> = {
   [NOTE_AFFECTATION]: { volet: "POSTE", apres: [NOTE_AFFECTATION] },
   RECTIFICATIF_AFFECTATION: { volet: "POSTE", apres: ["RECTIFICATIF_AFFECTATION"] },
   [PRISE_SERVICE]: { volet: "POSTE", apres: ["DATE_PRISE_SERVICE"] },
+  [PREMIERE_PRISE]: { volet: "POSTE", apres: [DATE_PREMIERE_PRISE, PREMIERE_PRISE] },
   ATTESTATION_PRESENCE: { volet: "POSTE", apres: ["REFERENCE_PRESENCE", "PRESENCE_POSTE"] },
 };
 /** Un papier et sa place : après quelle rubrique (« haut » : en tête de l'étape ; null : au bas). */

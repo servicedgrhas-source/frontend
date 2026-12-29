@@ -9,6 +9,7 @@ import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
 import { emailFaux, espacerTelephone, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 import type { CycleDUnDiplome } from "@/lib/cycle-diplome";
+import { alertesPremierePrise, anneesDepuis, DATE_PREMIERE_PRISE, enJour, PREMIERE_PRISE, premiereRetenue, sansDatePremiere, type FicheDesPrises } from "@/lib/premiere-prise";
 import { estRectificatif, manqueAuRectificatif, pasDeRectificatif, QUESTION_RECTIFICATIF, referenceRectificatif, reponseRectificatif } from "@/lib/rectificatif";
 import { ecrireReference, lireReference } from "@/lib/references-actes";
 import { A_LA_DISPOSITION } from "@/lib/structures";
@@ -204,8 +205,8 @@ export function conditionRemplie(cd: Condition | null, d: Record<string, unknown
 
 /** Sans poste : vides, ces rubriques et ces pièces ne sont pas réclamées (mêmes listes que le serveur, valeurs.ts). */
 const SANS_OBJET_SANS_POSTE = {
-  champs: ["FONCTION_STRUCTURE", "NOTE_AFFECTATION", "RECTIFICATIF_AFFECTATION", "DATE_PRISE_SERVICE", "PRESENCE_POSTE", "REFERENCE_PRESENCE", "INSPECTION"],
-  pieces: ["NOTE_AFFECTATION", "RECTIFICATIF_AFFECTATION", "PRISE_SERVICE", "ATTESTATION_PRESENCE"],
+  champs: ["FONCTION_STRUCTURE", "NOTE_AFFECTATION", "RECTIFICATIF_AFFECTATION", "DATE_PRISE_SERVICE", "PREMIERE_PRISE_SERVICE", "DATE_PREMIERE_PRISE_SERVICE", "PRESENCE_POSTE", "REFERENCE_PRESENCE", "INSPECTION"],
+  pieces: ["NOTE_AFFECTATION", "RECTIFICATIF_AFFECTATION", "PRISE_SERVICE", "PREMIERE_PRISE_SERVICE", "ATTESTATION_PRESENCE"],
 };
 
 export const obligatoire = (ch: ChampFiche, statut: string, d: Record<string, unknown>) =>
@@ -233,6 +234,7 @@ export function piecesAttendues(c: ConfigRecensement, statut: string, d: Record<
 const PAPIERS_D_UNE_LIGNE = ["PRISE_SERVICE_ANCIENNE", "NOTE_NOMINATION", "PRISE_SERVICE_NOMINATION"];
 /** Le scan d'un rectificatif ne se propose que s'il y en a un (29/12/2026) : sinon, sa ligne n'encombre pas les pièces. */
 export function pieceSansObjet(p: PieceExigee, d: Record<string, unknown>) {
+  if (p.code === PREMIERE_PRISE) return !conditionRemplie(p.si, d);
   if (PAPIERS_D_UNE_LIGNE.includes(p.code)) return !!p.nombreSelon && !nombreDe(d[p.nombreSelon]);
   if (!estRectificatif(p.code)) return false;
   if (!p.nombreSelon) return !conditionRemplie(p.si, d);
@@ -762,6 +764,102 @@ function SaisieRectificatif({ valeur, changer, desactive }: { valeur: string; ch
           <p className="text-[11px] text-zinc-500">{[manque, "Son scan se dépose dans les pièces de la fiche."].filter(Boolean).join(" ")}</p>
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * « Est-ce sa toute première prise de service ? » (30/12/2026) : Oui, l'actuelle sert ; Non, sa date se demande à
+ * côté. Dessous, la date que le système prend pour ses années de service, et en rouge ce qui se contredit.
+ */
+export function SaisiePremierePrise({
+  question,
+  date: chDate,
+  statut,
+  donnees,
+  avant,
+  pasRecruteAvant,
+  requis,
+  manquant,
+  changer,
+}: {
+  question: ChampFiche;
+  /** Absente : la DGRHAS a retiré la rubrique de la date. */
+  date?: ChampFiche;
+  statut: string;
+  donnees: Record<string, unknown>;
+  /** La fiche telle qu'elle est enregistrée. */
+  avant?: Record<string, unknown>;
+  pasRecruteAvant: boolean;
+  requis: boolean;
+  manquant: boolean;
+  changer: (v: Record<string, string | null>) => void;
+}) {
+  const reponse = enTexte(donnees[PREMIERE_PRISE]);
+  const date = enTexte(donnees[DATE_PREMIERE_PRISE]);
+  const [gardee, setGardee] = useState(date);
+  if (date && date !== gardee) setGardee(date);
+  const lignes = (code: string) => (Array.isArray(donnees[code]) ? (donnees[code] as unknown[]).filter((l): l is Record<string, string> => !!l && typeof l === "object") : []);
+  const f: FicheDesPrises = {
+    statut,
+    reponse,
+    premiere: date,
+    actuelle: enTexte(donnees.DATE_PRISE_SERVICE),
+    recrutement: enTexte(donnees.DATE_RECRUTEMENT),
+    pasRecruteAvant,
+    affectations: lignes("AFFECTATIONS_SUCCESSIVES"),
+    nominations: lignes("NOMINATIONS"),
+  };
+  const poser = (r: string | null, d: string | null) => changer({ [PREMIERE_PRISE]: r, [DATE_PREMIERE_PRISE]: d });
+  const retenue = premiereRetenue(f);
+  const ans = retenue ? anneesDepuis(retenue.date) : 0;
+  return (
+    <div id={`champ-${PREMIERE_PRISE}`} className="col-span-full scroll-mt-24 space-y-2 rounded-xl bg-zinc-50 p-3 text-sm ring-1 ring-zinc-200 transition-shadow">
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label={question.libelle}>
+        <span className="text-xs font-medium text-zinc-500" title={question.aide}>
+          {question.libelle}
+          {requis ? " *" : ""}
+        </span>
+        {(["OUI", "NON"] as const).map((x) => (
+          <button
+            key={x}
+            type="button"
+            aria-pressed={reponse === x}
+            onClick={() => (reponse === x ? poser(null, null) : poser(x, x === "NON" ? gardee || null : null))}
+            className={cx("rounded-full px-3 py-0.5 text-[12px] font-medium ring-1", reponse === x ? "bg-marque-600 text-white ring-marque-600" : "bg-white text-zinc-600 ring-zinc-300 hover:ring-marque-500")}
+          >
+            {x === "OUI" ? "Oui" : "Non"}
+          </button>
+        ))}
+        {manquant && <span className="text-[11px] font-medium text-rouge-600">À remplir</span>}
+      </div>
+      {chDate && (reponse === "NON" || date) && (
+        <div className="max-w-xs">
+          <div className="mb-1 text-xs font-medium text-zinc-500">{chDate.libelle}</div>
+          <SaisieDate aria-label={chDate.libelle} value={date} onChange={(v) => changer({ [DATE_PREMIERE_PRISE]: v || null })} className="[&>input]:bg-white" />
+        </div>
+      )}
+      {reponse === "NON" && <p className="text-[11px] text-zinc-500">{[!date && sansDatePremiere(f), "Son scan se dépose dans les pièces de la fiche."].filter(Boolean).join(" ")}</p>}
+      {alertesPremierePrise(f, { reponse: enTexte(avant?.[PREMIERE_PRISE]), actuelle: enTexte(avant?.DATE_PRISE_SERVICE) }).map((x) => (
+        <p key={x.texte} role="alert" className="rounded-lg bg-rouge-50 px-2.5 py-1.5 text-[12px] text-rouge-800 ring-1 ring-rouge-200">
+          {x.texte}{" "}
+          {x.prendre && (
+            <button type="button" onClick={() => poser("NON", x.prendre!)} className="font-semibold underline">
+              Sa première est le {enJour(x.prendre)}
+            </button>
+          )}
+        </p>
+      ))}
+      <p className="text-[12px] text-zinc-600">
+        {retenue ? (
+          <>
+            Années de service comptées depuis le <strong>{enJour(retenue.date)}</strong> : {ans < 1 ? "moins d’un an" : `${ans} an${ans > 1 ? "s" : ""}`}
+            {retenue.notee ? "." : `. ${reponse === "OUI" || date ? "La première notée est avant son recrutement" : "Première prise de service pas notée"} : c’est la plus ancienne ${f.recrutement ? "depuis son recrutement" : "écrite"} (${retenue.ou}).`}
+          </>
+        ) : (
+          `Années de service : pas encore comptées${pasRecruteAvant && !f.recrutement ? " (ancien volontaire ou communautaire : écrivez sa date de recrutement ou sa première prise de service)" : ""}.`
+        )}
+      </p>
     </div>
   );
 }
