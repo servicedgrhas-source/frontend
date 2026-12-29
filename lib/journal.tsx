@@ -299,7 +299,19 @@ function decrireBase(e: Entree, refs: Referentiels, parametres: Record<string, s
         titre: "Organigramme : poste devenu vacant",
         icone: UserPen,
         ton: "jaune",
-        texte: `${String(d.poste ?? "")}, ${String(d.sigle ?? "")} : ${String(d.responsable ?? "")}${d.motif === "DISPOSITION" ? " est à la disposition" : d.motif === "INCONNU" ? ", personne n’y connaît ce nom" : " n’y travaille plus"}`,
+        texte: `${String(d.poste ?? "")}, ${String(d.sigle ?? "")} : ${String(d.responsable ?? "")}${
+          d.motif === "DISPOSITION"
+            ? " est à la disposition"
+            : d.motif === "INCONNU"
+              ? ", personne n’y connaît ce nom"
+              : d.motif === "RETRAITE"
+                ? " est à la retraite"
+                : d.motif === "DECEDE"
+                  ? " est décédé(e)"
+                  : d.motif === "MUTE" && d.vers
+                    ? ` est maintenant à ${String(d.vers)}`
+                    : " n’y travaille plus"
+        }`,
       };
     case "STRUCTURE_POSTE_RENDU":
       return { titre: "Organigramme : poste rendu à son chef", icone: UserPen, ton: "vert", texte: `${String(d.poste ?? "")}, ${String(d.sigle ?? "")} : ${String(d.responsable ?? "")}` };

@@ -9,7 +9,7 @@ import { CodeDuNouveauCompte, EditionUtilisateur, roleCourt, type CompteImpose, 
 import type { Poste } from "@/components/droits/postes";
 import { filtrerSouple, texteCherchable } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
-import { PourquoiVacant } from "@/components/structures/pourquoi-vacant";
+import { PosteLaisseVacant, PourquoiVacant } from "@/components/structures/pourquoi-vacant";
 import { Aide, Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, Segments, ZoneFichier, cx, useConfirmation } from "@/components/ui";
 import { api, useApi, type Role } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
@@ -914,6 +914,8 @@ function Responsable({ s, propose, fermer, apres }: { s: Structure; propose?: Pr
   );
   const [interim, setInterim] = useState(s.responsableInterim);
   const [erreur, setErreur] = useState<string | null>(null);
+  // Il dirige déjà une autre structure : son poste y devient vacant (29/12/2026)
+  const quittes = useApi<{ postes: string[] }>(choisi && !interim && choisi.id !== s.responsable?.id ? `/recensement/agents/${choisi.id}/postes-quittes?vers=${s.id}` : null);
   const agents = useApi<{ lignes: { id: number; nomComplet: string; numeroFiche: string; structureNom: string | null; lieuService: string | null }[] }>(
     recherche.length >= 2 ? `/recensement/agents?recherche=${encodeURIComponent(recherche)}${s.type === "ETABLISSEMENT" ? `&structure=${s.id}` : ""}` : null,
   );
@@ -924,13 +926,14 @@ function Responsable({ s, propose, fermer, apres }: { s: Structure; propose?: Pr
   const enregistrer = async (agentId: number | null) => {
     setErreur(null);
     try {
-      const r = await api.put<{ poste?: string; fiche?: { fonction?: string; rattachee?: boolean; retiree?: string } }>(`/structures/${s.id}/responsable`, { agentId, interim });
+      const r = await api.put<{ poste?: string; fiche?: { fonction?: string; rattachee?: boolean; retiree?: string; laisses?: string[] } }>(`/structures/${s.id}/responsable`, { agentId, interim });
       const f = r?.fiche ?? {};
       // Ce que la fiche du personnel a reçu, en une phrase
       const suite = [
         f.fonction && `sa fiche porte maintenant « ${f.fonction} »`,
         f.rattachee && `elle est rattachée à « ${s.sigle} »`,
         f.retiree && `la fiche de ${f.retiree} ne porte plus cette fonction`,
+        f.laisses?.length && `${f.laisses.length > 1 ? "postes laissés vacants" : "poste laissé vacant"} : ${f.laisses.join(" ; ")}`,
       ].filter(Boolean);
       apres(
         (agentId ? `${r?.poste ?? s.posteResponsable} de « ${s.sigle} » : ${choisi?.nom}${interim ? " (intérim)" : ""}.` : `« ${s.sigle} » : poste de ${s.posteResponsable.toLowerCase()} vacant.`) +
@@ -1000,6 +1003,7 @@ function Responsable({ s, propose, fermer, apres }: { s: Structure; propose?: Pr
         <label className="flex items-center gap-2 text-[13px]">
           <input type="checkbox" checked={interim} onChange={(e) => setInterim(e.target.checked)} /> Il n’assure qu’un intérim
         </label>
+        {!interim && <PosteLaisseVacant postes={quittes.donnees?.postes}>S’il garde les deux, cochez « Il n’assure qu’un intérim ».</PosteLaisseVacant>}
         <p className="text-[12px] text-zinc-500">
           {interim
             ? "Un intérim garde sa fiche telle quelle : il a son propre poste."

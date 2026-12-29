@@ -226,7 +226,7 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
                   {m.postes?.map((p) => (
                     <p key={p.id} className="mt-1 text-[13px] text-or-700">
                       Poste devenu vacant : <strong>{posteEnClair(p)}</strong>.{" "}
-                      {p.motif === "DISPOSITION" ? "« Rejeter » le lui rend." : "Pour le lui rendre : « Annuler le retrait », dans « Agents signalés par les équipes »."}
+                      {p.motif === "PARTI" || p.motif === "INCONNU" ? "Pour le lui rendre : « Annuler le retrait », dans « Agents signalés par les équipes »." : "« Rejeter » le lui rend."}
                     </p>
                   ))}
                   {m.proposition && (

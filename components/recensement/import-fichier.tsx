@@ -31,11 +31,14 @@ interface Rapport {
   contentieux?: number;
   recensement?: boolean;
   valeursAjoutees?: number;
+  /** Les postes de chef que le fichier a rendus vacants (29/12/2026). */
+  postesVacants?: string[];
   inchanges?: number;
   differences?: { champ: string; n: number; exemples: string[] }[];
 }
 
 const nf = new Intl.NumberFormat("fr-FR");
+const titrePostesVacants = (n: number) => `${nf.format(n)} poste(s) de chef devenu(s) vacant(s) : muté ailleurs, à la disposition, retraité ou décédé`;
 
 export function Details({ titre, lignes, ton = "jaune" }: { titre: string; lignes: string[]; ton?: "jaune" | "rouge" | "gris" | "vert" }) {
   return (
@@ -219,6 +222,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
                     </div>
                   )}
                 </Alerte>
+                {!!rapport.postesVacants?.length && <Details titre={titrePostesVacants(rapport.postesVacants.length)} lignes={rapport.postesVacants} />}
                 {(rapport.differences ?? []).map((r) => (
                   <Details key={r.champ} titre={`${nf.format(r.n)} valeur(s) différente(s) de la base pour « ${r.champ} » : gardées sans les remplacer, à vérifier sur la fiche`} lignes={r.exemples} />
                 ))}
@@ -253,6 +257,7 @@ export function ImportFichier({ titre, recensement = false, apres }: { titre: Re
                     </>
                   )}
                 </Alerte>
+                {!!rapport.postesVacants?.length && <Details titre={titrePostesVacants(rapport.postesVacants.length)} lignes={rapport.postesVacants} />}
                 {rapport.raisons.map((r) => (
                   <Details key={r.raison} ton="rouge" titre={`${nf.format(r.n)} ligne(s) ignorée(s) : ${r.raison}`} lignes={r.exemples} />
                 ))}

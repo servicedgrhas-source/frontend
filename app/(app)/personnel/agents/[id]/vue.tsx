@@ -28,6 +28,7 @@ import { ProblemesFiche } from "@/components/recensement/anomalies";
 import { CarteCarriere } from "@/components/recensement/carriere";
 import { CartePresence } from "@/components/presence/presence-agent";
 import { CarteEvaluations } from "@/components/recensement/evaluation";
+import { PosteLaisseVacant } from "@/components/structures/pourquoi-vacant";
 import { ModaleDoublons } from "@/components/doublons";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Badge, BoutonIcone, Bouton, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, SaisieDate, Segments, Zone, useConfirmation } from "@/components/ui";
@@ -37,7 +38,7 @@ import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 import { reprendreSaisie } from "@/lib/reprise-saisie";
-import { A_LA_DISPOSITION, posteEnClair, type PosteLaisse } from "@/lib/structures";
+import { A_LA_DISPOSITION, posteEnClair, type PosteLaisse, type PosteTenu } from "@/lib/structures";
 
 interface Fiche {
   parcours: EtapeStatut[];
@@ -47,6 +48,8 @@ interface Fiche {
   structure: { id: number; nom: string; sigle: string; aLaDisposition?: boolean } | null;
   /** Chef parti : les postes qu'il a laissés vacants (29/12/2026). */
   postesLaisses?: PosteLaisse[];
+  /** Chef en poste : ceux qu'il tient. */
+  postesTenus?: PosteTenu[];
   /** Type de personnel (DG, 04/12/2026), déduit de la fonction, du grade ou du registre ; source vide : à préciser. */
   typePersonnel?: { code: string; libelle: string; source: string | null };
   pieces: { id: string; type: string; nomOrigine: string; mime: string; taille: number; ligne: number | null; ajoutePar: string | null; creeLe: string }[];
@@ -308,6 +311,15 @@ function Formulaire({
   /** « Fiche enregistrée à 08 h 52 » : reste écrit à côté du bouton jusqu'à l'enregistrement suivant. */
   const [enregistree, setEnregistree] = useState<string | null>(null);
   const modifie = !a || statut !== a.statut || structureId !== String(a.structureId ?? "") || JSON.stringify(d) !== JSON.stringify(a.donnees);
+
+  // Un chef que l'on déplace, que l'on met à la disposition, à la retraite, ou décédé : le poste qu'il
+  // laisse est dit avant d'enregistrer (29/12/2026)
+  const postesTenus = fiche?.postesTenus ?? [];
+  const devient = (code: string, ...valeurs: string[]) => !!a && d[code] !== a.donnees[code] && valeurs.includes(String(d[code] ?? ""));
+  const quitteTout = devient("POSITION", "RETRAITE", "DECEDE") || devient("STATUT_ACTIVITE", A_LA_DISPOSITION);
+  const deplace = !!a && !!structureId && structureId !== String(a.structureId ?? "");
+  const quittes = useApi<{ postes: string[] }>(a && deplace && !quitteTout && postesTenus.length ? `/recensement/agents/${a.id}/postes-quittes?vers=${structureId}` : null);
+  const devientVacant = quitteTout ? postesTenus.map((p) => p.poste) : deplace && postesTenus.length ? quittes.donnees?.postes : undefined;
 
   const champs = c.champs.filter((x) => x.actif);
   // Le lieu de service EST la structure choisie (29/11/2026) : il n'est écrit à la main que sans structure
@@ -725,6 +737,7 @@ function Formulaire({
             agentId={a.id}
             peutModifier={peut.traiter(profil.role)}
             departementId={refs.departements.find((x) => x.code === d.DEPARTEMENT)?.id ?? null}
+            postesTenus={postesTenus.map((p) => p.poste)}
             attente={modifie ? "Enregistrez d’abord les modifications de la fiche." : null}
             apres={recharger}
           />
@@ -772,6 +785,7 @@ function Formulaire({
               </span>
             </div>
           )}
+          <PosteLaisseVacant postes={devientVacant} />
           {nonRelue && (
             <div className="font-medium text-or-700">
               La connexion a été coupée : la fiche n’a pas pu être relue, ce que vous avez tapé reste ici.{" "}

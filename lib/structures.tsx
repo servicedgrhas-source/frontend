@@ -45,8 +45,17 @@ export const A_LA_DISPOSITION = "A_LA_DISPOSITION";
 export interface DepartDuChef {
   id: number;
   nom: string;
-  motif: "DISPOSITION" | "PARTI" | "INCONNU";
+  motif: "DISPOSITION" | "MUTE" | "RETRAITE" | "DECEDE" | "PARTI" | "INCONNU";
   le: string;
+  /** Muté : où il est aujourd'hui. */
+  vers?: string | null;
+}
+/** Un poste de chef que quelqu'un tient aujourd'hui, en clair (« Directeur d'école, EP Moungali 1 »). */
+export interface PosteTenu {
+  id: number;
+  poste: string;
+  /** Intérim tenu ailleurs que là où il est : changer de structure ne le lui retire pas. */
+  ailleurs?: boolean;
 }
 /** Le poste de chef qu'un agent a laissé, encore vacant. */
 export interface PosteLaisse {

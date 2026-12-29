@@ -430,6 +430,8 @@ export function SaisieActe({ valeur, maj, titre, dateChoisie }: { valeur: string
 
 /** Où en est une pièce : prise ici (elle part avec « Envoyer »), déjà reçue, refusée par le serveur, ou pas encore. */
 export type EtatPiece = "attente" | "envoye" | "refuse" | null;
+/** Déjà dans la base, scanné par cette équipe ou une autre (29/12/2026) : ne pas le refaire pour rien. */
+export const DEJA_SCANNE = "Déjà scanné : il est dans la base. À refaire seulement s’il est illisible.";
 
 /** « Je ne l'ai pas » ou « Scanner » : la pièce est facultative, on peut toujours y revenir par l'icône. */
 export function FenetrePiece({ titre, detail, etat, apercu, fermer, scanner, oter }: { titre: string; detail?: string; etat: EtatPiece; /** Ce qui a été scanné, encore sur l'appareil. */ apercu?: React.ReactNode; fermer: () => void; scanner: () => void; oter?: () => void }) {
@@ -443,7 +445,7 @@ export function FenetrePiece({ titre, detail, etat, apercu, fermer, scanner, ote
           </p>
         ) : etat ? (
           <p className="flex items-center gap-2 rounded-xl bg-marque-50 px-3 py-3 text-[15px] text-marque-800">
-            <CheckCircle2 className="size-5 shrink-0" /> {etat === "envoye" ? "Déjà reçu." : "Déjà scanné : il part avec « Envoyer »."}
+            <CheckCircle2 className="size-5 shrink-0" /> {etat === "envoye" ? DEJA_SCANNE : "Déjà scanné : il part avec « Envoyer »."}
           </p>
         ) : (
           detail && <p className="text-[15px] text-zinc-700">{detail}</p>

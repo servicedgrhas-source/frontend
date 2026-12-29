@@ -344,10 +344,12 @@ export async function lireImage(cle: string): Promise<ImagePapier | null> {
   return c ? (JSON.parse(dec.decode(await dechiffrer(k, c))) as ImagePapier) : null;
 }
 /**
- * Effacer les images qui ne servent plus (parties au serveur, retirées). Seulement celles qui ne
- * servaient déjà plus au passage précédent : jamais celle qu'on vient de prendre.
+ * Effacer les images qui ne servent plus (parties au serveur, retirées) : le téléphone garde la fiche et la
+ * marque « déjà pris », pas les scans. Seulement celles qui ne servent plus depuis quelques secondes : jamais
+ * celle qu'on vient de prendre, et la fiche a eu le temps de s'écrire sans elles.
  */
-let sansFiche = new Set<string>();
+const DELAI_EFFACEMENT = 8_000;
+let sansFiche = new Map<string, number>();
 export async function nettoyerImages(servent: () => Set<string>) {
   const k = cleDonnees;
   if (!k || gele) return;
@@ -356,10 +358,10 @@ export async function nettoyerImages(servent: () => Set<string>) {
     // (fermé entre-temps : les fiches ne sont plus en mémoire, toutes les images sembleraient inutiles)
     if (cleDonnees !== k) return;
     const gardees = servent();
-    const libres = new Set([...sur, ...imagesEnMemoire.keys()].filter((k) => !gardees.has(k)));
-    const finies = [...libres].filter((k) => sansFiche.has(k));
-    sansFiche = libres;
-    for (const x of finies) {
+    const t = Date.now();
+    sansFiche = new Map([...sur, ...imagesEnMemoire.keys()].filter((k) => !gardees.has(k)).map((k) => [k, sansFiche.get(k) ?? t]));
+    for (const [x, depuis] of sansFiche) {
+      if (t - depuis < DELAI_EFFACEMENT) continue;
       imagesEnMemoire.delete(x);
       await requete(DONNEES, "readwrite", (s) => s.delete(PIECE + x));
     }

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { peutControlerAjout } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
+import { PosteLaisseVacant } from "@/components/structures/pourquoi-vacant";
 import { Alerte, Badge, Bouton, Carte, Chargement, Modale, Saisie, Vide, Zone, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 import { CYCLES } from "@/lib/ecoles";
@@ -358,6 +359,8 @@ interface Signalement {
   retireVers: string | null;
   /** Les postes de chef que son départ a rendus vacants (29/12/2026). */
   postes?: PosteLaisse[];
+  /** Décédé, à confirmer : les postes de chef qu'il tient encore. */
+  dirige?: string[];
   dateDeces: string | null;
   acteDeces: boolean;
   agent: FicheSignalee;
@@ -587,6 +590,7 @@ export function AgentsSignales({ campagne }: { campagne?: number } = {}) {
               {!aConfirmer.acteDeces && " L’équipe n’a pas scanné l’acte de décès."}
             </p>
           )}
+          {aConfirmer.etat === "DECEDE" && <PosteLaisseVacant postes={aConfirmer.dirige} />}
           <div className="mt-4 flex justify-end gap-2">
             <Bouton onClick={() => setAConfirmer(null)}>Annuler</Bouton>
             <Bouton

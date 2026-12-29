@@ -58,6 +58,8 @@ interface Resultat {
   fiches: number;
   changementsDepartement: number;
   ecolesAjoutees: number;
+  /** Les postes de chef que des nommés ont laissés vacants en partant ailleurs (29/12/2026). */
+  postesVacants?: string[];
   refus: string[];
 }
 
@@ -191,6 +193,12 @@ function Placer({ peutEnregistrer }: { peutEnregistrer: boolean }) {
           Enregistré : {nf.format(resultat.placees)} nommé(s) placé(s), {nf.format(resultat.responsables)} responsable(s) de structure désigné(s), {nf.format(resultat.fiches)} fiche(s) mise(s) à jour
           {resultat.changementsDepartement ? ` (dont ${nf.format(resultat.changementsDepartement)} changement(s) de département)` : ""}
           {resultat.ecolesAjoutees ? `, ${nf.format(resultat.ecolesAjoutees)} école(s) ajoutée(s) à l’organigramme` : ""}.
+          {!!resultat.postesVacants?.length && (
+            <span className="mt-1 block">
+              Postes laissés vacants ({resultat.postesVacants.length}) : {resultat.postesVacants.slice(0, 5).join(" ; ")}
+              {resultat.postesVacants.length > 5 ? "…" : ""}
+            </span>
+          )}
           {resultat.refus.length > 0 && (
             <span className="mt-1 block">
               Non fait ({resultat.refus.length}) : {resultat.refus.slice(0, 5).join(" ; ")}

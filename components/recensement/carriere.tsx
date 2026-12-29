@@ -3,6 +3,7 @@
 import { Award, Briefcase, Star, CircleDot, FileText, MapPin, Paperclip, Pencil, Printer, Trash2, TrendingUp, Upload, UserRound } from "lucide-react";
 import { useRef, useState } from "react";
 import { type ChampFiche, type ConfigRecensement, SaisieRubrique } from "@/components/recensement/commun";
+import { PosteLaisseVacant } from "@/components/structures/pourquoi-vacant";
 import { Alerte, Badge, BoutonIcone, Bouton, Carte, Champ, Chargement, Liste, Modale, Saisie, SaisieDate, Zone, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import type { Ton } from "@/lib/libelles";
@@ -170,6 +171,7 @@ export function CarteCarriere({
   agentId,
   peutModifier,
   departementId,
+  postesTenus,
   attente,
   apres,
 }: {
@@ -177,6 +179,8 @@ export function CarteCarriere({
   agentId: number;
   peutModifier: boolean;
   departementId?: number | null;
+  /** Les postes de chef qu'il tient : la retraite ou le décès les rend vacants (29/12/2026). */
+  postesTenus?: string[];
   /** Modifications de la fiche pas encore enregistrées : un événement rechargerait la fiche. */
   attente?: string | null;
   apres: () => void;
@@ -321,6 +325,7 @@ export function CarteCarriere({
               id={edition.id}
               depart={edition.saisie}
               departementId={departementId}
+              postesTenus={postesTenus}
               fermer={() => setEdition(null)}
               apres={() => {
                 setEdition(null);
@@ -521,6 +526,7 @@ function Edition({
   id,
   depart,
   departementId,
+  postesTenus,
   fermer,
   apres,
 }: {
@@ -530,6 +536,7 @@ function Edition({
   id: string | null;
   depart: Saisie;
   departementId?: number | null;
+  postesTenus?: string[];
   fermer: () => void;
   apres: () => void;
 }) {
@@ -542,6 +549,7 @@ function Edition({
   const t = dossier.types.find((x) => x.code === s.type);
   const rubriques = (t?.rubriques ?? []).map((r) => c.champs.find((x) => x.code === r.code)).filter((x): x is ChampFiche => !!x);
   const maj = (p: Partial<Saisie>) => setS((x) => ({ ...x, ...p }));
+  const partDefinitivement = s.reporter !== false && rubriques.some((r) => r.code === "POSITION") && ["RETRAITE", "DECEDE"].includes(String(s.nouveau.POSITION ?? ""));
 
   async function enregistrer() {
     setErreur(null);
@@ -646,6 +654,7 @@ function Edition({
           <input type="file" accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => setScan(e.target.files?.[0] ?? null)} className="text-[12px]" />
         </Champ>
       </div>
+      {partDefinitivement && <PosteLaisseVacant postes={postesTenus} />}
       {erreur && (
         <div className="mt-3">
           <Alerte>{erreur}</Alerte>

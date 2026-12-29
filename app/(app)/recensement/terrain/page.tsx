@@ -1,13 +1,13 @@
 "use client";
 
-import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcase, Building2, Check, ChevronLeft, ChevronRight, GraduationCap, IdCard, Link2, Loader2, Phone, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, ScanLine, Search, Send, Smartphone, Trash2, TriangleAlert, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
+import { Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, BellRing, Briefcase, Building2, Check, ChevronLeft, ChevronRight, GraduationCap, IdCard, Link2, Loader2, Phone, Network, CalendarDays, Camera, CheckCircle2, ChevronDown, ClipboardCheck, Clock, DoorOpen, FileText, MapPin, PenLine, Users, CloudOff, MapPinned, Download, Globe2, Plus, RefreshCw, ScanLine, Search, Send, Smartphone, Trash2, TriangleAlert, UserMinus, UserPlus, UserRound, Wifi, X } from "lucide-react";
 import Link from "next/link";
 import { AppareilPhoto } from "@/components/recensement/appareil-photo";
 import { dispositionsProches, GroupeDisposition, nomDeDisposition, type Disposition } from "@/components/recensement/disposition-terrain";
 import { FeuilleBas } from "@/components/recensement/feuille-bas";
 import { CaseFonction, enseigne, estChef, rangDeLaFonction, type LieuFonction } from "@/components/recensement/fonction-terrain";
 import { PROPOSITIONS_TERRAIN } from "@/components/recensement/propositions-terrain";
-import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
+import { aToucher, CaseOuvrir, ChoixAnnee, ChoixAToucher, ChoixDate, ChoixListe, DEJA_SCANNE, IconePiece, SaisieActe, SaisieReference, type EtatPiece } from "@/components/recensement/saisie-terrain";
 import { familleDiplome, propositionsDiplome, type Proposition } from "@/components/recensement/specialites-academiques";
 import { createPortal } from "react-dom";
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -108,7 +108,12 @@ interface Paquet {
   statuts: { code: string; libelle: string }[];
   /** aControler : ajouté par une équipe, effectif tout de suite, en attente de la décision du DG. */
   /** rang : 0 le responsable, 1 un directeur, 2 un chef de service, 3 un chef de bureau, 4 les collaborateurs (ordre du recensement). */
-  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null; uniteId?: number | null; /** Rattaché à une autre école, il travaille aussi ici. */ aussi?: boolean; /** Sa dernière nomination signée (« Directeur de CEG »). */ nomination?: { fonction: string; annee: string } | null }[];
+  agents: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown>; aControler?: boolean; constat?: ConstatAgent | null; rang?: number; piecesPrises?: string[]; /** Son unité (direction, service, bureau) quand il n'est pas dans la structure elle-même. */ unite?: string | null; uniteId?: number | null; /** Rattaché à une autre école, il travaille aussi ici. */ aussi?: boolean; /** Sa dernière nomination signée (« Directeur de CEG »). */ nomination?: { fonction: string; annee: string } | null; /** Celui qu'on fait venir d'ailleurs : les postes de chef qu'il y tient. */ dirige?: PosteTenu[] }[];
+}
+/** Un poste de chef (« Directeur d'école, EP Exemple ») et sa structure. */
+interface PosteTenu {
+  id: number;
+  poste: string;
 }
 /** Une unité de l'organigramme sous la structure, et ce que les équipes en ont dit (existe, n'existe pas). */
 interface UniteT {
@@ -284,6 +289,8 @@ interface Ligne {
   chef?: string;
   /** Sa dernière nomination signée, montrée à côté de sa fonction (19/12/2026). */
   nomination?: { fonction: string; annee: string } | null;
+  /** Venu d'ailleurs : les postes de chef qu'il y tient, vacants à l'envoi (29/12/2026). */
+  dirige?: PosteTenu[];
   /** Absent de nos bases : il part au contrôle puis à la décision du DG. */
   nouveau?: boolean;
   /** Ce que l'équipe constate (présent, absent ce jour, parti, inconnu ici…). */
@@ -456,16 +463,25 @@ function rechercherAnnuaire(q: string, dep: number | null, max: number): LigneAn
 /** La fiche complète d'un agent si son école est sur l'appareil (téléchargée avec le département). */
 function ficheLocale(id: number): Paquet["agents"][number] | null {
   for (const k of cles("ecole:")) {
-    const a = lire<Etat>(k)?.paquet.agents.find((x) => x.id === id);
-    if (a) return a;
+    const p = lire<Etat>(k)?.paquet;
+    const a = p?.agents.find((x) => x.id === id);
+    if (p && a) return avecSonPoste(p, a);
   }
   // Le reste du pays (base complète, en lecture)
   for (const k of cles("base:")) {
     if (!/^base:\d+$/.test(k)) continue;
-    const a = lire<PaquetBase>(k)?.agents.find((x) => x.id === id);
-    if (a) return a;
+    const p = lire<PaquetBase>(k);
+    const a = p?.agents.find((x) => x.id === id);
+    if (p && a) return avecSonPoste(p, a);
   }
   return null;
+}
+/** Le chef de l'école où il est (ou de son unité) : le poste qu'il laisse s'il vient ici. */
+function avecSonPoste(p: PaquetBase, a: Paquet["agents"][number]): Paquet["agents"][number] {
+  if (a.rang !== 0 || a.aussi) return a;
+  const u = a.uniteId ? p.unites?.find((x) => x.id === a.uniteId) : undefined;
+  const [id, poste, nom] = u ? [u.id, u.poste ?? POSTE_DU_TYPE[u.type] ?? "Chef de son unité", u.sigle || u.nom] : [p.ecole.id, p.ecole.posteResponsable, p.ecole.type && p.ecole.type !== "ETABLISSEMENT" ? p.ecole.sigle || p.ecole.nom : p.ecole.nom];
+  return { ...a, dirige: [{ id, poste: `${poste}, ${nom}` }] };
 }
 const PRESENCES: { code: Presence; libelle: string; ton: string }[] = [
   { code: "PRESENT", libelle: "Présent", ton: "text-marque-700" },
@@ -597,7 +613,8 @@ function nouvelleLigne(p: Paquet, a: Paquet["agents"][number], rattacher = false
   const cycleAilleurs = rattacher && valeurs.CYCLE && valeurs.CYCLE !== p.ecole.cycle && valeurs.FONCTION_STRUCTURE !== undefined ? valeurs.CYCLE : undefined;
   if (cycleAilleurs) valeurs.CYCLE = "";
   const chef = typeof a.donnees.FONCTION_STRUCTURE === "string" && a.donnees.FONCTION_STRUCTURE.trim() ? a.donnees.FONCTION_STRUCTURE.trim() : undefined;
-  return { cle: `a${a.id}`, agentId: a.id, rang: a.rang, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aussi: (!rattacher && a.aussi) || undefined, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [], chef, nomination: a.nomination ?? undefined, dispoBase: rattacher || a.aussi ? undefined : dispoDansLaBase(p, a), cycleAilleurs };
+  // (le chef d'une autre école n'est pas le responsable d'ici)
+  return { cle: `a${a.id}`, agentId: a.id, rang: rattacher ? undefined : a.rang, dirige: rattacher && a.dirige?.length ? a.dirige : undefined, statut: a.statut, statutOrigine: a.statut, valeurs, origine: rattacher ? {} : { ...valeurs }, rattacher, aussi: (!rattacher && a.aussi) || undefined, aControler: !!a.aControler, constat: rattacher ? null : (a.constat ?? null), piecesPrises: a.piecesPrises ?? [], chef, nomination: a.nomination ?? undefined, dispoBase: rattacher || a.aussi ? undefined : dispoDansLaBase(p, a), cycleAilleurs };
 }
 /**
  * « À la disposition de… » (28/12/2026) : le numéro de la DGRHAS ou de la DDEPPSA où il attend une
@@ -655,7 +672,22 @@ function chefDeSonUnite(ligne: Ligne, paquet: Paquet) {
   return u?.poste ?? (u && POSTE_DU_TYPE[u.type]) ?? "Chef de son unité";
 }
 /** Le chef s'en va (29/12/2026) : ce que devient son poste, dit avant l'envoi ; vide pour les autres agents. */
-const posteVacant = (paquet: Paquet, l: Ligne) => (l.rang === 0 && !l.aussi ? `Son poste (${chefDeSonUnite(l, paquet) ?? paquet.ecole.posteResponsable}) devient vacant.` : "");
+function posteVacant(paquet: Paquet, l: Ligne): string {
+  if (l.aussi) return "";
+  if (!l.rattacher) return l.rang === 0 ? `Son poste (${chefDeSonUnite(l, paquet) ?? paquet.ecole.posteResponsable}) devient vacant.` : "";
+  // Il vient d'ailleurs : le poste qu'il y tenait (pas celui d'une unité d'ici, il y est peut-être rangé ensuite)
+  const ici = new Set([paquet.ecole.id, ...(paquet.unites ?? []).map((u) => u.id)]);
+  const quittes = (l.dirige ?? []).filter((x) => !ici.has(x.id));
+  return quittes.length ? `Son ancien poste (${quittes.map((x) => x.poste).join(" ; ")}) devient vacant.` : "";
+}
+/** Rangé dans un autre bureau (29/12/2026), le chef laisse le sien ; pas s'il va dans une unité de la structure qu'il dirige. */
+function changeDePoste(paquet: Paquet, l: Ligne): boolean {
+  if (l.rattacher || l.bureau === undefined || l.agentId === null) return false;
+  const sien = unitesDesAgents(paquet.agents).get(l.agentId) ?? paquet.ecole.id;
+  const parent = new Map((paquet.unites ?? []).map((u) => [u.id, u.parentId]));
+  for (let x: number | undefined = l.bureau, i = 0; x !== undefined && i < 8; x = parent.get(x), i++) if (x === sien) return false;
+  return true;
+}
 function BadgeRang({ ligne, paquet }: { ligne: Ligne; paquet: Paquet }) {
   const rang = rangDe(ligne);
   if (rang === undefined || !RANGS[rang]) return null;
@@ -1359,6 +1391,14 @@ function photosGardees() {
   const s = new Set<string>();
   for (const k of cles("ecole:")) for (const l of lire<Etat>(k)?.lignes ?? []) for (const x of l.photos ?? []) s.add(x.cle);
   return s;
+}
+/**
+ * Ce qui est parti quitte le téléphone sans attendre la prochaine synchronisation (29/12/2026) : la mémoire
+ * se remplissait. La fiche reste, avec sa marque « déjà pris ». Deux passages, le temps que la fiche s'écrive.
+ */
+async function effacerPhotosParties() {
+  await nettoyerImages(photosGardees);
+  setTimeout(() => void nettoyerImages(photosGardees), 10_000);
 }
 /** Les vignettes déjà faites : quelques Ko chacune (la page entière, ouverte, en prend six mille). */
 const vignettes = new Map<string, string>();
@@ -2098,6 +2138,7 @@ async function envoyerTout(id: number): Promise<BilanEnvoi> {
     b.photos = r.faites.size;
     b.erreurs.push(...[...r.refus.values()].map((m) => `Photo : ${m}`));
     changerEtat(id, (x) => apresPhotos(x, r));
+    if (r.faites.size) void effacerPhotosParties();
     if (r.coupure) throw r.coupure;
   });
   b.erreurs.push(...refus);
@@ -5738,6 +5779,10 @@ function useDejaConnus(q: string, etat: Etat, enLigne: boolean, max = 4) {
 
 /** Où un agent d'ailleurs est mis : ici (« ICI »), aussi ici (« AUSSI »), ou à la disposition de cette structure (son numéro). */
 type OuLeMettre = "ICI" | "AUSSI" | number;
+/** La fiche d'un agent telle que la base la connaît maintenant, avec ses papiers déjà pris. */
+const ficheDuServeur = (id: number) => api.get<{ agent: Parameters<typeof nouvelleLigne>[1] }>(`/recensement/terrain/agent/${id}`).then((r) => r.agent);
+/** Le réseau traîne : on n'attend pas plus longtemps quand la fiche est aussi sur l'appareil. */
+const ATTENTE_FICHE = 4_000;
 /**
  * « C'est lui » : l'agent est déjà dans la base (souvent dans une autre école) ; sa fiche remplace la
  * ligne qu'on était en train de remplir. « Il travaille ici » (il arrive), « aussi ici » (deux écoles),
@@ -5749,17 +5794,23 @@ async function rattacherAgent(setEtat: (f: (e: Etat) => Etat) => void, remplacer
     setEtat((e) => ({ ...e, lignes: [{ ...marquer(e.paquet, nouvelleLigne(e.paquet, agent, true)), ...(remplacer ? { suiteDe: remplacer } : {}) }, ...e.lignes.filter((l) => l.cle !== remplacer)] }));
     return null;
   };
-  // Son école est sur l'appareil : sa fiche complète, sans réseau
+  // Avec le réseau, la base d'abord (29/12/2026) : elle dit ses papiers déjà pris par une autre équipe, et ce
+  // qui a changé depuis le téléchargement. Sans réseau, ou s'il traîne : la copie de l'appareil, si son école y est
   const locale = ficheLocale(id);
-  if (locale) return mettre(locale);
+  const demande = !navigator.onLine && (locale || hors) ? null : ficheDuServeur(id);
   try {
-    if (!navigator.onLine && hors) throw new Error("hors ligne");
-    const f = await api.get<{ agent: { id: number; nomComplet: string; statut: string; matricule: string | null; donnees: Record<string, unknown> } }>(`/recensement/terrain/agent/${id}`);
-    return mettre(f.agent);
+    if (!demande) throw new Error("hors ligne");
+    return mettre({ ...locale, ...(await (locale ? Promise.race([demande, new Promise<never>((_, non) => setTimeout(() => non(new Error("lent")), ATTENTE_FICHE))]) : demande)) });
   } catch (e) {
     // (fiche fusionnée ou supprimée depuis, ou trouvée avec le réseau et le réseau a coupé : rien
     // n'est ajouté, l'écran dit pourquoi ; toute la fiche se remplissait sinon pour rien)
     if (refusParServeur(e)) return (e as Error).message;
+    if (locale) {
+      mettre(locale);
+      // (la réponse arrive après : les marques « déjà pris » s'ajoutent, rien de ce qui est saisi ne change)
+      demande?.then((f) => setEtat((x) => ({ ...x, lignes: x.lignes.map((l) => (l.cle === `a${id}` && l.rattacher ? { ...l, piecesPrises: f.piecesPrises ?? l.piecesPrises } : l)) }))).catch(() => undefined);
+      return null;
+    }
     if (!hors) return "Le réseau a coupé : réessayez dans un instant.";
     // (tout ce que la liste nationale connaît : naissance, genre, grade, matricule)
     return mettre({
@@ -5799,7 +5850,7 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
               {l[3] ? ` · ${l[3]}` : ""}
             </span>
           </span>
-          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => rattacher(l[0], l[1], l)} aussi={() => void rattacher(l[0], l[1], l, "AUSSI")} attend={(id) => rattacher(l[0], l[1], l, id)} paquet={p} />
+          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => rattacher(l[0], l[1], l)} aussi={() => rattacher(l[0], l[1], l, "AUSSI")} attend={(id) => rattacher(l[0], l[1], l, id)} paquet={p} />
         </div>
       ))}
       {resultats.map((r) => (
@@ -5807,7 +5858,7 @@ function DejaConnus({ ligne, etat, setEtat, enLigne }: { ligne: Ligne; etat: Eta
           <span className="min-w-0 flex-1">
             <strong>{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
           </span>
-          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => rattacher(r.id, r.nomComplet)} aussi={() => void rattacher(r.id, r.nomComplet, undefined, "AUSSI")} attend={(id) => rattacher(r.id, r.nomComplet, undefined, id)} paquet={p} />
+          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => rattacher(r.id, r.nomComplet)} aussi={() => rattacher(r.id, r.nomComplet, undefined, "AUSSI")} attend={(id) => rattacher(r.id, r.nomComplet, undefined, id)} paquet={p} />
         </div>
       ))}
       {cherche && <p className="text-zinc-500">Recherche dans la base…</p>}
@@ -5840,7 +5891,7 @@ function TrouvesAilleurs({ q, etat, setEtat, enLigne, apres }: { q: string; etat
               {l[3] ? ` · ${l[3]}` : ""}
             </span>
           </span>
-          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => rattacher(l[0], l[1], l)} aussi={() => void rattacher(l[0], l[1], l, "AUSSI")} attend={(id) => rattacher(l[0], l[1], l, id)} paquet={p} />
+          <ChoixRattachement nom={l[1]} ailleurs={[l[2], l[8] ? nomDepartement(l[8]) : null].filter(Boolean).join(" · ") || null} ici={() => rattacher(l[0], l[1], l)} aussi={() => rattacher(l[0], l[1], l, "AUSSI")} attend={(id) => rattacher(l[0], l[1], l, id)} paquet={p} />
         </div>
       ))}
       {resultats.map((r) => (
@@ -5848,7 +5899,7 @@ function TrouvesAilleurs({ q, etat, setEtat, enLigne, apres }: { q: string; etat
           <span className="min-w-0 flex-1">
             <strong className="text-[14px]">{r.nomComplet}</strong> <span className="text-zinc-500">· {r.structureNom ?? "sans école"}{r.matricule ? ` · ${r.matricule}` : ""}</span>
           </span>
-          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => rattacher(r.id, r.nomComplet)} aussi={() => void rattacher(r.id, r.nomComplet, undefined, "AUSSI")} attend={(id) => rattacher(r.id, r.nomComplet, undefined, id)} paquet={p} />
+          <ChoixRattachement nom={r.nomComplet} ailleurs={r.structureNom} ici={() => rattacher(r.id, r.nomComplet)} aussi={() => rattacher(r.id, r.nomComplet, undefined, "AUSSI")} attend={(id) => rattacher(r.id, r.nomComplet, undefined, id)} paquet={p} />
         </div>
       ))}
       {cherche && <p className="px-1 text-zinc-500">Recherche dans la base…</p>}
@@ -6053,10 +6104,12 @@ function Retires({ lignes, setEtat }: { lignes: Ligne[]; setEtat: (f: (e: Etat) 
  * temps entre son école et celle-ci (sa fiche ne bouge pas), ou il n'a plus de poste et attend une
  * affectation (sa fiche passe à la DGRHAS ou à la DDEPPSA, 28/12/2026).
  */
-function ChoixRattachement({ ici, aussi, attend, paquet, nom, ailleurs }: { ici: () => void | Promise<void>; aussi: () => void; attend: (id: number) => void | Promise<void>; paquet: Paquet; nom: string; ailleurs: string | null }) {
+function ChoixRattachement({ ici, aussi, attend, paquet, nom, ailleurs }: { ici: () => Promise<void>; aussi: () => Promise<void>; attend: (id: number) => Promise<void>; paquet: Paquet; nom: string; ailleurs: string | null }) {
   // « Aussi ici » : on montre d'abord où il travaille déjà, puis Annuler ou Valider (18/12/2026)
   const [voir, setVoir] = useState(false);
   const [sansPoste, setSansPoste] = useState(false);
+  // (sa fiche arrive du serveur : le bouton tourne pendant ce temps)
+  const [arrive, setArrive] = useState(false);
   const dispositions = dispositionsDe(paquet);
   return (
     <span className="grid shrink-0 grid-cols-2 gap-2 sm:flex">
@@ -6067,7 +6120,7 @@ function ChoixRattachement({ ici, aussi, attend, paquet, nom, ailleurs }: { ici:
         Aussi ici (2 écoles)
       </Bouton>
       {dispositions.length > 0 && (
-        <Bouton variante="discret" className="col-span-2" onClick={() => setSansPoste(true)} title="Il n’a plus de poste (relevé de ses fonctions…) et attend une affectation">
+        <Bouton variante="discret" className="col-span-2" chargement={arrive} onClick={() => setSansPoste(true)} title="Il n’a plus de poste (relevé de ses fonctions…) et attend une affectation">
           À la disposition de…
         </Bouton>
       )}
@@ -6078,7 +6131,16 @@ function ChoixRattachement({ ici, aussi, attend, paquet, nom, ailleurs }: { ici:
               <div className="text-[15px] font-semibold text-encre">{nom}</div>
               <div className="text-[13px] text-zinc-500">{ailleurs ? `Il était à : ${ailleurs}` : "Aucune structure notée jusqu’ici"}</div>
             </div>
-            <GroupeDisposition liste={dispositions} departementId={paquet.ecole.departementId} actuel={null} choisir={(id) => (setSansPoste(false), void attend(id))} />
+            <GroupeDisposition
+              liste={dispositions}
+              departementId={paquet.ecole.departementId}
+              actuel={null}
+              choisir={(id) => {
+                setSansPoste(false);
+                setArrive(true);
+                void attend(id).finally(() => setArrive(false));
+              }}
+            />
           </div>
         </FeuilleBas>
       )}
@@ -6096,7 +6158,7 @@ function ChoixRattachement({ ici, aussi, attend, paquet, nom, ailleurs }: { ici:
             <p className="text-[13px] text-zinc-600">Il y reste. Il sera noté ici en plus (vacations, heures de cours…).</p>
             <div className="flex justify-end gap-2">
               <Bouton onClick={() => setVoir(false)}>Annuler</Bouton>
-              <Bouton variante="principal" onClick={() => (setVoir(false), aussi())}>
+              <Bouton variante="principal" onClick={() => aussi().finally(() => setVoir(false))}>
                 <CheckCircle2 /> Valider
               </Bouton>
             </div>
@@ -6485,13 +6547,19 @@ function PosteDeChef({ poste }: { poste: string }) {
  * le recrée pas. « C'est lui » le rattache à cette école ; « Ce n'est pas lui » le crée quand même.
  */
 function Semblables({ ligne, setEtat }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void }) {
-  const cestLui = (s: Semblable) =>
+  const cestLui = async (s: Semblable) => {
+    // Ses papiers déjà pris (29/12/2026) : pas ceux d'une ligne (l'acte du 2e enfant), saisie ici autrement
+    const connu = await ficheDuServeur(s.id).catch(() => ficheLocale(s.id));
+    const prises = (connu?.piecesPrises ?? []).filter((c) => !TABLEAU_DE[c.split(":")[0]]);
     setEtat((e) => ({
       ...e,
       lignes: e.lignes.map((l) =>
-        l.cle === ligne.cle ? { ...l, cle: `a${s.id}`, suiteDe: l.cle, agentId: s.id, nouveau: false, rattacher: true, statutOrigine: l.statut, origine: {}, semblables: undefined, erreur: undefined, forcer: false } : l,
+        l.cle === ligne.cle
+          ? { ...l, cle: `a${s.id}`, suiteDe: l.cle, agentId: s.id, nouveau: false, rattacher: true, dirige: connu?.dirige, piecesPrises: [...new Set([...(l.piecesPrises ?? []), ...prises])], statutOrigine: l.statut, origine: {}, semblables: undefined, erreur: undefined, forcer: false }
+          : l,
       ),
     }));
+  };
   const pasLui = () => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? { ...l, forcer: true, semblables: undefined, erreur: undefined } : l)) }));
   return (
     <div className="mt-1 w-full space-y-1 rounded-lg bg-or-50 p-2 text-[12px] text-or-800">
@@ -6671,7 +6739,7 @@ function FenetreMemePersonne({ ligne, etat, setEtat, fermer }: { ligne: Ligne; e
 }
 
 /** « Décédé » (19/12/2026) : la date du décès, saisie comme une date de naissance, et l'acte de décès à scanner (facultatif). */
-function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
+function FenetreDeces({ ligne, setEtat, fermer, paquet }: { ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void; paquet?: Paquet }) {
   const deja = ligne.photos?.find((x) => x.type === ACTE_DECES) ?? null;
   const [date, setDate] = useState(ligne.presence === "DECEDE" ? (ligne.dateDeces ?? "") : "");
   const [acte, setActe] = useState<DocumentScanne | PhotoPiece | null>(deja);
@@ -6679,6 +6747,7 @@ function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (
   const ne = /^\d{4}-\d{2}-\d{2}/.test(ligne.valeurs.DATE_NAISSANCE ?? "") ? ligne.valeurs.DATE_NAISSANCE.slice(0, 10) : "";
   const faux = date && date > new Date().toISOString().slice(0, 10) ? "Cette date est dans le futur." : date && ne && date < ne ? "Cette date est avant sa date de naissance." : null;
   const envoye = (ligne.piecesPrises ?? []).includes(ACTE_DECES);
+  const poste = paquet ? posteVacant(paquet, ligne) : "";
   const valider = () => {
     setEtat((e) => ({
       ...e,
@@ -6729,15 +6798,17 @@ function FenetreDeces({ ligne, setEtat, fermer }: { ligne: Ligne; setEtat: (f: (
               </button>
             </div>
           ) : (
-            <button type="button" onClick={() => setScan(true)} className="flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-zinc-300 text-[15px] font-medium text-marque-700 active:bg-marque-50">
-              <Camera className="size-5" /> {envoye ? "Acte déjà reçu : en scanner un autre" : "Scanner l’acte de décès"}
+            <button type="button" onClick={() => setScan(true)} className={cx("flex min-h-14 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[15px] font-medium active:bg-marque-50", envoye ? "bg-marque-50 text-marque-800 ring-1 ring-marque-200" : "border-2 border-dashed border-zinc-300 text-marque-700")}>
+              {envoye ? <CheckCircle2 className="size-5" /> : <Camera className="size-5" />} {envoye ? "Déjà scanné : reprendre" : "Scanner l’acte de décès"}
             </button>
           )}
         </div>
         <Bouton variante="principal" className="h-12 w-full text-[15px]" disabled={!date || !!faux} onClick={valider}>
           <CheckCircle2 /> {date ? "Valider" : "Choisissez d’abord la date"}
         </Bouton>
-        <p className="text-[12px] text-zinc-500">Sa fiche change quand la DGRHAS confirme le décès.</p>
+        <p className="text-[12px] text-zinc-500">
+          Sa fiche change quand la DGRHAS confirme le décès.{poste && <span className="block font-medium text-rouge-700">{poste.replace(" devient vacant.", " devient alors vacant.")}</span>}
+        </p>
       </div>
       {scan && (
         <Scanner
@@ -6763,7 +6834,7 @@ function ResumeConstat({ ligne, etat, setEtat, ouvrir, petit }: { ligne: Ligne; 
       {ligne.presence === "DECEDE" && (
         <div className={boite}>
           {ligne.dateDeces ? `Décédé le ${ligne.dateDeces.split("-").reverse().join("/")}` : "Date du décès non dite"}
-          {ligne.photos?.some((x) => x.type === ACTE_DECES) ? " · acte scanné" : ""} ·{" "}
+          {ligne.photos?.some((x) => x.type === ACTE_DECES) || ligne.piecesPrises?.includes(ACTE_DECES) ? " · acte scanné" : ""} ·{" "}
           <button type="button" className={lien} onClick={() => ouvrir("DECEDE")}>
             Modifier
           </button>
@@ -6820,7 +6891,7 @@ function ChoixPresence({ ligne, ecole, setEtat, idCase, auClavier }: { ligne: Li
       ))}
     </select>
     {etat && <ResumeConstat ligne={ligne} etat={etat} setEtat={setEtat} ouvrir={setFenetre} petit />}
-    {fenetre === "DECEDE" && <FenetreDeces ligne={ligne} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+    {fenetre === "DECEDE" && <FenetreDeces ligne={ligne} setEtat={setEtat} fermer={() => setFenetre(null)} paquet={etat?.paquet} />}
     {fenetre === "DOUBLON" && etat && <FenetreMemePersonne ligne={ligne} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
     {aConfirmer !== null && <ConfirmerConstat ligne={ligne} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} paquet={etat?.paquet} />}
     </>
@@ -6978,8 +7049,8 @@ function UniteAVerifier({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setE
   const change = ligne.bureau !== undefined || dispoAEnvoyer(ligne) !== undefined;
   // (il quitte la liste d'ici, sauf à la DGRHAS ou à la DDEPPSA où il attend)
   const ailleurs = dispo !== null && dispo !== paquet.ecole.id;
-  // (le constat « ne travaille plus ici » le dit déjà)
-  const poste = change && dispo !== null && ligne.presence !== "PARTI" && ligne.presence !== "INCONNU" ? posteVacant(paquet, ligne) : "";
+  // (le constat « ne travaille plus ici » le dit déjà ; venu d'ailleurs, c'est dit en tête de sa fiche)
+  const poste = !ligne.rattacher && (dispo !== null ? change : changeDePoste(paquet, ligne)) && ligne.presence !== "PARTI" && ligne.presence !== "INCONNU" ? posteVacant(paquet, ligne) : "";
   return (
     <>
       {!grande && !unites.length && dispo === null ? (
@@ -7223,7 +7294,7 @@ function PieceDeLigne({ titre, etat, scanne, setScanne }: { titre: string; etat:
           onClick={() => setScan(true)}
           className={cx("flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl text-[15px] font-medium", etat === "refuse" ? "bg-rouge-50 text-rouge-800 ring-1 ring-rouge-300" : etat ? "bg-marque-50 text-marque-800 ring-1 ring-marque-200" : "border-2 border-dashed border-marque-400 bg-marque-50/60 text-marque-700 active:bg-marque-100")}
         >
-          {etat && etat !== "refuse" ? <CheckCircle2 className="size-5" /> : <Camera className="size-5" />} {etat === "envoye" ? "Déjà reçu : reprendre" : etat === "refuse" ? "Refusé : reprendre" : etat ? "Déjà scanné : reprendre" : "Scanner"}
+          {etat && etat !== "refuse" ? <CheckCircle2 className="size-5" /> : <Camera className="size-5" />} {etat === "refuse" ? "Refusé : reprendre" : etat ? "Déjà scanné : reprendre" : "Scanner"}
         </button>
       )}
       {scan && (
@@ -7972,6 +8043,7 @@ const LigneGrille = memo(function LigneGrille({ l, r, p, setEtat, manques, enLig
           {l.aussi && <Badge ton="bleu">travaille aussi ici (2 écoles)</Badge>}
           <BadgeRang ligne={l} paquet={p} />
           <BadgeVu ligne={l} />
+          {l.rattacher && posteVacant(p, l) && <span className="text-[11px] font-medium text-rouge-700">{posteVacant(p, l).replace(" devient vacant.", " devient vacant à l’envoi.")}</span>}
           {memeNom && (
             <Badge ton="rouge" titre={MARQUE_HOMONYME}>
               même nom qu’une autre ligne
@@ -8202,8 +8274,12 @@ function FenetrePapier({ type, titre, ligne, setEtat, fermer }: { type: string; 
           <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[15px] text-rouge-800">Cette photo n’a pas pu être lue : reprenez-la.</p>
         ) : etat === "refuse" ? (
           <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[15px] text-rouge-800">Refusé à l’envoi : {pris?.erreur}</p>
+        ) : etat === "attente" ? (
+          <p className="text-[16px] text-encre">Déjà pris, pas encore envoyé. Si vous le reprenez, la nouvelle photo remplace celle-ci.</p>
         ) : etat ? (
-          <p className="text-[16px] text-encre">{etat === "attente" ? "Déjà pris, pas encore envoyé." : "Déjà pris et envoyé."} Si vous le reprenez, la nouvelle photo remplace celle-ci.</p>
+          <p className="flex items-center gap-2 rounded-xl bg-marque-50 px-3 py-3 text-[15px] text-marque-800">
+            <CheckCircle2 className="size-5 shrink-0" /> {type === "PHOTO" ? "Déjà prise : elle est dans la base. À refaire seulement si elle est mauvaise, la nouvelle la remplace." : DEJA_SCANNE}
+          </p>
         ) : (
           <p className="text-[17px] font-medium text-encre">Continuer vers la photo ?</p>
         )}
@@ -8243,8 +8319,10 @@ const demandeParLaListe = (code: string, p: Paquet, l: Ligne) =>
 const ICONES_PAPIERS: Record<string, React.ReactNode> = { PHOTO: <UserRound />, CNI: <IdCard /> };
 /**
  * Un papier à prendre, mis en évidence dans son volet (20/12/2026) : en pointillés verts tant qu'il
- * manque, plein dès qu'il est pris, en rouge s'il a été refusé. « tuile » : l'un à côté de l'autre, en
- * tête de l'identité.
+ * manque, plein dès qu'il est pris, en rouge s'il a été refusé. Déjà dans la base, pris par cette équipe ou
+ * une autre : la même marque verte que s'il venait d'être scanné ici (29/12/2026 : il était en gris, on le
+ * croyait à refaire) ; l'image, elle, n'est pas téléchargée. « tuile » : l'un à côté de l'autre, en tête de
+ * l'identité.
  */
 function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne: Ligne; setEtat: (f: (e: Etat) => Etat) => void; tuile?: boolean }) {
   const [ouverte, setOuverte] = useState(false);
@@ -8253,8 +8331,9 @@ function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne
   const attendu = papierAttendu(piece, ligne);
   const photo = piece.code === "PHOTO";
   const surUneLigne = prisSurUneLigne(piece.code, ligne);
+  const fait = etat === "attente" || etat === "envoye" || surUneLigne;
   const dire =
-    etat === "refuse" ? "Refusé : à reprendre" : etat === "attente" ? (tuile ? "Pris" : `${photo ? "Prise" : "Scanné"}${(pris?.pages ?? 1) > 1 ? ` (${pris?.pages} pages)` : ""} · part avec « Envoyer »`) : etat ? "Déjà reçu" : surUneLigne ? "Déjà scanné avec la promotion la plus récente" : !attendu ? "S’il en a un" : photo ? (tuile ? "À prendre" : "Touchez pour prendre la photo") : tuile ? "À scanner" : "Touchez pour scanner";
+    etat === "refuse" ? "Refusé : à reprendre" : etat === "attente" ? (tuile ? "Pris" : `${photo ? "Prise" : "Scanné"}${(pris?.pages ?? 1) > 1 ? ` (${pris?.pages} pages)` : ""} · part avec « Envoyer »`) : etat ? (photo ? "Déjà prise" : "Déjà scanné") : surUneLigne ? "Déjà scanné avec la promotion la plus récente" : !attendu ? "S’il en a un" : photo ? (tuile ? "À prendre" : "Touchez pour prendre la photo") : tuile ? "À scanner" : "Touchez pour scanner";
   const discret = !etat && !attendu && !surUneLigne;
   return (
     <>
@@ -8266,17 +8345,21 @@ function CartePapier({ piece, ligne, setEtat, tuile }: { piece: TypePiece; ligne
         className={cx(
           "flex w-full cursor-pointer items-center rounded-2xl border-2 transition-colors",
           tuile ? "min-h-30 flex-col justify-start gap-1.5 px-1.5 py-2.5 text-center" : "min-h-16 gap-3 px-3 py-2.5 text-left",
-          etat === "refuse" ? "border-rouge-400 bg-rouge-50" : etat === "attente" || surUneLigne ? "border-marque-600 bg-white" : etat ? "border-zinc-200 bg-zinc-50" : discret ? "border-dashed border-zinc-300 bg-white active:bg-zinc-100" : "border-dashed border-marque-500 bg-marque-50 active:bg-marque-100",
+          etat === "refuse" ? "border-rouge-400 bg-rouge-50" : fait ? "border-marque-600 bg-white" : discret ? "border-dashed border-zinc-300 bg-white active:bg-zinc-100" : "border-dashed border-marque-500 bg-marque-50 active:bg-marque-100",
         )}
       >
-        {pris && etat === "attente" ? (
+        {fait ? (
           <span className="relative shrink-0">
-            <ImagePapierPris petite cle={pris.cle} alt="" className="size-12 rounded-xl object-cover ring-1 ring-zinc-200" />
-            <CheckCircle2 className="absolute -right-1.5 -bottom-1.5 size-5 rounded-full bg-white text-marque-600" />
+            {pris ? (
+              <ImagePapierPris petite cle={pris.cle} alt="" className="size-12 rounded-xl object-cover ring-1 ring-zinc-200" />
+            ) : (
+              <span className="flex size-12 items-center justify-center rounded-xl bg-marque-50 text-marque-700 ring-1 ring-marque-200 [&>svg]:size-6">{ICONES_PAPIERS[piece.code] ?? <FileText />}</span>
+            )}
+            <CheckCircle2 className="absolute -right-2 -bottom-2 size-6 fill-marque-600 text-white" />
           </span>
         ) : (
-          <span className={cx("flex size-12 shrink-0 items-center justify-center rounded-xl [&>svg]:size-6", etat === "refuse" ? "bg-rouge-600 text-white" : etat || discret ? "bg-zinc-200/70 text-zinc-600" : "bg-marque-600 text-white")}>
-            {etat === "refuse" ? <TriangleAlert /> : etat || surUneLigne ? <CheckCircle2 /> : (ICONES_PAPIERS[piece.code] ?? <ScanLine />)}
+          <span className={cx("flex size-12 shrink-0 items-center justify-center rounded-xl [&>svg]:size-6", etat === "refuse" ? "bg-rouge-600 text-white" : discret ? "bg-zinc-200/70 text-zinc-600" : "bg-white text-marque-700 ring-1 ring-marque-400")}>
+            {etat === "refuse" ? <TriangleAlert /> : (ICONES_PAPIERS[piece.code] ?? <ScanLine />)}
           </span>
         )}
         <span className={cx("min-w-0", !tuile && "flex-1")}>
@@ -8957,6 +9040,7 @@ function EtapePresence({ l, etat, setEtat, homonyme, refus }: { l: Ligne; etat: 
           <BadgeRang ligne={l} paquet={p} />
           <BadgeVu ligne={l} />
         </div>
+        {l.rattacher && posteVacant(p, l) && <p className="text-[13px] font-medium text-rouge-700">{posteVacant(p, l).replace(" devient vacant.", " devient vacant à l’envoi.")}</p>}
         {homonyme && (
           <p className="rounded-xl bg-rouge-50 px-3 py-2 text-[13px] text-rouge-800">Une autre personne de la liste a le même nom. Si c’est la même, touchez « Même personne qu’une autre ligne » dans la fiche à garder.</p>
         )}
@@ -8982,7 +9066,7 @@ function EtapePresence({ l, etat, setEtat, homonyme, refus }: { l: Ligne; etat: 
             </div>
             <ResumeConstat ligne={l} etat={etat} setEtat={setEtat} ouvrir={setFenetre} />
             <Precision ligne={l} setEtat={setEtat} grande paquet={p} />
-            {fenetre === "DECEDE" && <FenetreDeces ligne={l} setEtat={setEtat} fermer={() => setFenetre(null)} />}
+            {fenetre === "DECEDE" && <FenetreDeces ligne={l} setEtat={setEtat} fermer={() => setFenetre(null)} paquet={p} />}
             {fenetre === "DOUBLON" && <FenetreMemePersonne ligne={l} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
             {aConfirmer !== null && <ConfirmerConstat ligne={l} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} paquet={p} />}
             <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />
