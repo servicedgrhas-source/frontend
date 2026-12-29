@@ -14,7 +14,7 @@ import { useSession } from "@/components/session";
 import { Alerte, Bouton, Carte, Chargement, EnTete, Liste, Saisie, Tableau, Vide, cx } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
-import { libelleRattachement } from "@/lib/structures";
+import { A_LA_DISPOSITION, libelleRattachement } from "@/lib/structures";
 import { CHOIX_CRITERES, CRITERES_LISTE, libelleCritere, type CritereListe } from "@/lib/criteres-agents";
 
 interface Ligne {
@@ -227,7 +227,16 @@ export function VueAgents() {
           <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-5">
             <Liste value={f.genre} onChange={(e) => aller({ genre: e.target.value })} vide="Hommes et femmes" options={CHOIX_CRITERES.genre} />
             <Liste value={f.categorie} onChange={(e) => aller({ categorie: e.target.value })} vide="Toutes les catégories" options={CHOIX_CRITERES.categorie} />
-            <Liste value={f.lieu} onChange={(e) => aller({ lieu: e.target.value })} vide="Tous les lieux de service" options={CHOIX_CRITERES.lieu} />
+            {/* Ceux qui n'ont plus de poste et attendent une affectation se retrouvent ici (28/12/2026) */}
+            <Liste
+              value={f.rattachement === A_LA_DISPOSITION ? A_LA_DISPOSITION : f.lieu}
+              onChange={(e) => {
+                const attend = e.target.value === A_LA_DISPOSITION;
+                aller({ lieu: attend ? "" : e.target.value, rattachement: attend ? A_LA_DISPOSITION : f.rattachement === A_LA_DISPOSITION ? "" : f.rattachement });
+              }}
+              vide="Tous les lieux de service"
+              options={[...CHOIX_CRITERES.lieu, { valeur: A_LA_DISPOSITION, libelle: "À la disposition, attend une affectation" }]}
+            />
             <Liste value={f.cycle} onChange={(e) => aller({ cycle: e.target.value })} vide="Tous les cycles" options={CHOIX_CRITERES.cycle} />
             <Liste value={f.matricule} onChange={(e) => aller({ matricule: e.target.value })} vide="Avec ou sans matricule" options={CHOIX_CRITERES.matricule} />
             <Liste value={f.typePersonnel} onChange={(e) => aller({ typePersonnel: e.target.value })} vide="Tous les types de personnel" options={CHOIX_CRITERES.typePersonnel} />

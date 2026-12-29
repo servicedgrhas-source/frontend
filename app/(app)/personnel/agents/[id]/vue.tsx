@@ -37,6 +37,7 @@ import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 import { reprendreSaisie } from "@/lib/reprise-saisie";
+import { A_LA_DISPOSITION } from "@/lib/structures";
 
 interface Fiche {
   parcours: EtapeStatut[];
@@ -574,10 +575,22 @@ function Formulaire({
                 établissement ci-dessus (ou voir Personnel › Lieu de service).
               </p>
             )}
-            {fiche?.structure?.aLaDisposition && structureId === String(fiche.structure.id) && (
+            {/* Sans poste, il attend une affectation (28/12/2026) ; ou son école n'est pas connue (15/12/2026) */}
+            {d.STATUT_ACTIVITE === A_LA_DISPOSITION ? (
               <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
-                À la disposition de la {fiche.structure.sigle || fiche.structure.nom} : son école n’est pas connue. Dès qu’elle l’est, choisissez-la ci-dessus.
+                {structureChoisie && ["DDEPPSA", "DGRHAS"].includes(structureChoisie.type)
+                  ? `À la disposition de la ${structureChoisie.sigle || structureChoisie.nom} : l’agent n’a plus de poste et attend une affectation. Quand il en a une, choisissez sa structure ci-dessus.`
+                  : structureChoisie && structureId !== String(a?.structureId ?? "")
+                    ? "L’agent a de nouveau un poste : « À la disposition » s’enlève de sa fiche quand vous enregistrez."
+                    : "Son statut d’activité dit « À la disposition » : choisissez ci-dessus la DGRHAS ou la DDEPPSA où il attend une affectation."}
               </p>
+            ) : (
+              fiche?.structure?.aLaDisposition &&
+              structureId === String(fiche.structure.id) && (
+                <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
+                  À la disposition de la {fiche.structure.sigle || fiche.structure.nom} : son école n’est pas connue. Dès qu’elle l’est, choisissez-la ci-dessus.
+                </p>
+              )
             )}
             {a?.lieuEcrit && structureId === String(a.structureId ?? "") && (
               <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">

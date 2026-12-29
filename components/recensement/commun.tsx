@@ -9,6 +9,7 @@ import { useApi } from "@/lib/api";
 import type { Role } from "@/lib/api";
 import { emailFaux, espacerTelephone, taperTelephone, telephoneFaux } from "@/lib/controles-saisie";
 import type { CycleDUnDiplome } from "@/lib/cycle-diplome";
+import { A_LA_DISPOSITION } from "@/lib/structures";
 
 /* ------------------------------ Configuration ------------------------------ */
 
@@ -199,8 +200,14 @@ export function conditionRemplie(cd: Condition | null, d: Record<string, unknown
   return vals.some((x) => cd.valeurs.includes(x));
 }
 
+/** Sans poste : vides, ces rubriques et ces pièces ne sont pas réclamées (mêmes listes que le serveur, valeurs.ts). */
+const SANS_OBJET_SANS_POSTE = {
+  champs: ["FONCTION_STRUCTURE", "NOTE_AFFECTATION", "DATE_PRISE_SERVICE", "PRESENCE_POSTE", "REFERENCE_PRESENCE", "INSPECTION"],
+  pieces: ["NOTE_AFFECTATION", "PRISE_SERVICE", "ATTESTATION_PRESENCE"],
+};
+
 export const obligatoire = (ch: ChampFiche, statut: string, d: Record<string, unknown>) =>
-  ch.obligatoirePour.includes(statut) && conditionRemplie(ch.si, d);
+  ch.obligatoirePour.includes(statut) && conditionRemplie(ch.si, d) && !(d.STATUT_ACTIVITE === A_LA_DISPOSITION && SANS_OBJET_SANS_POSTE.champs.includes(ch.code));
 
 export function nombreDe(v: unknown) {
   if (Array.isArray(v)) return v.length;
@@ -213,7 +220,7 @@ export function piecesAttendues(c: ConfigRecensement, statut: string, d: Record<
   return c.pieces
     .filter((p) => p.actif)
     .map((p) => {
-      const exigee = p.exigeePour.includes(statut) && conditionRemplie(p.si, d);
+      const exigee = p.exigeePour.includes(statut) && conditionRemplie(p.si, d) && !(d.STATUT_ACTIVITE === A_LA_DISPOSITION && SANS_OBJET_SANS_POSTE.pieces.includes(p.code));
       const nombre = p.nombreSelon ? nombreDe(d[p.nombreSelon]) : 1;
       return { piece: p, exigee: exigee && nombre > 0, nombre: exigee ? nombre : 0 };
     })

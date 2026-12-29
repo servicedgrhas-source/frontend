@@ -38,11 +38,15 @@ export const TYPES_STRUCTURE: Record<string, TypeStructure> = {
 const INCONNU = T("Structure", 9, Building, "bg-zinc-100 text-zinc-600", "bg-zinc-100 text-zinc-600");
 export const typeStructure = (t: string) => TYPES_STRUCTURE[t] ?? INCONNU;
 
+/** « Statut d'activité » de celui qui n'a plus de poste et attend une affectation (28/12/2026). */
+export const A_LA_DISPOSITION = "A_LA_DISPOSITION";
+
 /** Libellé d'une ligne « Où sont rattachées les fiches » (aussi dans la liste du personnel). */
 export function libelleRattachement(r: string) {
   if (r === "SANS_LIEU") return "Sans structure, mais un lieu de service est écrit sur la fiche";
   if (r === "SANS_RIEN") return "Sans structure et sans lieu de service écrit";
   if (r === "ETABLISSEMENT") return "Rattachées à une école (établissement scolaire)";
+  if (r === A_LA_DISPOSITION) return "Sans poste, à la disposition de la DGRHAS ou d’une DDEPPSA";
   return `Rattachées à : ${typeStructure(r).libelle.toLowerCase()}`;
 }
 

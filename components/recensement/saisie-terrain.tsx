@@ -64,7 +64,7 @@ function GrilleAnnees({ choisie, vue, depuis, choisir }: { choisie: number | nul
  * ouvre sa fenêtre (les jours du mois choisi, les 12 mois, les années). Seul l'affichage change : la
  * date s'enregistre comme avant, AAAA-MM-JJ, dès que les trois sont choisis.
  */
-export function ChoixDate({ valeur, maj, titre, commun, manque, change, naissance, enfant }: { valeur: string; maj: (v: string) => void; titre: string; commun?: Record<string, unknown>; manque?: boolean; change?: boolean; naissance?: boolean; enfant?: boolean }) {
+export function ChoixDate({ valeur, maj, titre, commun, manque, change, faux, naissance, enfant }: { valeur: string; maj: (v: string) => void; titre: string; commun?: Record<string, unknown>; manque?: boolean; change?: boolean; /** Refusée par le serveur : en rouge, même remplie. */ faux?: boolean; naissance?: boolean; enfant?: boolean }) {
   const [p, setP] = useState<MorceauxDate>(() => lireDate(valeur));
   const [vu, setVu] = useState(valeur);
   if (valeur !== vu) {
@@ -96,7 +96,7 @@ export function ChoixDate({ valeur, maj, titre, commun, manque, change, naissanc
       aria-label={`${titre} : ${libelle.toLowerCase()}`}
       className={cx(
         "flex h-11 min-w-0 cursor-pointer flex-col justify-center rounded-md border px-2 text-left leading-tight",
-        change ? "border-or-300 bg-or-50" : manque && !texte ? "border-2 border-rouge-500 bg-rouge-50" : "border-zinc-200 bg-white",
+        faux || (manque && !texte && !change) ? "border-2 border-rouge-500 bg-rouge-50" : change ? "border-or-300 bg-or-50" : "border-zinc-200 bg-white",
       )}
     >
       <span className="text-[10px] font-medium tracking-wide text-zinc-500 uppercase">{libelle}</span>
@@ -325,7 +325,7 @@ export function ChoixListe({ titre, valeur, maj, liste, classe, grande, commun, 
  * numéro : « commence ») : ce qui manque s'entoure en rouge une fois sorti des cases, sans rien
  * bloquer (23/12/2026).
  */
-export function SaisieReference({ valeur, maj, nature, titre, manque, change, commence, dateChoisie }: { valeur: string; maj: (v: string) => void; nature: string; titre: string; manque?: boolean; change?: boolean; commence?: boolean; dateChoisie?: (iso: string) => void }) {
+export function SaisieReference({ valeur, maj, nature, titre, manque, change, faux, commence, dateChoisie }: { valeur: string; maj: (v: string) => void; nature: string; titre: string; manque?: boolean; change?: boolean; /** Refusée par le serveur : en rouge, même remplie. */ faux?: boolean; commence?: boolean; dateChoisie?: (iso: string) => void }) {
   const [r, setR] = useState<Reference>(() => lireReference(valeur));
   const [vu, setVu] = useState(valeur);
   if (valeur !== vu) {
@@ -352,7 +352,7 @@ export function SaisieReference({ valeur, maj, nature, titre, manque, change, co
     } else poser({ numero: n });
   };
   const attendu = ecrireReference({ ...r, nature });
-  const bord = change ? "border-or-300 bg-or-50" : manque ? "border-2 border-rouge-500 bg-rouge-50" : "border-zinc-200 bg-white";
+  const bord = faux || (manque && !change) ? "border-2 border-rouge-500 bg-rouge-50" : change ? "border-or-300 bg-or-50" : "border-zinc-200 bg-white";
   const boite = (absent: boolean) => cx("flex h-11 items-stretch overflow-hidden rounded-md border focus-within:border-marque-500 focus-within:ring-2 focus-within:ring-marque-200", absent ? "border-2 border-rouge-500 bg-rouge-50" : bord);
   const frappe = { onFocus: () => setDedans(true), onBlur: () => setDedans(false) };
   const fixe = "flex shrink-0 items-center border-r border-zinc-200 bg-zinc-100 px-3 text-[15px] whitespace-nowrap text-zinc-600 select-none";
@@ -379,6 +379,7 @@ export function SaisieReference({ valeur, maj, nature, titre, manque, change, co
             titre={`${titre} : date`}
             change={change && !absents.includes("date")}
             manque={manque || absents.includes("date")}
+            faux={faux}
           />
         </div>
       </div>
