@@ -9,6 +9,7 @@ import { Alerte, Badge, Bouton, Carte, Chargement, Modale, Saisie, Vide, Zone, c
 import { api, qs, useApi } from "@/lib/api";
 import { CYCLES } from "@/lib/ecoles";
 import { peut } from "@/lib/libelles";
+import { posteEnClair, type PosteLaisse } from "@/lib/structures";
 
 /**
  * Tout ce qui se fait pendant le recensement passe au contrôle, écoles comme personnes (DG,
@@ -355,6 +356,8 @@ interface Signalement {
   par: string | null;
   le: string;
   retireVers: string | null;
+  /** Les postes de chef que son départ a rendus vacants (29/12/2026). */
+  postes?: PosteLaisse[];
   dateDeces: string | null;
   acteDeces: boolean;
   agent: FicheSignalee;
@@ -502,6 +505,11 @@ export function AgentsSignales({ campagne }: { campagne?: number } = {}) {
                     {g.observation && <div className="text-zinc-600">« {g.observation} »</div>}
                     {g.etat === "DECEDE" && <div className={g.acteDeces ? "text-marque-700" : "text-or-800"}>{g.acteDeces ? "Acte de décès dans sa fiche" : "Sans acte de décès"}</div>}
                     {g.retireVers && <div className="text-rouge-700">Retiré : à la disposition de la {g.retireVers}</div>}
+                    {g.postes?.map((p) => (
+                      <div key={p.id} className="text-or-700">
+                        Poste devenu vacant : <strong>{posteEnClair(p)}</strong>
+                      </div>
+                    ))}
                     <div className="text-[12px] text-zinc-400">
                       {g.par ?? "auteur inconnu"}, le {quand(g.le)}
                     </div>
@@ -519,7 +527,7 @@ export function AgentsSignales({ campagne }: { campagne?: number } = {}) {
                           onClick={() =>
                             setQuestion({
                               titre: "Annuler le retrait ?",
-                              texte: `${g.nomComplet} revient dans « ${g.ecole} ».`,
+                              texte: `${g.nomComplet} revient dans « ${g.ecole} »${g.postes?.length ? ` et retrouve son poste (${g.postes.map((p) => p.poste).join(", ")})` : ""}.`,
                               bouton: "Annuler le retrait",
                               faire: () =>
                                 agir(async () => {

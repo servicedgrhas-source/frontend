@@ -294,6 +294,15 @@ function decrireBase(e: Entree, refs: Referentiels, parametres: Record<string, s
       return { titre: "Organigramme : structure modifiée", icone: Settings, ton: "jaune", texte: [d.sigle, d.nom].filter(Boolean).map(String).join(" · ") };
     case "STRUCTURE_DEPLACEE":
       return { titre: `Organigramme : structure ${d.sens === "haut" ? "montée" : "descendue"} d’un rang`, icone: Settings, ton: "jaune", texte: String(d.sigle ?? "") };
+    case "STRUCTURE_POSTE_VACANT":
+      return {
+        titre: "Organigramme : poste devenu vacant",
+        icone: UserPen,
+        ton: "jaune",
+        texte: `${String(d.poste ?? "")}, ${String(d.sigle ?? "")} : ${String(d.responsable ?? "")}${d.motif === "DISPOSITION" ? " est à la disposition" : d.motif === "INCONNU" ? ", personne n’y connaît ce nom" : " n’y travaille plus"}`,
+      };
+    case "STRUCTURE_POSTE_RENDU":
+      return { titre: "Organigramme : poste rendu à son chef", icone: UserPen, ton: "vert", texte: `${String(d.poste ?? "")}, ${String(d.sigle ?? "")} : ${String(d.responsable ?? "")}` };
     case "STRUCTURE_SUPPRIMEE":
       return { titre: "Organigramme : structure supprimée", icone: Trash2, ton: "rouge", texte: String(d.sigle ?? "") };
     case "TYPE_PRESTATION_MODIFIE":

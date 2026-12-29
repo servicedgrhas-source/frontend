@@ -335,6 +335,8 @@ interface Ligne {
   dispo?: number | null;
   /** … dans la base (ou déjà envoyé) : là où il attend. */
   dispoBase?: number;
+  /** Son bureau et sa fonction avant d'être mis à la disposition : remis s'il y revient (29/12/2026). */
+  quitte?: { unite: number; fonction: string };
   /** Venu d'une autre structure : le cycle où il travaillait (il ne vaut plus ici, sauf s'il attend une affectation). */
   cycleAilleurs?: string;
   /**
@@ -619,12 +621,21 @@ function valeursSelon(l: Ligne, attend: boolean): Record<string, string> {
   return v;
 }
 /** À la disposition de la DGRHAS ou d'une DDEPPSA : ni bureau, ni fonction ici. */
-const aLaDispositionDe = (l: Ligne, id: number): Ligne => ({ ...l, dispo: id === l.dispoBase ? undefined : id, bureau: undefined, valeurs: valeursSelon(l, true) });
+function aLaDispositionDe(p: Paquet, l: Ligne, id: number): Ligne {
+  const quitte = dispoDe(l) === null && l.agentId !== null && !l.rattacher ? { unite: bureauDe(p, l), fonction: l.valeurs.FONCTION_STRUCTURE ?? "" } : l.quitte;
+  const suite = { ...l, bureau: undefined, quitte, valeurs: valeursSelon(l, true) };
+  if (id !== l.dispoBase) return { ...suite, dispo: id };
+  // (il y est déjà dans la base, sans fonction : celle remise ici entre-temps ne part pas)
+  return { ...suite, dispo: undefined, valeurs: "FONCTION_STRUCTURE" in l.valeurs ? { ...suite.valeurs, FONCTION_STRUCTURE: l.origine.FONCTION_STRUCTURE ?? "" } : suite.valeurs };
+}
 /** Il a un poste ici : dans ce bureau, ou dans la structure elle-même. */
 function avecPoste(p: Paquet, l: Ligne, unite: number): Ligne {
   const attendait = l.dispoBase !== undefined;
   const avant = l.bureauEnvoye ?? (l.agentId === null ? undefined : unitesDesAgents(p.agents).get(l.agentId)) ?? p.ecole.id;
-  return { ...l, dispo: attendait ? null : undefined, bureau: attendait || unite !== avant ? unite : undefined, valeurs: valeursSelon(l, false) };
+  const valeurs = valeursSelon(l, false);
+  // Remis là où il était : sa fonction d'avant revient, le chef retrouve son poste (29/12/2026)
+  const remise = attendait && l.quitte?.unite === unite && valeurs.FONCTION_STRUCTURE === "" ? l.quitte.fonction : "";
+  return { ...l, dispo: attendait ? null : undefined, bureau: attendait || unite !== avant ? unite : undefined, valeurs: remise ? { ...valeurs, FONCTION_STRUCTURE: remise } : valeurs };
 }
 /** Sa fonction ici (aucune pour celui qui est « à la disposition »). */
 const fonctionIci = (l: Ligne) => (dispoDe(l) === null ? l.valeurs.FONCTION_STRUCTURE : "") || "";
@@ -643,6 +654,8 @@ function chefDeSonUnite(ligne: Ligne, paquet: Paquet) {
   const u = (paquet.unites ?? []).find((x) => x.id === id);
   return u?.poste ?? (u && POSTE_DU_TYPE[u.type]) ?? "Chef de son unité";
 }
+/** Le chef s'en va (29/12/2026) : ce que devient son poste, dit avant l'envoi ; vide pour les autres agents. */
+const posteVacant = (paquet: Paquet, l: Ligne) => (l.rang === 0 && !l.aussi ? `Son poste (${chefDeSonUnite(l, paquet) ?? paquet.ecole.posteResponsable}) devient vacant.` : "");
 function BadgeRang({ ligne, paquet }: { ligne: Ligne; paquet: Paquet }) {
   const rang = rangDe(ligne);
   if (rang === undefined || !RANGS[rang]) return null;
@@ -4773,7 +4786,7 @@ function TravailEcole({ id, enLigne, retour }: { id: number; enLigne: boolean; r
             </div>
           )}
           {aRetirer ? (
-            <ChoixRetrait lignes={etat.lignes.filter(peutSeRetirer)} choisis={aRetirer} setChoisis={setARetirer} setEtat={setEtat} laStructure={laStructure} />
+            <ChoixRetrait lignes={etat.lignes.filter(peutSeRetirer)} choisis={aRetirer} setChoisis={setARetirer} setEtat={setEtat} laStructure={laStructure} paquet={p} />
           ) : !etat.lignes.length ? (
             <Vide>Aucun agent rattaché à {laStructure} dans nos bases : ajoutez-les ci-dessus.</Vide>
           ) : !listeVue.length ? (
@@ -5565,7 +5578,7 @@ function ChoixResponsable({ etat, poste, valeur, taper, choisir, creerFiche }: {
         value={texte}
         // Ce qui est tapé (ou effacé) est gardé tout de suite : en revenant, la case est comme on l'a laissée (18/12/2026)
         onChange={(e) => (setQ(e.target.value), taper(e.target.value))}
-        placeholder={etat.paquet.ecole.responsable ? `Dans la base : ${etat.paquet.ecole.responsable}` : "Tapez quelques lettres de son nom"}
+        placeholder={etat.paquet.ecole.responsable ? `Dans la base : ${etat.paquet.ecole.responsable}` : "Poste vacant : tapez son nom"}
       />
       {assez && (
         <ul className="mt-1 overflow-hidden rounded-xl bg-white ring-1 ring-zinc-200">
@@ -5731,9 +5744,9 @@ type OuLeMettre = "ICI" | "AUSSI" | number;
  * ou « à la disposition de… » : il n'a plus de poste (28/12/2026).
  */
 async function rattacherAgent(setEtat: (f: (e: Etat) => Etat) => void, remplacer: string, id: number, hors?: LigneAnnuaire, ou: OuLeMettre = "ICI"): Promise<string | null> {
-  const marquer = (l: Ligne): Ligne => (ou === "AUSSI" ? { ...l, aussi: true, presence: "AUSSI_ICI", presenceLe: new Date().toISOString() } : ou === "ICI" ? l : aLaDispositionDe(l, ou));
+  const marquer = (p: Paquet, l: Ligne): Ligne => (ou === "AUSSI" ? { ...l, aussi: true, presence: "AUSSI_ICI", presenceLe: new Date().toISOString() } : ou === "ICI" ? l : aLaDispositionDe(p, l, ou));
   const mettre = (agent: Parameters<typeof nouvelleLigne>[1]) => {
-    setEtat((e) => ({ ...e, lignes: [{ ...marquer(nouvelleLigne(e.paquet, agent, true)), ...(remplacer ? { suiteDe: remplacer } : {}) }, ...e.lignes.filter((l) => l.cle !== remplacer)] }));
+    setEtat((e) => ({ ...e, lignes: [{ ...marquer(e.paquet, nouvelleLigne(e.paquet, agent, true)), ...(remplacer ? { suiteDe: remplacer } : {}) }, ...e.lignes.filter((l) => l.cle !== remplacer)] }));
     return null;
   };
   // Son école est sur l'appareil : sa fiche complète, sans réseau
@@ -5926,7 +5939,7 @@ const quiEst = (l: Ligne) => {
 };
 
 /** « Retirer des agents » : on coche (la ligne ou la case), puis le bouton rouge « Retirer ». */
-function ChoixRetrait({ lignes, choisis, setChoisis, setEtat, laStructure }: { lignes: Ligne[]; choisis: Set<string>; setChoisis: (s: Set<string> | null) => void; setEtat: (f: (e: Etat) => Etat) => void; laStructure: string }) {
+function ChoixRetrait({ lignes, choisis, setChoisis, setEtat, laStructure, paquet }: { lignes: Ligne[]; choisis: Set<string>; setChoisis: (s: Set<string> | null) => void; setEtat: (f: (e: Etat) => Etat) => void; laStructure: string; paquet: Paquet }) {
   const [motif, setMotif] = useState<"PARTI" | "INCONNU" | null>(null);
   const [confirmer, setConfirmer] = useState(false);
   const [q, setQ] = useState("");
@@ -5937,6 +5950,7 @@ function ChoixRetrait({ lignes, choisis, setChoisis, setEtat, laStructure }: { l
     setChoisis(n);
   };
   const vues = q.trim().length >= 2 ? chercher(q, lignes.map((l) => ({ item: l, prepare: preparer(l.valeurs.NOMS_PRENOMS ?? "") })), 50).map((x) => x.item) : lignes;
+  const chefs = lignes.filter((l) => choisis.has(l.cle) && posteVacant(paquet, l));
   const retirerChoisis = () => {
     if (!motif) return;
     const texte = MOTIFS_RETRAIT.find((m) => m.code === motif)!.libelle;
@@ -5993,6 +6007,11 @@ function ChoixRetrait({ lignes, choisis, setChoisis, setEtat, laStructure }: { l
             {lignes.some((l) => choisis.has(l.cle) && !l.aussi) && (
               <p className="text-[12px] text-zinc-500">À l’envoi, ils passent « à la disposition » de la DDEPPSA de leur département (de la DGRHAS pour l’administration centrale). La DGRHAS peut annuler.</p>
             )}
+            {chefs.map((l) => (
+              <p key={l.cle} className="font-medium text-rouge-700">
+                {l.valeurs.NOMS_PRENOMS || "?"} : {posteVacant(paquet, l).replace("Son", "son")}
+              </p>
+            ))}
             {lignes.some((l) => choisis.has(l.cle) && l.aussi) && <p className="text-[12px] text-zinc-500">Celui qui « travaille aussi ici » garde son école : il quitte seulement cette liste.</p>}
             <div className="flex justify-end gap-2">
               <Bouton onClick={() => setConfirmer(false)}>Non</Bouton>
@@ -6505,7 +6524,7 @@ const releve = (l: Ligne) => l.presence === "PARTI" && /^\s*relev[ée]e? de ses 
 function suiteDuMotif(p: Paquet, avant: Ligne, apres: Ligne): Ligne {
   if (releve(avant) === releve(apres)) return apres;
   const d = dispositionHabituelle(p);
-  if (releve(apres)) return d && dispoDe(apres) === null ? aLaDispositionDe(apres, d.id) : apres;
+  if (releve(apres)) return d && dispoDe(apres) === null ? aLaDispositionDe(p, apres, d.id) : apres;
   return apres.dispo === undefined ? apres : avecPoste(p, apres, bureauDe(p, apres));
 }
 const ecrirePresence = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, v: Presence | "") =>
@@ -6529,11 +6548,12 @@ const SENS_CONSTAT: Partial<Record<Presence, string>> = {
  * Chaque constat se confirme avant d'être noté (21/12/2026, demande de la DGRHAS) : un toucher de
  * travers ne sort personne de la liste. « Décédé » et « Même personne » ont déjà leur propre fenêtre.
  */
-function ConfirmerConstat({ ligne, choix, setEtat, fermer }: { ligne: Ligne; choix: Presence | ""; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void }) {
+function ConfirmerConstat({ ligne, choix, setEtat, fermer, paquet }: { ligne: Ligne; choix: Presence | ""; setEtat: (f: (e: Etat) => Etat) => void; fermer: () => void; paquet?: Paquet }) {
   const libelle = choix ? libellePresence(choix) : "";
   const avant = ligne.presence ? libellePresence(ligne.presence) : "";
   const qui = quiEst(ligne);
   const rouge = !choix || choix === "PARTI" || choix === "INCONNU";
+  const poste = choix && rouge && paquet ? posteVacant(paquet, ligne) : "";
   const noter = () => {
     ecrirePresence(setEtat, ligne.cle, choix);
     fermer();
@@ -6546,6 +6566,7 @@ function ConfirmerConstat({ ligne, choix, setEtat, fermer }: { ligne: Ligne; cho
           {qui && <div className="text-[13px] text-zinc-500">{qui}</div>}
         </div>
         <p className={cx(rouge ? "text-rouge-800" : "text-zinc-700")}>{choix ? SENS_CONSTAT[choix] : `« ${avant} » sera effacé : il faudra choisir à nouveau.`}</p>
+        {poste && <p className="font-semibold text-rouge-800">{poste}</p>}
         {choix && avant && avant !== libelle && <p className="text-[13px] text-zinc-500">Cela remplace « {avant} ».</p>}
         <div className="grid grid-cols-2 gap-2">
           <Bouton className="h-12 px-2 text-[15px] whitespace-nowrap" onClick={fermer}>
@@ -6801,7 +6822,7 @@ function ChoixPresence({ ligne, ecole, setEtat, idCase, auClavier }: { ligne: Li
     {etat && <ResumeConstat ligne={ligne} etat={etat} setEtat={setEtat} ouvrir={setFenetre} petit />}
     {fenetre === "DECEDE" && <FenetreDeces ligne={ligne} setEtat={setEtat} fermer={() => setFenetre(null)} />}
     {fenetre === "DOUBLON" && etat && <FenetreMemePersonne ligne={ligne} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
-    {aConfirmer !== null && <ConfirmerConstat ligne={ligne} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} />}
+    {aConfirmer !== null && <ConfirmerConstat ligne={ligne} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} paquet={etat?.paquet} />}
     </>
   );
 }
@@ -6814,6 +6835,7 @@ function Precision({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setEtat: 
   const ecrire = (v: string) => setEtat((e) => ({ ...e, lignes: e.lignes.map((l) => (l.cle === ligne.cle ? suiteDuMotif(e.paquet, l, { ...l, observation: v }) : l)) }));
   const id = `motifs-${ligne.presence}`;
   const dispo = dispoDe(ligne);
+  const poste = posteVacant(paquet, ligne);
   return (
     <div className={cx(grande ? "mt-2 space-y-1.5" : "mt-1")}>
       {grande && !!motifs.length && (
@@ -6842,10 +6864,12 @@ function Precision({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setEtat: 
       {(ligne.presence === "PARTI" || ligne.presence === "INCONNU") && (
         <p className={cx("text-rouge-700", grande ? "text-[13px]" : "text-[11px]")}>
           {!grande
-            ? "Retiré d’ici à l’envoi."
-            : dispo !== null
-              ? `À l’envoi, il est retiré d’ici : ${nomDispo(paquet, dispo).replace("À la", "à la")}, il attend une affectation. La DGRHAS peut annuler.`
-              : "À l’envoi, il est retiré d’ici : il passe « à la disposition » de la DDEPPSA de son département (de la DGRHAS pour l’administration centrale). La DGRHAS peut annuler."}
+            ? `Retiré d’ici à l’envoi.${poste && " Son poste devient vacant."}`
+            : `À l’envoi, il est retiré d’ici : ${
+                dispo !== null
+                  ? `${nomDispo(paquet, dispo).replace("À la", "à la")}, il attend une affectation.`
+                  : "il passe « à la disposition » de la DDEPPSA de son département (de la DGRHAS pour l’administration centrale)."
+              }${poste && ` ${poste}`} La DGRHAS peut annuler.`}
         </p>
       )}
     </div>
@@ -6954,6 +6978,8 @@ function UniteAVerifier({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setE
   const change = ligne.bureau !== undefined || dispoAEnvoyer(ligne) !== undefined;
   // (il quitte la liste d'ici, sauf à la DGRHAS ou à la DDEPPSA où il attend)
   const ailleurs = dispo !== null && dispo !== paquet.ecole.id;
+  // (le constat « ne travaille plus ici » le dit déjà)
+  const poste = change && dispo !== null && ligne.presence !== "PARTI" && ligne.presence !== "INCONNU" ? posteVacant(paquet, ligne) : "";
   return (
     <>
       {!grande && !unites.length && dispo === null ? (
@@ -6968,6 +6994,7 @@ function UniteAVerifier({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setE
           <span className={cx("block text-zinc-500", grande ? "text-[12px]" : "text-[10px]")}>{dispo !== null ? "Sans poste, attend une affectation" : unites.length ? "Son bureau" : "Où il travaille"}</span>
           <span className={cx("line-clamp-2 block leading-snug font-medium", dispo === null ? "text-encre" : "text-or-800", grande ? "text-[15px]" : "text-[12px]")}>{dispo !== null ? nomDispo(paquet, dispo) : unites.length ? nomBureau(paquet, actuel!) : laStructure}</span>
           {change && <span className={cx("block text-or-700", grande ? "text-[12px]" : "text-[10px]")}>changé : part avec « Envoyer »{grande && ailleurs ? ", sa fiche passe alors là-bas" : ""}</span>}
+          {poste && <span className={cx("block font-medium text-rouge-700", grande ? "text-[13px]" : "text-[10px]")}>{poste}</span>}
         </span>
         <button type="button" onClick={() => setOuvert(true)} className={cx("shrink-0 cursor-pointer rounded-lg bg-white font-semibold text-marque-700 ring-1 ring-zinc-200 active:bg-zinc-100", grande ? "h-10 px-3 text-[14px]" : "h-7 px-2 text-[12px]")}>
           Changer
@@ -6980,7 +7007,7 @@ function UniteAVerifier({ ligne, setEtat, grande, paquet }: { ligne: Ligne; setE
             <p className="text-[13px] text-zinc-600">Touchez {unites.length ? "le bureau où il travaille vraiment : il y est rangé" : "là où il est vraiment : sa fiche y est rangée"} dès l’envoi.</p>
             {ordre.length > 8 && <Saisie className="h-11 w-full text-[16px]" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Chercher un bureau : « solde », « courrier »…" aria-label="Chercher un bureau" />}
             {!trouves && <ul className="-mx-4 border-t border-zinc-100">{ligneChoix(paquet.ecole.id, unites.length ? `${laStructure}, sans bureau` : laStructure, unites.length ? "directement à la structure" : "il y travaille", 0)}</ul>}
-            {trouvees.length > 0 && <GroupeDisposition key={trouves ? "trouvees" : "toutes"} liste={trouvees} departementId={paquet.ecole.departementId} actuel={dispo} choisir={(id) => ranger((_e, l) => aLaDispositionDe(l, id))} deplie={!!trouves} />}
+            {trouvees.length > 0 && <GroupeDisposition key={trouves ? "trouvees" : "toutes"} liste={trouvees} departementId={paquet.ecole.departementId} actuel={dispo} choisir={(id) => ranger((e, l) => aLaDispositionDe(e.paquet, l, id))} deplie={!!trouves} />}
             <ul className={cx("-mx-4", liste.length > 0 && "border-t border-zinc-100")}>
               {liste.map(({ u, prof }) => ligneChoix(u.id, u.sigle || u.nom, u.sigle ? u.nom : typeStructure(u.type ?? "").libelle, prof))}
               {trouves && !liste.length && !trouvees.length && <li className="px-4 py-3 text-[14px] text-zinc-500">Aucun bureau ne ressemble à « {q.trim()} ». Il manque ? Ajoutez-le dans l’organigramme.</li>}
@@ -7705,7 +7732,7 @@ const ecrireCase = (setEtat: (f: (e: Etat) => Etat) => void, cle: string, code: 
       if (code === "STATUT_ACTIVITE" && !l.aussi && (v === A_LA_DISPOSITION) !== (dispoDe(l) !== null)) {
         const d = dispositionHabituelle(e.paquet);
         const suite = { ...l, erreur: undefined, valeurs };
-        return v !== A_LA_DISPOSITION ? avecPoste(e.paquet, suite, bureauDe(e.paquet, l)) : d ? aLaDispositionDe(suite, d.id) : suite;
+        return v !== A_LA_DISPOSITION ? avecPoste(e.paquet, suite, bureauDe(e.paquet, l)) : d ? aLaDispositionDe(e.paquet, suite, d.id) : suite;
       }
       // Le nombre d'enfants suit la liste, sans jamais écraser un nombre tapé plus grand (18/12/2026 :
       // « 5 » tapé, un seul enfant écrit, on voyait 1). Il ne redescend que s'il suivait déjà la liste.
@@ -8957,7 +8984,7 @@ function EtapePresence({ l, etat, setEtat, homonyme, refus }: { l: Ligne; etat: 
             <Precision ligne={l} setEtat={setEtat} grande paquet={p} />
             {fenetre === "DECEDE" && <FenetreDeces ligne={l} setEtat={setEtat} fermer={() => setFenetre(null)} />}
             {fenetre === "DOUBLON" && <FenetreMemePersonne ligne={l} etat={etat} setEtat={setEtat} fermer={() => setFenetre(null)} />}
-            {aConfirmer !== null && <ConfirmerConstat ligne={l} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} />}
+            {aConfirmer !== null && <ConfirmerConstat ligne={l} choix={aConfirmer} setEtat={setEtat} fermer={() => setAConfirmer(null)} paquet={p} />}
             <UniteAVerifier ligne={l} setEtat={setEtat} grande paquet={p} />
           </div>
         )}

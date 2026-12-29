@@ -7,6 +7,7 @@ import { peutControlerAjout } from "@/components/recensement/commun";
 import { useSession } from "@/components/session";
 import { Alerte, Annonce, Bouton, Carte, Champ, Chargement, Modale, Progression, Saisie, Vide, Zone } from "@/components/ui";
 import { api, qs, useApi } from "@/lib/api";
+import { posteEnClair, type PosteLaisse } from "@/lib/structures";
 
 interface Modification {
   id: number;
@@ -22,6 +23,8 @@ interface Modification {
   /** Le recensement pendant lequel la modification a été faite. */
   campagne: string | null;
   champs: { code: string; libelle: string; avant: string; apres: string }[];
+  /** Mis à la disposition : les postes de chef qu'il a laissés vacants (29/12/2026). */
+  postes?: PosteLaisse[];
 }
 
 export interface ReponseModifications {
@@ -220,6 +223,12 @@ export function ControleModifications({ campagne }: { campagne?: number } = {}) 
                     <span className="text-zinc-500"> · le {quand(m.faiteLe)}</span>
                     {m.campagne && <span className="ml-2 rounded-full bg-marque-50 px-2 py-0.5 text-[11px] text-marque-700 ring-1 ring-marque-100">{m.campagne}</span>}
                   </p>
+                  {m.postes?.map((p) => (
+                    <p key={p.id} className="mt-1 text-[13px] text-or-700">
+                      Poste devenu vacant : <strong>{posteEnClair(p)}</strong>.{" "}
+                      {p.motif === "DISPOSITION" ? "« Rejeter » le lui rend." : "Pour le lui rendre : « Annuler le retrait », dans « Agents signalés par les équipes »."}
+                    </p>
+                  ))}
                   {m.proposition && (
                     <div className="mt-1 rounded-xl bg-sky-50 px-3 py-1.5 text-[12px] text-sky-800 ring-1 ring-sky-100">
                       <strong>Proposition, pas encore dans la fiche</strong>

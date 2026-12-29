@@ -6,11 +6,12 @@ import { useParams } from "next/navigation";
 import { useSession } from "@/components/session";
 import { BandeauPhoto } from "@/components/photo";
 import { SituationBesoins } from "@/components/structures/besoins-administratifs";
+import { PourquoiVacant } from "@/components/structures/pourquoi-vacant";
 import { Alerte, Badge, Bouton, Carte, Chargement, EnTete, Tableau, Vide, cx } from "@/components/ui";
 import { useApi } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
-import { typeStructure } from "@/lib/structures";
+import { type DepartDuChef, typeStructure } from "@/lib/structures";
 
 interface Detail {
   structure: {
@@ -22,6 +23,8 @@ interface Detail {
     posteResponsable: string;
     responsable: { id: number; nomComplet: string } | null;
     responsableInterim: boolean;
+    /** Le poste est vacant : qui l'a laissé. */
+    depart?: DepartDuChef | null;
     /** Date de la photo du bandeau ; null : pas de photo. */
     photoLe: string | null;
   };
@@ -112,6 +115,11 @@ export default function FicheStructure() {
             )}
             {d.structure.responsableInterim && <span className="text-zinc-500"> (intérim)</span>}
           </div>
+          {d.structure.depart && (
+            <p className="mt-0.5 text-[12px] text-zinc-500">
+              <PourquoiVacant depart={d.structure.depart} />
+            </p>
+          )}
         </Carte>
         <Carte>
           <div className="text-[12px] font-medium text-zinc-500">Personnel rattaché</div>

@@ -9,11 +9,13 @@ import { useSession } from "@/components/session";
 import { CarteEmploiDuTemps } from "@/components/ecoles/emploi-du-temps";
 import { BlocLocalisation, type Position } from "@/components/ecoles/localisation";
 import { BarreExport } from "@/components/export-liste";
+import { PourquoiVacant } from "@/components/structures/pourquoi-vacant";
 import { SaisieReferentiel } from "@/components/saisie-referentiel";
 import { Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, Chiffre, EnTete, Liste, Modale, Saisie, Segments, Tableau, Vide, cx, useConfirmation } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 import { type Besoins, CYCLES, decimal, ecartTexte, ETATS_BESOIN, ETATS_LOCAL, type EtatEleves, nomCourtNiveau } from "@/lib/ecoles";
 import { peut } from "@/lib/libelles";
+import type { DepartDuChef } from "@/lib/structures";
 
 interface Batiment extends Position {
   id: number;
@@ -53,6 +55,8 @@ interface Fiche {
     posteResponsable: string;
     responsable: { id: number; nom: string; grade?: string | null } | null;
     responsableInterim: boolean;
+    /** Le poste est vacant : qui l'a laissé. */
+    depart?: DepartDuChef | null;
     /** Date de la photo du bandeau ; null : pas de photo. */
     photoLe: string | null;
   } & Position;
@@ -218,7 +222,10 @@ function FicheEcole() {
                     {s.responsable.grade && <span className="text-[12px] text-zinc-500">{s.responsable.grade}</span>}
                   </span>
                 ) : (
-                  <span className="text-or-700">poste vacant</span>
+                  <span className="text-or-700">
+                    poste vacant
+                    <PourquoiVacant depart={s.depart} />
+                  </span>
                 )}
                 {s.responsableInterim && <Badge ton="jaune">intérim</Badge>}
               </span>

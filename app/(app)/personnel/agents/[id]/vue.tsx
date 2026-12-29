@@ -37,7 +37,7 @@ import { dernieresPromotions } from "@/lib/dernier-arrete";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 import { reprendreSaisie } from "@/lib/reprise-saisie";
-import { A_LA_DISPOSITION } from "@/lib/structures";
+import { A_LA_DISPOSITION, posteEnClair, type PosteLaisse } from "@/lib/structures";
 
 interface Fiche {
   parcours: EtapeStatut[];
@@ -45,6 +45,8 @@ interface Fiche {
   volontaire: { id: string; statut: string; motifSortie: string | null; dateSortie: string | null; categorie: string | null; etablissement: string | null } | null;
   /** aLaDisposition : rattaché à sa DDEPPSA (ou à la DGRHAS) faute d'école connue (15/12/2026). */
   structure: { id: number; nom: string; sigle: string; aLaDisposition?: boolean } | null;
+  /** Chef parti : les postes qu'il a laissés vacants (29/12/2026). */
+  postesLaisses?: PosteLaisse[];
   /** Type de personnel (DG, 04/12/2026), déduit de la fonction, du grade ou du registre ; source vide : à préciser. */
   typePersonnel?: { code: string; libelle: string; source: string | null };
   pieces: { id: string; type: string; nomOrigine: string; mime: string; taille: number; ligne: number | null; ajoutePar: string | null; creeLe: string }[];
@@ -592,6 +594,11 @@ function Formulaire({
                 </p>
               )
             )}
+            {fiche?.postesLaisses?.map((p) => (
+              <p key={p.id} className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
+                Poste laissé vacant le {new Date(p.le).toLocaleDateString("fr-FR")} : {posteEnClair(p)}. Si c’est une erreur, remettez-le là-bas avec cette fonction : le poste lui revient.
+              </p>
+            ))}
             {a?.lieuEcrit && structureId === String(a.structureId ?? "") && (
               <p className="mt-1.5 rounded-lg bg-or-100 px-2.5 py-1.5 text-[12px] text-or-700">
                 Un autre lieu a été écrit pour cet agent : « {a.lieuEcrit} ». Si c’est là qu’il travaille, choisissez cette structure ci-dessus ; sinon, rien à faire (à trancher aussi dans

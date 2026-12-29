@@ -9,12 +9,13 @@ import { CodeDuNouveauCompte, EditionUtilisateur, roleCourt, type CompteImpose, 
 import type { Poste } from "@/components/droits/postes";
 import { filtrerSouple, texteCherchable } from "@/components/liste-cherchable";
 import { useSession } from "@/components/session";
+import { PourquoiVacant } from "@/components/structures/pourquoi-vacant";
 import { Aide, Alerte, Annonce, Badge, Bouton, BoutonIcone, Carte, Champ, Chargement, EnTete, Liste, Modale, Saisie, Segments, ZoneFichier, cx, useConfirmation } from "@/components/ui";
 import { api, useApi, type Role } from "@/lib/api";
 import { accesDonne } from "@/lib/espaces";
 import { peut } from "@/lib/libelles";
 import { preparer } from "@/lib/recherche-souple";
-import { CATEGORIES_STRUCTURES, categorieStructure, typeStructure } from "@/lib/structures";
+import { CATEGORIES_STRUCTURES, categorieStructure, type DepartDuChef, typeStructure } from "@/lib/structures";
 
 interface Structure {
   id: number;
@@ -35,6 +36,8 @@ interface Structure {
   posteResponsable: string;
   responsable: { id: number; nom: string } | null;
   responsableInterim: boolean;
+  /** Le poste est vacant : qui l'a laissé. */
+  depart?: DepartDuChef | null;
 }
 
 const CYCLES: Record<string, string> = {
@@ -460,7 +463,10 @@ function OrganigrammeComplet() {
                     {s.responsableInterim ? " (intérim)" : ""}
                   </Link>
                 ) : (
-                  <span className="text-or-700">poste vacant</span>
+                  <span className="text-or-700">
+                    poste vacant
+                    <PourquoiVacant depart={s.depart} />
+                  </span>
                 )}
                 {/* La fiche d'une personne de la structure porte déjà la fonction : la proposer */}
                 {!s.responsable && proposeDe.get(s.id) && (
@@ -938,6 +944,12 @@ function Responsable({ s, propose, fermer, apres }: { s: Structure; propose?: Pr
     <Modale titre={`${s.posteResponsable} — ${s.sigle}`} ouverte fermer={fermer}>
       <div className="space-y-3">
         <p className="text-[12px] text-zinc-500">Choisissez l’agent qui occupe le poste, dans la base du personnel.{s.type === "ETABLISSEMENT" ? " La recherche se limite aux agents rattachés à cette école." : ""}</p>
+        {s.depart && (
+          <p className="text-[12px] text-or-700">
+            Vacant
+            <PourquoiVacant depart={s.depart} />.
+          </p>
+        )}
         {/* Fiches de la structure qui portent déjà la fonction du poste */}
         {!s.responsable && !!propose?.candidats.length && (
           <div className="rounded-xl bg-sky-50 px-3 py-2 text-[12px] text-sky-900 ring-1 ring-sky-100">
@@ -1827,7 +1839,10 @@ function StructuresDUneLigne({ cle }: { cle: string }) {
                     {s.responsableInterim ? " (intérim)" : ""}
                   </Link>
                 ) : (
-                  <span className="text-or-700">poste vacant</span>
+                  <span className="text-or-700">
+                    poste vacant
+                    <PourquoiVacant depart={s.depart} />
+                  </span>
                 )}
               </span>
               {sous.length > 0 && <span>{sous.length} rattachée(s)</span>}

@@ -41,6 +41,26 @@ export const typeStructure = (t: string) => TYPES_STRUCTURE[t] ?? INCONNU;
 /** « Statut d'activité » de celui qui n'a plus de poste et attend une affectation (28/12/2026). */
 export const A_LA_DISPOSITION = "A_LA_DISPOSITION";
 
+/** Poste de chef devenu vacant tout seul (29/12/2026) : qui l'a laissé, comment et quand. */
+export interface DepartDuChef {
+  id: number;
+  nom: string;
+  motif: "DISPOSITION" | "PARTI" | "INCONNU";
+  le: string;
+}
+/** Le poste de chef qu'un agent a laissé, encore vacant. */
+export interface PosteLaisse {
+  id: number;
+  type: string;
+  sigle: string;
+  nom: string;
+  poste: string;
+  motif: DepartDuChef["motif"];
+  le: string;
+}
+/** « Directeur d'école, EP Moungali 1 ». */
+export const posteEnClair = (p: PosteLaisse) => `${p.poste}, ${p.type === "ETABLISSEMENT" ? p.nom : p.sigle || p.nom}`;
+
 /** Libellé d'une ligne « Où sont rattachées les fiches » (aussi dans la liste du personnel). */
 export function libelleRattachement(r: string) {
   if (r === "SANS_LIEU") return "Sans structure, mais un lieu de service est écrit sur la fiche";
